@@ -205,7 +205,7 @@ function DealerReceiptForm({ dealer, onClose }) {
               <div key={t} className="grid grid-cols-[1fr_110px_1fr_auto] gap-2">
                 <Input
                   value={e.name}
-                  placeholder="Name / account (e.g. Rifan)"
+                  placeholder="Name / account"
                   onChange={(e) =>
                     c({
                       payers: o.payers.map((n, r) =>

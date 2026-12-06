@@ -210,7 +210,7 @@ function UserForm({ user, onClose }) {
             value={s}
             onChange={(e) => c(e.target.value)}
             autoComplete="new-password"
-            placeholder={user ? '••••••••' : 'e.g. Marcx@1234'}
+            placeholder={user ? '••••••••' : 'At least 8, letters + numbers'}
           />
         </Field>
       </div>

@@ -1,10 +1,12 @@
 // HTTP API for MARCX ERP. One handler serves every /api/* route (Vercel function and local dev server).
+import crypto from 'node:crypto';
 import { hashPassword, issueToken, safeEqual, verifyToken } from './auth.js';
 import { config, googleCredentialsKind, storageMode } from './config.js';
+import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage } from './storage.js';
 import { can } from '../src/lib/access.js';
-import { createSeedData } from '../src/lib/seed.js';
+import { createEmptyData } from '../src/lib/setup.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -59,6 +61,68 @@ function stamp(name, ext) {
   return `MARCX-${name}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
 }
 
+// ---- one-time e-mail codes (sign-in and first-run setup), kept in the private "auth" document ----
+const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const CODE_TTL = 10 * 60_000;
+const MAX_TRIES = 5;
+
+async function createChallenge(r, payload) {
+  const auth = (await r.storage.read('auth')) || { challenges: {} };
+  const now = Date.now();
+  for (const [k, v] of Object.entries(auth.challenges || {})) if (v.exp < now) delete auth.challenges[k];
+  const id = crypto.randomBytes(16).toString('hex');
+  const code = String(crypto.randomInt(100000, 1000000));
+  auth.challenges[id] = { ...payload, hash: sha(id + code), exp: now + CODE_TTL, tries: 0 };
+  await r.storage.write('auth', auth);
+  return { id, code };
+}
+
+async function useChallenge(r, id, code, purpose) {
+  const auth = (await r.storage.read('auth')) || { challenges: {} };
+  const ch = auth.challenges?.[id];
+  if (!ch || ch.purpose !== purpose || ch.exp < Date.now()) throw httpError(400, 'This code has expired. Start again to get a new code.');
+  if (!safeEqual(sha(id + String(code || '').trim()), ch.hash)) {
+    ch.tries += 1;
+    if (ch.tries >= MAX_TRIES) delete auth.challenges[id];
+    await r.storage.write('auth', auth);
+    throw httpError(ch.tries >= MAX_TRIES ? 429 : 401, ch.tries >= MAX_TRIES ? 'Too many wrong codes. Start again to get a new code.' : 'Code does not match. Try again.');
+  }
+  delete auth.challenges[id];
+  await r.storage.write('auth', auth);
+  return ch;
+}
+
+function session(user, state, rev) {
+  return { token: issueToken(user), user: publicUser(user), state: sanitize(state, user), rev };
+}
+
+const USERNAME_RE = /^[a-z0-9._-]{3,20}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function cleanSetup(body) {
+  const c = body.company || {};
+  const o = body.owner || {};
+  const company = {};
+  for (const k of ['company', 'address', 'phone', 'email', 'gstin', 'state', 'pan', 'bank', 'upi']) {
+    if (c[k] !== undefined) company[k] = String(c[k]).trim();
+  }
+  if (c.opening !== undefined) company.opening = Math.max(0, Number(c.opening) || 0);
+  if (!company.company) throw httpError(400, 'Company name is required');
+  const owner = {
+    name: String(o.name || '').trim(),
+    username: String(o.username || '').trim().toLowerCase(),
+    email: String(o.email || '').trim(),
+    phone: String(o.phone || '').replace(/\D/g, '').slice(-10),
+  };
+  if (!owner.name) throw httpError(400, 'Owner name is required');
+  if (!USERNAME_RE.test(owner.username)) throw httpError(400, 'Username: 3–20 letters/numbers, no spaces');
+  if (!EMAIL_RE.test(owner.email)) throw httpError(400, 'Enter a valid e-mail — sign-in codes are sent there');
+  const pw = String(o.password || '');
+  if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
+  owner.pass = hashPassword(pw);
+  return { company, owner };
+}
+
 /** Route table: [method, pattern, handler]. Patterns use :params. */
 const routes = [
   ['GET', '/health', async () => {
@@ -71,10 +135,13 @@ const routes = [
       sessionSecret: !!config.sessionSecret,
       time: new Date().toISOString(),
     };
+    out.mail = mailAvailable();
+    out.twoStep = !config.twoStepDisabled;
     if (out.configured) {
       try {
         const info = await getStorage().info();
         out.folder = { name: info.folderName, link: info.folderLink };
+        out.needsSetup = !(await getStorage().read('meta'));
       } catch (e) {
         out.configured = false;
         out.error = e.message;
@@ -83,9 +150,33 @@ const routes = [
     return out;
   }],
 
+  ['POST', '/setup', async ({ body }) => {
+    const r = repo();
+    if (await r.meta()) throw httpError(409, 'This company is already set up. Sign in instead.');
+    let company;
+    let owner;
+    if (body.challenge) {
+      ({ company, owner } = await useChallenge(r, body.challenge, body.code, 'setup'));
+    } else {
+      ({ company, owner } = cleanSetup(body));
+      const wantTwoStep = !body.skipTwoStep && !config.twoStepDisabled && mailAvailable();
+      if (wantTwoStep) {
+        // Prove the e-mail works before turning on e-mailed sign-in codes, so nobody gets locked out.
+        const { id, code } = await createChallenge(r, { purpose: 'setup', company, owner });
+        await sendMail({ to: owner.email, ...codeMail(code, { company: company.company, purpose: 'finish setting up' }) });
+        return { verify: true, challenge: id, sentTo: maskEmail(owner.email) };
+      }
+      company.twoStep = false;
+    }
+    const data = createEmptyData(company, owner);
+    const meta = await r.writeState(data, owner.name);
+    const user = data.users[0];
+    return session(user, data, meta.rev);
+  }],
+
   ['POST', '/auth/login', async ({ body }) => {
     const r = repo();
-    const { state, rev } = await r.loadState(); // creates the company data on first run
+    const { state, rev } = await r.loadState();
     const needle = String(body.login || '').trim().toLowerCase();
     const user = (state.users || []).find((u) =>
       [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
@@ -93,7 +184,23 @@ const routes = [
     if (!user) throw httpError(401, 'No user with that username, email or mobile');
     if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
     if (!safeEqual(hashPassword(String(body.password || '')), user.pass)) throw httpError(401, 'Wrong password');
-    return { token: issueToken(user), user: publicUser(user), state: sanitize(state, user), rev };
+    const twoStep = state.settings?.twoStep && ['owner', 'accountant'].includes(user.role) && !config.twoStepDisabled;
+    if (twoStep) {
+      if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
+      const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
+      await sendMail({ to: user.email, ...codeMail(code, { company: state.settings.company }) });
+      return { twoStep: true, challenge: id, sentTo: maskEmail(user.email), role: user.role };
+    }
+    return session(user, state, rev);
+  }],
+
+  ['POST', '/auth/verify', async ({ body }) => {
+    const r = repo();
+    const ch = await useChallenge(r, body.challenge, body.code, 'login');
+    const { state, rev } = await r.loadState();
+    const user = (state.users || []).find((u) => u.id === ch.uid);
+    if (!user || !user.active) throw httpError(403, 'This user is switched off.');
+    return session(user, state, rev);
   }],
 
   ['GET', '/auth/me', async ({ req }) => {
@@ -202,16 +309,6 @@ const routes = [
     const meta = await r.writeState(data, user.name);
     return { rev: meta.rev };
   }],
-  ['POST', '/admin/reset', async ({ req }) => {
-    const r = repo();
-    const user = await currentUser(req, r);
-    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can reset the data');
-    const { state: current } = await r.loadState();
-    await r.storage.saveFile('backup', stamp('before-reset', 'json'), JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, createdAt: new Date().toISOString(), data: current }, null, 1), 'application/json');
-    const meta = await r.writeState(createSeedData(), user.name);
-    return { rev: meta.rev };
-  }],
-
   ['POST', '/exports', async ({ req, body }) => {
     const r = repo();
     await currentUser(req, r);

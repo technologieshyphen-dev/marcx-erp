@@ -54,12 +54,13 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
+  verify: (challenge, code) => request('POST', '/auth/verify', { body: { challenge, code }, token: '' }),
+  setup: (payload) => request('POST', '/setup', { body: payload, token: '', timeout: 90000 }),
   data: () => request('GET', '/data'),
   revision: () => request('GET', '/revision', { timeout: 20000 }),
   sync: (payload) => request('POST', '/sync', { body: payload }),
   exportAll: () => request('GET', '/admin/export'),
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
-  reset: () => request('POST', '/admin/reset', { body: {} }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };
 

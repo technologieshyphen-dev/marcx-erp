@@ -3,19 +3,21 @@
 // Two persistence modes, chosen automatically at start-up:
 //   • server – the /api backend is configured (Google Drive). Every change is turned into record-level
 //              create / update / delete operations and saved to Drive; other people's changes are pulled in.
-//   • local  – no backend (e.g. a static preview). Data stays in this browser's localStorage, exactly like
-//              the original single-file app.
+//   • local  – only when the owner explicitly chooses "use this browser only" because no server storage is
+//              connected. Data then stays in this browser's localStorage.
+// A new install starts empty: the first visit shows the company + owner setup (no demo data).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { hashPassword } from './lib/access.js';
+import { hashPassword, passwordProblem } from './lib/access.js';
 import { createEngine } from './lib/engine.js';
 import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
-import { createSeedData } from './lib/seed.js';
+import { createEmptyData } from './lib/setup.js';
 import { ApiError, api, setServerMode, tokenStore } from './sync/client.js';
 import { diffState } from './sync/diff.js';
 
-const STORAGE_KEY = 'marcx-erp-v5';
-const SERVER_CACHE_KEY = 'marcx-erp-v5:drive-cache';
+const STORAGE_KEY = 'marcx-erp:local-book';
+const SERVER_CACHE_KEY = 'marcx-erp:drive-cache';
+const LOCAL_OK_KEY = 'marcx-erp:local-ok';
 const SESSION_KEY = 'marcx-session';
 const THEME_KEY = 'marcx-theme';
 const POLL_MS = 25000;
@@ -56,7 +58,7 @@ const writeSession = (id) => {
 };
 
 export function StoreProvider({ children }) {
-  const [state, setState] = useState(() => readJson(STORAGE_KEY) || createSeedData());
+  const [state, setState] = useState(() => readJson(SERVER_CACHE_KEY) || createEmptyData());
   const [sessionId, setSessionId] = useState(readSession);
   const [toasts, setToasts] = useState([]);
   const [theme, setTheme] = useState(() => {
@@ -68,7 +70,9 @@ export function StoreProvider({ children }) {
   });
   const [month, setMonth] = useState(() => periodOf(TODAY, state.settings.periodRules || DEFAULT_PERIOD_RULES));
   const [taxView, setTaxView] = useState('all');
-  const [mode, setMode] = useState('checking'); // checking | local | server
+  const [mode, setMode] = useState('checking'); // checking | unconfigured | local | server
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [health, setHealth] = useState(null);
   const [sync, setSync] = useState({ status: 'checking', storage: '', rev: 0, savedAt: '', message: '', folder: null, pending: 0 });
 
   const stateRef = useRef(state);
@@ -116,18 +120,41 @@ export function StoreProvider({ children }) {
         health = await api.health();
       } catch {}
       if (cancelled) return;
+      setHealth(health);
       if (!health?.configured) {
         setServerMode(false);
-        setMode('local');
+        let localOk = false;
+        try {
+          localOk = localStorage.getItem(LOCAL_OK_KEY) === '1';
+        } catch {}
+        if (localOk) {
+          const local = readJson(STORAGE_KEY);
+          const book = local || createEmptyData();
+          stateRef.current = book;
+          setState(book);
+          setNeedsSetup(!local || !book.users.length);
+          setMode('local');
+        } else setMode('unconfigured');
         setSync((s) => ({ ...s, status: 'local', message: health?.error || '' }));
         return;
       }
-      setServerMode(true);
-      const cached = readJson(SERVER_CACHE_KEY);
-      if (cached) {
-        stateRef.current = cached;
-        setState(cached);
+      if (health.needsSetup) {
+        setServerMode(true);
+        writeSession('');
+        tokenStore.set('');
+        setSessionId('');
+        try {
+          localStorage.removeItem(SERVER_CACHE_KEY);
+        } catch {}
+        const blank = createEmptyData();
+        stateRef.current = blank;
+        setState(blank);
+        setNeedsSetup(true);
+        setSync((s) => ({ ...s, folder: health.folder || null, storage: health.storage, status: 'idle' }));
+        setMode('server');
+        return;
       }
+      setServerMode(true);
       setSync((s) => ({ ...s, folder: health.folder || null, storage: health.storage, status: 'idle' }));
       if (tokenStore.get() && readSession()) {
         try {
@@ -215,7 +242,7 @@ export function StoreProvider({ children }) {
 
   // persist every change
   useEffect(() => {
-    if (mode === 'local') {
+    if (mode === 'local' && state.users.length) {
       writeJson(STORAGE_KEY, state);
       setSync((s) => ({ ...s, status: 'local', savedAt: new Date().toISOString() }));
     } else if (mode === 'server' && syncedRef.current && state !== syncedRef.current) {
@@ -284,14 +311,13 @@ export function StoreProvider({ children }) {
     [sessionId]
   );
 
-  const pendingToken = useRef('');
-
+  /** Password check. Returns { user } | { twoStep: { challenge, sentTo } } | { error }. */
   const login = useCallback(
     async (login, password) => {
       if (modeRef.current === 'server') {
         try {
           const res = await api.login(login, password);
-          pendingToken.current = res.token;
+          if (res.twoStep) return { twoStep: { challenge: res.challenge, sentTo: res.sentTo, role: res.role } };
           tokenStore.set(res.token);
           adoptServerState(res.state, res.rev);
           return { user: res.user };
@@ -313,6 +339,65 @@ export function StoreProvider({ children }) {
     },
     [adoptServerState]
   );
+
+  /** Second step: the 6-digit code e-mailed to owners and accountants. */
+  const verifyCode = useCallback(
+    async (challenge, code) => {
+      try {
+        const res = await api.verify(challenge, code);
+        tokenStore.set(res.token);
+        adoptServerState(res.state, res.rev);
+        return { user: res.user };
+      } catch (e) {
+        return { error: e.message, expired: e.status === 400 || e.status === 429 };
+      }
+    },
+    [adoptServerState]
+  );
+
+  /**
+   * First-run setup: company details + owner login.
+   * Server mode may answer { verify } first – a code is e-mailed to prove the address works.
+   */
+  const setupCompany = useCallback(
+    async (form) => {
+      if (modeRef.current === 'server') {
+        try {
+          const res = await api.setup(form);
+          if (res.verify) return { verify: { challenge: res.challenge, sentTo: res.sentTo } };
+          tokenStore.set(res.token);
+          adoptServerState(res.state, res.rev);
+          setNeedsSetup(false);
+          return { user: res.user };
+        } catch (e) {
+          return { error: e.message, mailFailed: /e-mail|Gmail/i.test(e.message) };
+        }
+      }
+      const problem = passwordProblem(form.owner.password);
+      if (problem) return { error: problem };
+      const book = createEmptyData(
+        { ...form.company, twoStep: false },
+        { ...form.owner, username: form.owner.username.trim().toLowerCase(), pass: await hashPassword(form.owner.password) }
+      );
+      stateRef.current = book;
+      setState(book);
+      setNeedsSetup(false);
+      return { user: book.users[0] };
+    },
+    [adoptServerState]
+  );
+
+  const useThisBrowser = useCallback(() => {
+    try {
+      localStorage.setItem(LOCAL_OK_KEY, '1');
+    } catch {}
+    const local = readJson(STORAGE_KEY);
+    const book = local || createEmptyData();
+    stateRef.current = book;
+    setState(book);
+    setNeedsSetup(!local || !book.users.length);
+    setMode('local');
+  }, []);
 
   const startSession = useCallback((who) => {
     writeSession(who.id);
@@ -347,25 +432,6 @@ export function StoreProvider({ children }) {
     },
     [update, toast]
   );
-
-  const resetDemo = useCallback(async () => {
-    if (modeRef.current === 'server') {
-      try {
-        await flush();
-        await api.reset();
-        const { state: fresh, rev } = await api.data();
-        adoptServerState(fresh, rev);
-        setMonth(periodOf(TODAY, fresh.settings.periodRules));
-      } catch (e) {
-        toast(e.message, 'neg');
-      }
-      return;
-    }
-    const fresh = createSeedData();
-    stateRef.current = fresh;
-    setState(fresh);
-    setMonth(periodOf(TODAY, fresh.settings.periodRules));
-  }, [adoptServerState, flush, toast]);
 
   /** Replaces all data from a backup file (owner only). */
   const restoreBackup = useCallback(
@@ -406,9 +472,13 @@ export function StoreProvider({ children }) {
     toasts,
     theme,
     setTheme,
-    resetDemo,
+    verifyCode,
+    setupCompany,
+    useThisBrowser,
     // persistence
     mode,
+    health,
+    needsSetup,
     ready: mode !== 'checking',
     sync,
     syncNow: () => (mode === 'server' ? flush().then(() => pull(true)) : Promise.resolve()),

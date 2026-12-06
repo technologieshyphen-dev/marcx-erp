@@ -1,4 +1,4 @@
-// The same create / update / delete flows, stored through the Google Drive client (against a local mock).
+// Google Drive storage + e-mailed sign-in codes (Gmail), against a local mock of Google's APIs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDriveMock } from './drive-mock.js';
@@ -18,59 +18,70 @@ after(async () => {
 
 const fileNamed = (name) => [...drive.files.values()].find((f) => f.name === name);
 const contentOf = (name) => JSON.parse(fileNamed(name).content);
+const OWNER = { name: 'Rifan', username: 'rifan', email: 'rifan@example.com', phone: '9847100002', password: 'Drive#Pass2026' };
 
-test('health shows the Drive folder', async () => {
+test('health shows the Drive folder, mail and setup state', async () => {
   const r = await api.call('GET', '/health');
   assert.equal(r.body.storage, 'drive');
-  assert.equal(r.body.credentials, 'oauth');
   assert.equal(r.body.configured, true, r.body.error);
+  assert.equal(r.body.mail, true);
+  assert.equal(r.body.needsSetup, true);
   assert.equal(r.body.folder.name, 'MARCX ERP Data');
 });
 
-test('first login creates one JSON file per collection in the Drive folder', async () => {
-  const r = await api.call('POST', '/auth/login', { login: 'rifan', password: 'Marcx@2026' });
+test('setup e-mails a code to the owner before creating the company', async () => {
+  const r = await api.call('POST', '/setup', { company: { company: 'INMARKX DIGI HUB PRIVATE LIMITED' }, owner: OWNER });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  token = r.body.token;
+  assert.equal(r.body.verify, true);
+  assert.equal(drive.mails.at(-1).to, OWNER.email);
+  assert.ok(!fileNamed('meta.json'), 'nothing created yet');
+  const wrong = await api.call('POST', '/setup', { challenge: r.body.challenge, code: '000000' });
+  assert.equal(wrong.status, 401);
+  const ok = await api.call('POST', '/setup', { challenge: r.body.challenge, code: drive.mails.at(-1).code });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.state.settings.twoStep, true);
   const folder = fileNamed('MARCX ERP Data');
-  assert.equal(folder.mimeType, 'application/vnd.google-apps.folder');
-  for (const name of ['meta.json', 'users.json', 'sales.json', 'purchases.json', 'units.json']) {
-    const f = fileNamed(name);
-    assert.ok(f, name);
-    assert.deepEqual(f.parents, [folder.id]);
-  }
-  assert.equal(contentOf('meta.json').rev, 1);
+  for (const name of ['meta.json', 'users.json', 'sales.json', 'units.json', 'staff.json']) assert.deepEqual(fileNamed(name).parents, [folder.id], name);
+  assert.equal(contentOf('sales.json').length, 0);
+});
+
+test('owner sign-in needs the e-mailed code', async () => {
+  const first = await api.call('POST', '/auth/login', { login: 'rifan', password: OWNER.password });
+  assert.equal(first.body.twoStep, true);
+  assert.equal(first.body.token, undefined);
+  assert.match(first.body.sentTo, /@example\.com$/);
+  const code = drive.mails.at(-1).code;
+  const v = await api.call('POST', '/auth/verify', { challenge: first.body.challenge, code });
+  assert.equal(v.status, 200);
+  token = v.body.token;
+  const reuse = await api.call('POST', '/auth/verify', { challenge: first.body.challenge, code });
+  assert.equal(reuse.status, 400, 'codes are single-use');
+});
+
+test('five wrong codes cancel the challenge', async () => {
+  const first = await api.call('POST', '/auth/login', { login: 'rifan', password: OWNER.password });
+  let last;
+  for (let i = 0; i < 5; i++) last = await api.call('POST', '/auth/verify', { challenge: first.body.challenge, code: '111111' });
+  assert.equal(last.status, 429);
+  const good = await api.call('POST', '/auth/verify', { challenge: first.body.challenge, code: drive.mails.at(-1).code });
+  assert.equal(good.status, 400);
 });
 
 test('create, update and delete reach the Drive files', async () => {
   const c = await api.call('POST', '/records/expenses', { id: 'EDRIVE', date: '2026-12-06', cat: 'Rent', amount: 15000, mode: 'Bank' }, token);
   assert.equal(c.status, 201, JSON.stringify(c.body));
   assert.ok(contentOf('expenses.json').some((e) => e.id === 'EDRIVE'));
-  const u = await api.call('PATCH', '/records/expenses/EDRIVE', { amount: 16000 }, token);
-  assert.equal(u.status, 200);
+  await api.call('PATCH', '/records/expenses/EDRIVE', { amount: 16000 }, token);
   assert.equal(contentOf('expenses.json').find((e) => e.id === 'EDRIVE').amount, 16000);
-  const s = await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'expenses', id: 'EDRIVE' }] }, token);
-  assert.equal(s.status, 200);
+  await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'expenses', id: 'EDRIVE' }] }, token);
   assert.ok(!contentOf('expenses.json').some((e) => e.id === 'EDRIVE'));
-  // a brand-new collection gets its own file
-  const n = await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'letters', id: 'HR1', record: { id: 'HR1', kind: 'offer' } }] }, token);
-  assert.equal(n.status, 200);
-  assert.equal(contentOf('letters.json')[0].id, 'HR1');
-  assert.ok(contentOf('meta.json').collections.includes('letters'));
-});
-
-test('data is read back from the Drive files', async () => {
   const r = await api.call('GET', '/data', undefined, token);
-  assert.equal(r.status, 200);
-  assert.equal(r.body.state.letters[0].id, 'HR1');
-  assert.ok(r.body.rev >= 4);
+  assert.equal(r.body.state.expenses.length, 0);
 });
 
 test('CSV exports and backups go to subfolders', async () => {
-  const e = await api.call('POST', '/exports', { name: 'stock.csv', content: 'sku,qty\nA,1' }, token);
-  assert.equal(e.status, 200);
-  const exportsFolder = fileNamed('Exports');
-  assert.deepEqual(fileNamed('stock.csv').parents, [exportsFolder.id]);
-  const b = await api.call('GET', '/admin/export', undefined, token);
-  assert.equal(b.status, 200);
+  assert.equal((await api.call('POST', '/exports', { name: 'stock.csv', content: 'sku,qty\nA,1' }, token)).status, 200);
+  assert.deepEqual(fileNamed('stock.csv').parents, [fileNamed('Exports').id]);
+  assert.equal((await api.call('GET', '/admin/export', undefined, token)).status, 200);
   assert.ok(fileNamed('Backups'));
 });

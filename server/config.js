@@ -61,6 +61,13 @@ export const config = {
   get driveUpload() {
     return env('GOOGLE_DRIVE_UPLOAD', 'https://www.googleapis.com/upload/drive/v3');
   },
+  get gmailApi() {
+    return env('GOOGLE_GMAIL_API', 'https://gmail.googleapis.com/gmail/v1');
+  },
+  /** Set TWO_STEP=off to disable e-mailed sign-in codes (emergency switch if mail stops working). */
+  get twoStepDisabled() {
+    return ['off', 'false', '0', 'no'].includes(env('TWO_STEP').toLowerCase());
+  },
   get tokenUrl() {
     return env('GOOGLE_TOKEN_URL', 'https://oauth2.googleapis.com/token');
   },

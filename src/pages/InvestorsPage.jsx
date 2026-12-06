@@ -200,7 +200,7 @@ function InvestmentForm({ onClose }) {
                   remark: e.target.value,
                 })
               }
-              placeholder="e.g. Rifan umma cash"
+              placeholder="e.g. Partner capital in cash"
             />
           </Field>
         </div>
@@ -355,7 +355,7 @@ function WithdrawalForm({ contract, onClose }) {
                 remark: e.target.value,
               })
             }
-            placeholder="e.g. Momi personal"
+            placeholder="e.g. Personal use"
           />
         </Field>
       </div>

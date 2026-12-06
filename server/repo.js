@@ -2,12 +2,12 @@
 // Layout: "meta" document { version, settings, n, ack, rev, collections[], updatedAt, updatedBy }
 //         plus one document per collection holding an array of records with a string `id`.
 import { can } from '../src/lib/access.js';
-import { createSeedData } from '../src/lib/seed.js';
 import { assertDocName } from './storage.js';
 
 const META = 'meta';
 const META_KEYS = ['version', 'settings', 'n', 'ack'];
 const httpError = (status, message) => Object.assign(new Error(message), { status });
+const setupRequired = () => Object.assign(new Error('The company is not set up yet.'), { status: 409, code: 'setup_required' });
 
 export const isCollection = (key, value) => Array.isArray(value);
 
@@ -56,12 +56,10 @@ export class Repo {
     return next;
   }
 
-  /** Loads the full state, creating the demo company on first run. */
+  /** Loads the full state. Throws 409 setup_required before the first-run setup. */
   async loadState() {
-    let meta = await this.meta();
-    if (!meta) {
-      meta = await this.writeState(createSeedData(), 'Initial setup');
-    }
+    const meta = await this.meta();
+    if (!meta) throw setupRequired();
     const docs = await this.storage.readMany(meta.collections || []);
     const state = {};
     for (const k of META_KEYS) if (k in meta) state[k] = meta[k];
@@ -86,13 +84,14 @@ export class Repo {
    */
   async applyOps(user, ops = [], metaPatch = {}) {
     if (!Array.isArray(ops)) throw httpError(400, 'ops must be an array');
-    const meta = (await this.meta()) || (await this.writeState(createSeedData(), 'Initial setup'));
+    const meta = await this.meta();
+    if (!meta) throw setupRequired();
     const byCollection = new Map();
     for (const op of ops) {
       if (!op || typeof op !== 'object') throw httpError(400, 'Invalid operation');
       if (!['create', 'update', 'delete'].includes(op.op)) throw httpError(400, `Unknown op "${op.op}"`);
       assertDocName(op.collection);
-      if (op.collection === META) throw httpError(400, 'Reserved collection name');
+      if (op.collection === META || op.collection === 'auth') throw httpError(400, 'Reserved collection name');
       const id = op.id ?? op.record?.id;
       if (typeof id !== 'string' || !id) throw httpError(400, 'Every record needs a string id');
       if (op.op !== 'delete' && (!op.record || typeof op.record !== 'object' || Array.isArray(op.record))) throw httpError(400, 'record must be an object');

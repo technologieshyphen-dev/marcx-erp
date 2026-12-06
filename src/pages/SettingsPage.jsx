@@ -5,7 +5,6 @@ import {
   CalendarRangeIcon,
   LockIcon,
   PlusIcon,
-  RotateCcwIcon,
   SaveIcon,
   ShieldCheckIcon,
   TrashIcon,
@@ -23,7 +22,6 @@ import {
   PageHeader,
   Segmented,
   Select,
-  Sheet,
   Toggle,
 } from '../components/ui.jsx';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
@@ -31,11 +29,10 @@ import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 export function SettingsPage() {
-  let { S, act, resetDemo, toast } = useStore();
+  let { S, act, toast } = useStore();
   let [i, a] = useState({
     ...S.settings,
   });
-  let [o, s] = useState(false);
   let c = (e) =>
     a((t) => ({
       ...t,
@@ -166,54 +163,16 @@ export function SettingsPage() {
                   })
                 }
                 label="Two-step sign-in for owners & accountant"
-                hint="6-digit code to their mobile after the password"
+                hint="A 6-digit code is e-mailed to their login e-mail after the password"
               />
               <Callout tone="info">
-                Records are cancelled with a reason, never deleted. Every change goes to the audit log. Daily
-                backups on the live system.
+                Records are cancelled with a reason, never deleted. Every change goes to the audit log and is
+                saved to Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
-            </div>
-          </Card>
-          <Card title="Demo data">
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="flex-1 text-[12.5px] text-muted">
-                Data is saved in this browser. Owners can connect a private Drive-synced folder using Backup
-                in the top bar. Reset brings back sample data (users and passwords too).
-              </p>
-              <Button variant="danger-soft" icon={RotateCcwIcon} onClick={() => s(true)}>
-                Reset demo data
-              </Button>
             </div>
           </Card>
         </div>
       </div>
-      <Sheet
-        open={o}
-        onClose={() => s(false)}
-        title="Reset all demo data?"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => s(false)}>
-              Keep my data
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                resetDemo();
-                s(false);
-                toast('Demo data reset');
-              }}
-            >
-              Reset
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[13px] text-muted">
-          Everything you entered in this browser is replaced by the sample data. You will stay signed in if
-          your user exists in the sample.
-        </p>
-      </Sheet>
     </>
   );
 }

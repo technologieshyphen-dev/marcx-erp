@@ -5,7 +5,7 @@
 //
 // The OAuth client must be of type "Web application" with this authorised redirect URI:
 //   http://localhost:5178/oauth2callback
-// Scope used: drive.file — the app can only see the files and folder it creates itself.
+// Scopes: drive.file (only the files and folder the app creates) + gmail.send (e-mails sign-in codes).
 import http from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 
@@ -20,7 +20,7 @@ const clientId = process.env.GOOGLE_CLIENT_ID;
 const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
 const PORT = 5178;
 const redirectUri = `http://localhost:${PORT}/oauth2callback`;
-const scope = process.env.GOOGLE_SCOPE || 'https://www.googleapis.com/auth/drive.file';
+const scope = process.env.GOOGLE_SCOPE || 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
 
 if (!clientId || !clientSecret) {
   console.error('Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first (in .env or the environment).');

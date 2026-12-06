@@ -849,6 +849,10 @@ export function saveUser(e, t, n, r) {
     'Another user has this mobile number'
   );
   assert(t.role, 'Choose a role');
+  assert(!t.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(t.email).trim()), 'E-mail address looks wrong');
+  if (e.settings.twoStep && ['owner', 'accountant'].includes(t.role)) {
+    assert(String(t.email || '').trim(), 'Owners and accountants need an e-mail — their sign-in code is sent there');
+  }
   if (t.role === 'staff') {
     assert(t.staffId, 'Link this login to a staff member (for own purchases & payslip)');
   }

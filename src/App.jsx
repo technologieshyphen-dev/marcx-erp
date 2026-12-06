@@ -25,6 +25,7 @@ import { ReportsPage } from './pages/ReportsPage.jsx';
 import { SalesPage } from './pages/SalesPage.jsx';
 import { SearchPage } from './pages/SearchPage.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
+import { SetupPage, StorageMissingPage } from './pages/SetupPage.jsx';
 import { StockPage } from './pages/StockPage.jsx';
 import { UsersPage } from './pages/UsersPage.jsx';
 import { StoreProvider, useStore } from './store.jsx';
@@ -97,8 +98,16 @@ function Splash() {
   );
 }
 function AppRoutes() {
-  let { user, ready } = useStore();
+  let { user, ready, mode, needsSetup } = useStore();
   if (!ready) return <Splash />;
+  if (mode === 'unconfigured') return <StorageMissingPage />;
+  if (needsSetup)
+    return (
+      <>
+        <SetupPage />
+        <Toasts />
+      </>
+    );
   return user ? (
     <AppLayout>
       <Routes>

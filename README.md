@@ -2,13 +2,14 @@
 
 React 19 + Tailwind CSS front end with a Node API that stores every record in **Google Drive**.
 It is the same ERP as the original single-file `MARCX-ERP-Liquid-Workspace.html` (22 screens: stock room,
-purchases, sales, GST, payroll, investors, HR…), rebuilt as an editable source project with a real backend.
+purchases, sales, GST, payroll, investors, HR…), rebuilt as a real application: no demo data, a first-run
+company setup, server-side sign-in with e-mailed two-step codes, and Google Drive storage.
 
 ```
 src/                 React app (Vite + Tailwind)
   pages/             one file per screen (StockPage, SalesPage, GstPage, …)
   components/        shared UI (ui.jsx), layout, Drive sync dialog
-  lib/               business rules: engine, actions (create/update/delete logic), periods, GST, seed data
+  lib/               business rules: engine, actions (create/update/delete logic), periods, GST, empty-company setup
   store.jsx          app state + sync to the server
   sync/              API client and record-level diff (create / update / delete operations)
 server/              API: routes, auth, Google Drive client, storage backends
@@ -23,21 +24,34 @@ tests/               API tests (local files + a Google Drive mock)
 * Every change in the UI becomes record-level **create / update / delete** operations sent to `POST /api/sync`.
   Other signed-in users get the changes automatically (every 25 s and when the tab gets focus).
 * CSV exports are also copied to **Exports/**, and backups (download, restore, reset) go to **Backups/**.
-* If the server has no storage configured, the app still works in **browser mode** (localStorage), exactly
-  like the original HTML file. The header button shows *Drive* or *This browser*.
+* If the server has no storage configured, the site shows a **Connect Google Drive** screen. The owner can still
+  choose *Use this browser only* (data stays on that device). The header button shows *Drive* or *This browser*.
+
+## First run and sign-in
+
+1. The first visit (empty Drive folder) opens **Set up your company**: company details, opening cash/bank and the
+   owner login (name, username, e-mail, password). No demo records are created.
+2. A 6-digit code is e-mailed to the owner to confirm the address works, then the empty company is created.
+3. Owners and accountants get a new e-mailed code at every sign-in (Settings → Security → two-step). Codes work once,
+   expire after 10 minutes and are cancelled after 5 wrong tries. Staff and investors sign in with a password.
+4. Add staff, accountants and investors in **Users & roles** (owners/accountants need an e-mail).
+
+If e-mail ever stops working, set `TWO_STEP=off` in Vercel and redeploy to sign in with passwords only.
 
 ### REST API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/health` | storage status |
-| POST | `/api/auth/login` | `{ login, password }` → session token + data |
+| POST | `/api/setup` | first run only: company + owner (e-mails a code, then `{ challenge, code }`) |
+| POST | `/api/auth/login` | `{ login, password }` → session, or `{ twoStep, challenge }` |
+| POST | `/api/auth/verify` | `{ challenge, code }` → session token + data |
 | GET | `/api/data` · `/api/revision` | full data · current revision |
 | POST | `/api/sync` | batch `{ ops: [{ op: create\|update\|delete, collection, id, record }], meta }` |
 | GET/POST | `/api/records/:collection` | list · create |
 | GET/PUT/PATCH/DELETE | `/api/records/:collection/:id` | read · replace · merge · delete |
 | GET | `/api/admin/export` | full JSON backup (owner) |
-| POST | `/api/admin/import` · `/api/admin/reset` | restore · demo reset (owner, backup kept first) |
+| POST | `/api/admin/import` | restore a JSON backup (owner, backup of current data kept first) |
 | POST | `/api/exports` | save a CSV to Drive › Exports |
 
 Sessions are HMAC-signed tokens. Password hashes are never sent to other users' browsers, investor logins are
@@ -47,41 +61,39 @@ read-only, only owners can change other users, and the audit log is append-only.
 
 ```bash
 npm install
-cp .env.example .env      # STORAGE=file + SESSION_SECRET for a quick local start
+cp .env.example .env      # set STORAGE=file + SESSION_SECRET for a quick local start
 npm run dev               # http://localhost:5173  (the /api routes run inside Vite)
-npm test                  # API tests
+npm test                  # API tests (local files + a Google Drive/Gmail mock)
 ```
 
-Demo logins: `hawaz` / `Marcx@2026` (owner), `accounts` / `Staff@2026`, `office` / `Staff@2026`,
-`nimisha` / `Staff@2026`, `investor` / `Invest@2026`. Change these passwords before real use.
+With `STORAGE=file` there is no e-mail, so the setup creates the company with two-step sign-in switched off.
 
 ## Google Drive setup
 
 **Option A – any Google account (recommended)**
 
-1. Google Cloud Console → create a project → *APIs & Services* → enable **Google Drive API**.
+1. Google Cloud Console → create a project → *APIs & Services* → enable **Google Drive API** and **Gmail API**.
 2. *OAuth consent screen*: External, add your Google account as a test user (or publish the app).
 3. *Credentials* → *Create credentials* → *OAuth client ID* → **Web application**, authorised redirect URI
    `http://localhost:5178/oauth2callback`.
 4. Put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, run `npm run google:token`, open the link,
-   allow access, and copy the printed `GOOGLE_REFRESH_TOKEN`.
+   allow access (Drive files + send e-mail), and copy the printed `GOOGLE_REFRESH_TOKEN`.
+   Sign-in codes are sent from this Google account's Gmail.
    (If the consent screen stays in *Testing*, Google expires refresh tokens after 7 days — publish it for production.)
 
 **Option B – Google Workspace service account**: set `GOOGLE_SERVICE_ACCOUNT_JSON` and `DRIVE_FOLDER_ID`
-(a folder in a Shared Drive where the service account is a member).
+(a folder in a Shared Drive where the service account is a member). Service accounts cannot send Gmail, so the
+setup finishes with two-step sign-in off.
 
 ## Deploy on Vercel
 
 1. Import the Git repository in Vercel (framework preset **Vite**; `vercel.json` is included).
 2. Project → Settings → Environment Variables:
    `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (optional `DRIVE_FOLDER_NAME`).
-3. Redeploy. Open the site, sign in as an owner — the Drive folder and files are created on first login.
-
-Without these variables the deployment runs in browser mode, so it can be tested straight away.
+3. Redeploy. Open the site and complete **Set up your company** — the Drive folder and files are created then.
 
 ## Notes
 
-* The first sign-in creates the demo company data in Drive; use *Settings → Reset demo* or restore a backup to
-  start from your own data.
+* To move data from the old HTML app, export its JSON backup there and use *Drive → Restore backup…* here (owner).
 * Two people saving the same register within the same second can overwrite each other's change to that
   register; document numbers (`n` counters) always move forward. For heavy multi-user use, move to a database.

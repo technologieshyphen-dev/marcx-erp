@@ -283,7 +283,13 @@ function OwnerHome() {
             </ResponsiveContainer>
           </div>
         </Card>
-        <Card title="Partners position" sub="Hawaz · Momi · Rifan and investors">
+        <Card
+          title="Partners position"
+          sub={(() => {
+            const partners = S.investors.filter((x) => x.partner).map((x) => x.name);
+            return partners.length ? `${partners.join(' · ')} and investors` : 'Partners and investors';
+          })()}
+        >
           <PositionCard />
         </Card>
       </div>

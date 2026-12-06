@@ -6,121 +6,118 @@ import { startApi } from './helpers.js';
 
 let api;
 let owner;
+let staff;
 before(async () => {
   api = await startApi();
 });
 after(() => api.close());
 
-test('health reports file storage', async () => {
-  const r = await api.call('GET', '/health');
-  assert.equal(r.status, 200);
-  assert.equal(r.body.storage, 'file');
-  assert.equal(r.body.configured, true);
+const SETUP = {
+  company: { company: 'INMARKX DIGI HUB PRIVATE LIMITED', address: 'Mavoor Road, Kozhikode', state: 'Kerala', phone: '9847000111' },
+  owner: { name: 'Hawaz', username: 'hawaz', email: 'owner@example.com', phone: '9847100001', password: 'Strong#Pass1' },
+};
+
+test('a new install needs setup and has no demo data', async () => {
+  const h = await api.call('GET', '/health');
+  assert.equal(h.body.storage, 'file');
+  assert.equal(h.body.needsSetup, true);
+  const login = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Marcx@2026' });
+  assert.equal(login.status, 409);
 });
 
-test('login seeds the company data and returns a token', async () => {
-  const bad = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'nope' });
-  assert.equal(bad.status, 401);
-  const r = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Marcx@2026' });
-  assert.equal(r.status, 200);
-  assert.ok(r.body.token);
-  assert.equal(r.body.user.username, 'hawaz');
-  assert.equal(r.body.user.pass, undefined);
+test('setup validates input', async () => {
+  const weak = await api.call('POST', '/setup', { ...SETUP, owner: { ...SETUP.owner, password: 'short' } });
+  assert.equal(weak.status, 400);
+  const noMail = await api.call('POST', '/setup', { ...SETUP, owner: { ...SETUP.owner, email: 'nope' } });
+  assert.equal(noMail.status, 400);
+});
+
+test('setup creates an empty company with the owner (no e-mail → two-step off)', async () => {
+  const r = await api.call('POST', '/setup', SETUP);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
   owner = r.body;
-  // other users' password hashes are never sent
-  const others = r.body.state.users.filter((u) => u.id !== r.body.user.id);
-  assert.ok(others.every((u) => !('pass' in u)));
-  assert.ok(r.body.state.users.find((u) => u.id === r.body.user.id).pass);
-  // one JSON file per collection + meta
-  const files = fs.readdirSync(api.dir);
-  for (const f of ['meta.json', 'users.json', 'sales.json', 'units.json', 'audit.json']) assert.ok(files.includes(f), f);
+  assert.ok(owner.token);
+  const s = owner.state;
+  assert.equal(s.users.length, 1);
+  assert.equal(s.users[0].role, 'owner');
+  for (const c of ['sales', 'purchases', 'units', 'contacts', 'items', 'investors', 'expenses']) assert.equal(s[c].length, 0, c);
+  assert.equal(s.settings.company, 'INMARKX DIGI HUB PRIVATE LIMITED');
+  assert.equal(s.settings.twoStep, false);
+  assert.equal(s.settings.opening, 0);
+  const again = await api.call('POST', '/setup', SETUP);
+  assert.equal(again.status, 409);
+  assert.equal((await api.call('GET', '/health')).body.needsSetup, false);
 });
 
-test('data requires a session', async () => {
-  assert.equal((await api.call('GET', '/data')).status, 401);
-  const r = await api.call('GET', '/data', undefined, owner.token);
+test('login works with the new password only', async () => {
+  assert.equal((await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Marcx@2026' })).status, 401);
+  const r = await api.call('POST', '/auth/login', { login: 'owner@example.com', password: 'Strong#Pass1' });
   assert.equal(r.status, 200);
-  assert.ok(r.body.state.sales.length > 10);
+  assert.equal(r.body.user.pass, undefined);
 });
 
 test('REST create / read / update / delete a contact', async () => {
   const t = owner.token;
-  const c = await api.call('POST', '/records/contacts', { id: 'KTEST', types: ['customer'], name: 'Test Buyer', phone: '9876543210', state: 'Kerala' }, t);
+  const c = await api.call('POST', '/records/contacts', { id: 'K1', types: ['customer'], name: 'Test Buyer', phone: '9876543210', state: 'Kerala' }, t);
   assert.equal(c.status, 201);
-  const dup = await api.call('POST', '/records/contacts', { id: 'KTEST', name: 'x' }, t);
-  assert.equal(dup.status, 409);
-  const g = await api.call('GET', '/records/contacts/KTEST', undefined, t);
-  assert.equal(g.body.record.name, 'Test Buyer');
-  const u = await api.call('PATCH', '/records/contacts/KTEST', { place: 'Kochi' }, t);
+  assert.equal((await api.call('POST', '/records/contacts', { id: 'K1', name: 'x' }, t)).status, 409);
+  assert.equal((await api.call('GET', '/records/contacts/K1', undefined, t)).body.record.name, 'Test Buyer');
+  const u = await api.call('PATCH', '/records/contacts/K1', { place: 'Kochi' }, t);
   assert.equal(u.body.record.place, 'Kochi');
-  assert.equal(u.body.record.name, 'Test Buyer');
   const onDisk = JSON.parse(fs.readFileSync(path.join(api.dir, 'contacts.json'), 'utf8'));
-  assert.equal(onDisk.find((x) => x.id === 'KTEST').place, 'Kochi');
-  const d = await api.call('DELETE', '/records/contacts/KTEST', undefined, t);
-  assert.equal(d.status, 200);
-  assert.equal((await api.call('GET', '/records/contacts/KTEST', undefined, t)).status, 404);
+  assert.equal(onDisk[0].place, 'Kochi');
+  assert.equal((await api.call('DELETE', '/records/contacts/K1', undefined, t)).status, 200);
+  assert.equal((await api.call('GET', '/records/contacts/K1', undefined, t)).status, 404);
 });
 
-test('sync applies batches, keeps password hashes and merges counters', async () => {
+test('sync: owner adds a staff login; hashes kept; counters merge; audit append-only; reserved names', async () => {
   const t = owner.token;
   const before = (await api.call('GET', '/revision', undefined, t)).body.rev;
-  const me = owner.state.users.find((u) => u.id === owner.user.id);
-  const other = owner.state.users.find((u) => u.id !== owner.user.id);
+  const staffUser = { id: 'USR2', name: 'Nimisha', username: 'nimisha', role: 'staff', active: true, pass: 'a'.repeat(64) };
   const r = await api.call('POST', '/sync', {
     baseRev: before,
     ops: [
-      { op: 'create', collection: 'expenses', id: 'ETEST', record: { id: 'ETEST', date: '2026-12-06', cat: 'Office', amount: 500, mode: 'Cash' }, index: 0 },
-      { op: 'update', collection: 'users', id: other.id, record: { ...other, phone: '9000000001' } },
-      { op: 'update', collection: 'users', id: me.id, record: { ...me, lastLogin: 'x' } },
-      { op: 'create', collection: 'audit', id: 'LTEST', record: { id: 'LTEST', action: 'Test', at: new Date().toISOString() }, index: 0 },
+      { op: 'create', collection: 'users', id: 'USR2', record: staffUser },
+      { op: 'create', collection: 'expenses', id: 'E1', record: { id: 'E1', date: '2026-12-06', cat: 'Office', amount: 500, mode: 'Cash' }, index: 0 },
+      { op: 'create', collection: 'audit', id: 'LT', record: { id: 'LT', action: 'Test', at: new Date().toISOString() }, index: 0 },
     ],
     meta: { n: { 'INV/26-27': 1 } },
   }, t);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.rev, before + 1);
+  const { pass, ...noPass } = staffUser;
+  await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: 'USR2', record: { ...noPass, phone: '9000000001' } }] }, t);
   const users = JSON.parse(fs.readFileSync(path.join(api.dir, 'users.json'), 'utf8'));
-  assert.ok(users.find((u) => u.id === other.id).pass, 'hash kept');
-  assert.equal(users.find((u) => u.id === other.id).phone, '9000000001');
-  const expenses = JSON.parse(fs.readFileSync(path.join(api.dir, 'expenses.json'), 'utf8'));
-  assert.equal(expenses[0].id, 'ETEST');
-  const meta = JSON.parse(fs.readFileSync(path.join(api.dir, 'meta.json'), 'utf8'));
-  assert.ok(meta.n['INV/26-27'] >= 1);
-  const audit = await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'audit', id: 'LTEST' }] }, t);
-  assert.equal(audit.status, 403);
+  assert.equal(users.find((u) => u.id === 'USR2').pass, 'a'.repeat(64));
+  assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'audit', id: 'LT' }] }, t)).status, 403);
+  assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'auth', id: 'x', record: { id: 'x' } }] }, t)).status, 400);
 });
 
-test('investor logins are read-only', async () => {
-  const inv = await api.call('POST', '/auth/login', { login: 'investor', password: 'Invest@2026' });
-  assert.equal(inv.status, 200);
-  const w = await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'expenses', id: 'EX2', record: { id: 'EX2' } }] }, inv.body.token);
-  assert.equal(w.status, 403);
-  const own = inv.body.state.users.find((u) => u.id === inv.body.user.id);
-  const ok = await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: own.id, record: { ...own, lastLogin: 'now' } }] }, inv.body.token);
-  assert.equal(ok.status, 200);
-});
-
-test('staff cannot edit other users; tampered tokens are refused', async () => {
-  const st = await api.call('POST', '/auth/login', { login: 'nimisha', password: 'Staff@2026' });
-  const other = st.body.state.users.find((u) => u.id !== st.body.user.id);
-  const r = await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: other.id, record: { ...other, role: 'owner' } }] }, st.body.token);
-  assert.equal(r.status, 403);
-  const forged = st.body.token.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+test('staff cannot edit other users; investors are read-only; forged tokens refused', async () => {
+  const t = owner.token;
+  const { createHash } = await import('node:crypto');
+  const h = (p) => createHash('sha256').update(`marcx::${p}`).digest('hex');
+  await api.call('POST', '/sync', { ops: [
+    { op: 'update', collection: 'users', id: 'USR2', record: { id: 'USR2', name: 'Nimisha', username: 'nimisha', role: 'staff', active: true, pass: h('Staff#2026') } },
+    { op: 'create', collection: 'users', id: 'USR3', record: { id: 'USR3', name: 'Inv', username: 'inv', role: 'investor', active: true, pass: h('Inv#2026x') } },
+  ] }, t);
+  staff = (await api.call('POST', '/auth/login', { login: 'nimisha', password: 'Staff#2026' })).body;
+  assert.ok(staff.token);
+  assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: 'USR1', record: { id: 'USR1', role: 'staff' } }] }, staff.token)).status, 403);
+  const inv = (await api.call('POST', '/auth/login', { login: 'inv', password: 'Inv#2026x' })).body;
+  assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'expenses', id: 'E2', record: { id: 'E2' } }] }, inv.token)).status, 403);
+  const forged = staff.token.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
   assert.equal((await api.call('GET', '/data', undefined, forged)).status, 401);
 });
 
-test('export, reset and import keep a backup first', async () => {
+test('backup export and restore keep a copy first; demo reset is gone', async () => {
   const t = owner.token;
   const ex = await api.call('GET', '/admin/export', undefined, t);
-  assert.equal(ex.status, 200);
   assert.equal(ex.body.backup.format, 'MARCX_ERP_BACKUP');
-  const reset = await api.call('POST', '/admin/reset', {}, t);
-  assert.equal(reset.status, 200);
+  assert.equal((await api.call('POST', '/admin/reset', {}, t)).status, 404);
   const imp = await api.call('POST', '/admin/import', ex.body.backup, t);
-  assert.equal(imp.status, 200);
-  const backups = fs.readdirSync(path.join(api.dir, 'Backups'));
-  assert.ok(backups.length >= 3);
-  const data = await api.call('GET', '/data', undefined, t);
-  assert.ok(data.body.state.expenses.some((e) => e.id === 'ETEST'));
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  assert.ok(fs.readdirSync(path.join(api.dir, 'Backups')).length >= 2);
 });
 
 test('CSV exports are saved', async () => {

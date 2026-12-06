@@ -196,7 +196,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
             value={s}
             onChange={(e) => o('phone', e.target.value.replace(/\D/g, '').slice(0, 10))}
             className="pl-11"
-            placeholder="98470 12345"
+            placeholder="10-digit mobile"
           />
         </div>
         {c && (

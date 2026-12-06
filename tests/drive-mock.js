@@ -4,6 +4,7 @@ import http from 'node:http';
 export async function startDriveMock() {
   const files = new Map(); // id -> { id, name, mimeType, parents, appProperties, content, trashed, modifiedTime }
   const calls = [];
+  const mails = [];
   let seq = 0;
 
   const matches = (f, query) => {
@@ -41,6 +42,11 @@ export async function startDriveMock() {
       return json(400, { error: 'invalid_grant' });
     }
     if (req.headers.authorization !== 'Bearer tok-1') return json(401, { error: { message: 'bad token' } });
+    if (url.pathname === '/gmail/v1/users/me/messages/send' && req.method === 'POST') {
+      const mime = Buffer.from(JSON.parse(raw).raw, 'base64url').toString('utf8');
+      mails.push({ to: mime.match(/^To: (.*)$/m)[1], subject: mime.match(/^Subject: (.*)$/m)[1], code: mime.match(/is (\d{6})/)[1] });
+      return json(200, { id: `m${mails.length}` });
+    }
     if (url.pathname === '/drive/v3/files' && req.method === 'GET') {
       const list = [...files.values()].filter((f) => matches(f, url.searchParams.get('q')));
       return json(200, { files: list.map(pub) });
@@ -84,6 +90,7 @@ export async function startDriveMock() {
   return {
     files,
     calls,
+    mails,
     env: {
       STORAGE: 'drive',
       GOOGLE_CLIENT_ID: 'cid',
@@ -92,6 +99,7 @@ export async function startDriveMock() {
       GOOGLE_TOKEN_URL: `${base}/token`,
       GOOGLE_DRIVE_API: `${base}/drive/v3`,
       GOOGLE_DRIVE_UPLOAD: `${base}/upload/drive/v3`,
+      GOOGLE_GMAIL_API: `${base}/gmail/v1`,
     },
     close: () => new Promise((r) => server.close(r)),
   };

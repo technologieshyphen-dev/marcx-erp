@@ -1,3 +1,4 @@
+// Sign-in screens: password, the e-mailed two-step code, and the shared branded layout.
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -7,54 +8,17 @@ import {
   EyeOffIcon,
   LandmarkIcon,
   LockIcon,
+  MailIcon,
   ReceiptIcon,
   ShieldCheckIcon,
-  SmartphoneIcon,
   UserIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Button, Logo, cx } from '../components/ui.jsx';
+import { Button, Logo } from '../components/ui.jsx';
 import { ROLES } from '../lib/access.js';
 import { useStore } from '../store.jsx';
-const DEMO_LOGINS = [
-  {
-    u: 'hawaz',
-    p: 'Marcx@2026',
-    name: 'Hawaz',
-    role: 'Admin · Owner',
-  },
-  {
-    u: 'rifan',
-    p: 'Marcx@2026',
-    name: 'Rifan',
-    role: 'Admin · Owner',
-  },
-  {
-    u: 'accounts',
-    p: 'Staff@2026',
-    name: 'Anjali',
-    role: 'Accountant / CA',
-  },
-  {
-    u: 'office',
-    p: 'Staff@2026',
-    name: 'Office',
-    role: 'Office manager',
-  },
-  {
-    u: 'nimisha',
-    p: 'Staff@2026',
-    name: 'Nimisha',
-    role: 'Staff',
-  },
-  {
-    u: 'investor',
-    p: 'Invest@2026',
-    name: 'Momi new',
-    role: 'Investor',
-  },
-];
-function PinInput({ value, onChange }) {
+
+export function PinInput({ value, onChange }) {
   let n = useRef([]);
   let r = (r, i) => {
     let a = value.split('');
@@ -99,24 +63,9 @@ function PinInput({ value, onChange }) {
     </div>
   );
 }
-export function LoginPage() {
-  let { login, startSession, S } = useStore();
-  let [r, i] = useState('');
-  let [a, o] = useState('');
-  let [s, c] = useState(false);
-  let [l, u] = useState('');
-  let [d, f] = useState(false);
-  let [p, m] = useState(null);
-  let [h, g] = useState('');
-  useEffect(() => {
-    if (p && h.length === 6) {
-      if (h === p.code) {
-        startSession(p.user);
-      } else {
-        u('Code does not match. Try again.');
-      }
-    }
-  }, [h, p, startSession]);
+
+/** Branded two-column layout shared by sign-in, setup and the storage notice. */
+export function AuthShell({ children, wide = false }) {
   return (
     <div className="grid min-h-dvh lg:grid-cols-[1.05fr_1fr]">
       <aside className="relative hidden overflow-hidden bg-nav p-12 text-white lg:flex lg:flex-col">
@@ -179,191 +128,162 @@ export function LoginPage() {
             background: 'radial-gradient(80% 100% at 50% 0%, rgb(var(--brand)/.16), transparent 70%)',
           }}
         />
-        <div className="relative mx-auto w-full max-w-[420px]">
+        <div className={wide ? 'relative mx-auto w-full max-w-[560px]' : 'relative mx-auto w-full max-w-[420px]'}>
           <div className="mb-8 lg:hidden">
             <Logo size="lg" />
           </div>
-          {p ? (
-            <div className="animate-fade-up">
-              <button
-                onClick={() => {
-                  m(null);
-                  u('');
-                }}
-                className="mb-6 inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink"
-              >
-                <ArrowLeftIcon className="h-4 w-4" />
-                {' Back'}
-              </button>
-              <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-soft text-brand">
-                <ShieldCheckIcon className="h-7 w-7" />
-              </span>
-              <h2 className="mt-5 text-[26px] font-bold">Two-step check</h2>
-              <p className="mt-1 text-[14px] text-muted">
-                {ROLES[p.user.role].label}
-                {' logins need a 6-digit code sent to '}
-                <b className="text-ink">••••••{(p.user.phone || '').slice(-4)}</b>.
-              </p>
-              <div className="mt-6">
-                <PinInput
-                  value={h}
-                  onChange={(e) => {
-                    g(e);
-                    u('');
-                  }}
-                />
-              </div>
-              {l && (
-                <p className="mt-3 text-[13px] font-semibold text-neg" role="alert">
-                  {l}
-                </p>
-              )}
-              <div className="mt-5 flex items-start gap-3 rounded-xl border border-dashed border-accent/50 bg-accent-soft/60 px-3.5 py-3 text-[12.5px]">
-                <SmartphoneIcon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                <span>
-                  {'Demo only — no SMS is sent here. Your code is '}
-                  <button
-                    className="font-mono text-[14px] font-bold tracking-widest text-accent underline decoration-dotted"
-                    onClick={() => g(p.code)}
-                  >
-                    {p.code}
-                  </button>
-                  {' (tap to fill).'}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <form
-              onSubmit={async (i) => {
-                i?.preventDefault();
-                u('');
-                if (!r.trim() || !a) {
-                  u('Enter your username and password');
-                  return;
-                }
-                f(true);
-                let o = await login(r, a);
-                f(false);
-                if (o.error) {
-                  u(o.error);
-                } else if (S.settings.twoStep && ['owner', 'accountant'].includes(o.user.role)) {
-                  m({
-                    user: o.user,
-                    code: String(Math.floor(100000 /* 1e5 */ + Math.random() * 900000 /* 9e5 */)),
-                  });
-                  g('');
-                } else {
-                  startSession(o.user);
-                }
-              }}
-              className="animate-fade-up"
-            >
-              <h2 className="text-[28px] font-bold">Welcome back</h2>
-              <p className="mt-1 text-[14px] text-muted">
-                Sign in to Marcx ERP with your username, email or mobile.
-              </p>
-              <div className="mt-7 flex flex-col gap-4">
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[12.5px] font-semibold">Username / email / mobile</span>
-                  <span className="relative flex items-center">
-                    <UserIcon className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-muted" />
-                    <input
-                      className="field h-12 pl-11"
-                      autoComplete="username"
-                      value={r}
-                      onChange={(e) => i(e.target.value)}
-                      placeholder="e.g. hawaz"
-                      autoFocus
-                    />
-                  </span>
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[12.5px] font-semibold">Password</span>
-                  <span className="relative flex items-center">
-                    <LockIcon className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-muted" />
-                    <input
-                      className="field h-12 pl-11 pr-11"
-                      type={s ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={a}
-                      onChange={(e) => o(e.target.value)}
-                      placeholder="••••••••"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => c(!s)}
-                      className="absolute right-2 grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface2"
-                      aria-label={s ? 'Hide password' : 'Show password'}
-                    >
-                      {s ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
-                    </button>
-                  </span>
-                </label>
-                {l && (
-                  <p
-                    className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg"
-                    role="alert"
-                  >
-                    {l}
-                  </p>
-                )}
-                <Button
-                  type="submit"
-                  size="lg"
-                  iconRight={ArrowRightIcon}
-                  disabled={d}
-                  className="mt-1 w-full"
-                >
-                  {d ? 'Checking…' : 'Sign in'}
-                </Button>
-              </div>
-              <div className="mt-9">
-                <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-[0.14em] text-muted">
-                  <span className="h-px flex-1 bg-line" />
-                  Demo logins — tap to fill
-                  <span className="h-px flex-1 bg-line" />
-                </div>
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {DEMO_LOGINS.map((e, t) => (
-                    <button
-                      key={e.u}
-                      type="button"
-                      onClick={() => {
-                        i(e.u);
-                        o(e.p);
-                        u('');
-                      }}
-                      className={cx(
-                        'flex items-center gap-2.5 rounded-xl border bg-surface px-3 py-2.5 text-left transition hover:border-brand/50 hover:shadow-card',
-                        r === e.u ? 'border-brand ring-4 ring-brand/10' : 'border-line',
-                        t < 2 && 'bg-brand-soft/40'
-                      )}
-                    >
-                      <span
-                        className={cx(
-                          'grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[12px] font-bold',
-                          t < 2 ? 'bg-brand text-brand-ink' : 'bg-surface2 text-muted ring-1 ring-line'
-                        )}
-                      >
-                        {e.name[0]}
-                      </span>
-                      <span className="min-w-0">
-                        <b className="block truncate text-[13px]">{e.name}</b>
-                        <span className="block truncate text-[11.5px] text-muted">{e.role}</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-3 text-center text-[11.5px] text-muted">
-                  {'Admin password: '}
-                  <b className="font-mono text-ink">Marcx@2026</b>
-                  {' · others: Staff@2026 / Invest@2026'}
-                </p>
-              </div>
-            </form>
-          )}
+          {children}
         </div>
       </main>
     </div>
+  );
+}
+
+function TwoStep({ pending, onBack }) {
+  const { verifyCode, startSession } = useStore();
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const sent = useRef('');
+
+  useEffect(() => {
+    if (code.length !== 6 || busy || sent.current === code) return;
+    sent.current = code;
+    setBusy(true);
+    verifyCode(pending.challenge, code).then((res) => {
+      setBusy(false);
+      if (res.user) startSession(res.user);
+      else {
+        setError(res.error);
+        if (res.expired) setTimeout(onBack, 1800);
+      }
+    });
+  }, [code, busy, pending, verifyCode, startSession, onBack]);
+
+  return (
+    <div className="animate-fade-up">
+      <button
+        type="button"
+        onClick={onBack}
+        className="mb-6 inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink"
+      >
+        <ArrowLeftIcon className="h-4 w-4" /> Back
+      </button>
+      <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-soft text-brand">
+        <ShieldCheckIcon className="h-7 w-7" />
+      </span>
+      <h2 className="mt-5 text-[26px] font-bold">Two-step check</h2>
+      <p className="mt-1 text-[14px] text-muted">
+        {ROLES[pending.role]?.label || 'This'} logins need a 6-digit code. We e-mailed it to{' '}
+        <b className="text-ink">{pending.sentTo}</b>.
+      </p>
+      <div className="mt-6">
+        <PinInput
+          value={code}
+          onChange={(v) => {
+            setCode(v);
+            setError('');
+          }}
+        />
+      </div>
+      {busy && <p className="mt-3 text-[13px] font-semibold text-muted">Checking…</p>}
+      {error && (
+        <p className="mt-3 text-[13px] font-semibold text-neg" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="mt-5 flex items-start gap-3 rounded-xl border border-line bg-surface2 px-3.5 py-3 text-[12.5px] text-muted">
+        <MailIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+        <span>The code works once and expires in 10 minutes. Not in your inbox? Check spam, or go back and sign in again for a new code.</span>
+      </div>
+    </div>
+  );
+}
+
+export function LoginPage() {
+  const { login, startSession, S } = useStore();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);
+
+  return (
+    <AuthShell>
+      {pending ? (
+        <TwoStep pending={pending} onBack={() => setPending(null)} />
+      ) : (
+        <form
+          onSubmit={async (e) => {
+            e?.preventDefault();
+            setError('');
+            if (!username.trim() || !password) {
+              setError('Enter your username and password');
+              return;
+            }
+            setBusy(true);
+            const res = await login(username, password);
+            setBusy(false);
+            if (res.error) setError(res.error);
+            else if (res.twoStep) setPending(res.twoStep);
+            else startSession(res.user);
+          }}
+          className="animate-fade-up"
+        >
+          <h2 className="text-[28px] font-bold">Welcome back</h2>
+          <p className="mt-1 text-[14px] text-muted">
+            Sign in to {S.settings.brand || 'Marcx'} ERP with your username, email or mobile.
+          </p>
+          <div className="mt-7 flex flex-col gap-4">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[12.5px] font-semibold">Username / email / mobile</span>
+              <span className="relative flex items-center">
+                <UserIcon className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-muted" />
+                <input
+                  className="field h-12 pl-11"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoFocus
+                />
+              </span>
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[12.5px] font-semibold">Password</span>
+              <span className="relative flex items-center">
+                <LockIcon className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-muted" />
+                <input
+                  className="field h-12 pl-11 pr-11"
+                  type={show ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShow(!show)}
+                  className="absolute right-2 grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface2"
+                  aria-label={show ? 'Hide password' : 'Show password'}
+                >
+                  {show ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+                </button>
+              </span>
+            </label>
+            {error && (
+              <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
+                {error}
+              </p>
+            )}
+            <Button type="submit" size="lg" iconRight={ArrowRightIcon} disabled={busy} className="mt-1 w-full">
+              {busy ? 'Checking…' : 'Sign in'}
+            </Button>
+          </div>
+          <p className="mt-8 text-center text-[12px] text-muted">
+            Forgot your password? Ask an owner to reset it in Users &amp; roles.
+          </p>
+        </form>
+      )}
+    </AuthShell>
   );
 }

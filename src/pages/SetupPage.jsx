@@ -3,7 +3,7 @@ import { ArrowLeftIcon, ArrowRightIcon, BuildingIcon, CloudIcon, MailIcon, Shiel
 import { useEffect, useRef, useState } from 'react';
 import { Button, Field, Input, Select } from '../components/ui.jsx';
 import { passwordProblem } from '../lib/access.js';
-import { GSTIN_RE, MOBILE_RE, STATE_CODES } from '../lib/format.js';
+import { GSTIN_RE, LOGIN_PHONE_RE, STATE_CODES } from '../lib/format.js';
 import { DEFAULT_COMPANY } from '../lib/setup.js';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
@@ -92,7 +92,7 @@ export function SetupPage() {
     if (!owner.name.trim()) return 'Your name is required';
     if (!/^[a-z0-9._-]{3,20}$/.test(owner.username.trim().toLowerCase())) return 'Username: 3–20 letters/numbers, no spaces';
     if (!EMAIL_RE.test(owner.email.trim())) return 'Enter a valid e-mail — sign-in codes are sent there';
-    if (owner.phone && !MOBILE_RE.test(owner.phone)) return 'Mobile number must be 10 digits starting 6–9';
+    if (owner.phone && !LOGIN_PHONE_RE.test(owner.phone)) return 'Mobile: 10 digits starting 6–9, or + country code (e.g. +966501234567)';
     const pw = passwordProblem(owner.password);
     if (pw) return `Password: ${pw.toLowerCase()}`;
     if (owner.password !== owner.confirm) return 'The two passwords do not match';
@@ -171,8 +171,8 @@ export function SetupPage() {
             <Field label="E-mail" required hint="Sign-in codes are sent here">
               <Input type="email" value={owner.email} onChange={(e) => o({ email: e.target.value })} autoComplete="email" />
             </Field>
-            <Field label="Mobile">
-              <Input inputMode="numeric" maxLength={10} value={owner.phone} onChange={(e) => o({ phone: e.target.value.replace(/\D/g, '') })} />
+            <Field label="Mobile" hint="Indian 10 digits, or + country code">
+              <Input inputMode="tel" maxLength={16} value={owner.phone} onChange={(e) => o({ phone: e.target.value.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '') })} />
             </Field>
             <Field label="Password" required hint="At least 8 characters, letters and numbers">
               <Input type="password" value={owner.password} onChange={(e) => o({ password: e.target.value })} autoComplete="new-password" />

@@ -102,6 +102,14 @@ class DriveStorage {
     return { id: file.id, name: file.name, link: file.webViewLink || '' };
   }
 
+  async binaryInfo(name) {
+    const folder = await this.folder();
+    const found = await drive.listFiles(`'${folder.id}' in parents and name='${name.replace(/'/g, "\\'")}'`);
+    if (!found[0]) return null;
+    this.#binary.set(name, found[0]);
+    return { link: found[0].webViewLink || `https://drive.google.com/file/d/${found[0].id}/view`, modifiedTime: found[0].modifiedTime };
+  }
+
   /** Creates or replaces a binary file (the Excel copy) in the main folder; returns its Drive link. */
   async putBinary(name, buffer, mimeType) {
     const folder = await this.folder();
@@ -162,6 +170,14 @@ class FileStorage {
     const safe = name.replace(/[^\w.\- ]+/g, '_');
     await fs.writeFile(path.join(dir, safe), content);
     return { id: safe, name: safe, link: '' };
+  }
+  async binaryInfo(name) {
+    try {
+      const st = await fs.stat(path.join(this.dir, name));
+      return { link: '', modifiedTime: st.mtime.toISOString() };
+    } catch {
+      return null;
+    }
   }
   async putBinary(name, buffer) {
     await fs.mkdir(this.dir, { recursive: true });

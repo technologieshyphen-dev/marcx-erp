@@ -45,6 +45,7 @@ async function readBody(req) {
 }
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+let lastExcelKick = 0;
 
 /** Rebuilds the Excel copy of the books in the Drive folder (after the response, so saving stays fast). */
 function scheduleExcel(r) {
@@ -134,7 +135,7 @@ function cleanSetup(body) {
     name: String(o.name || '').trim(),
     username: String(o.username || '').trim().toLowerCase(),
     email: String(o.email || '').trim(),
-    phone: String(o.phone || '').replace(/\D/g, '').slice(-10),
+    phone: String(o.phone || '').replace(/[^\d+]/g, '').slice(0, 16),
   };
   if (!owner.name) throw httpError(400, 'Owner name is required');
   if (!USERNAME_RE.test(owner.username)) throw httpError(400, 'Username: 3–20 letters/numbers, no spaces');
@@ -193,6 +194,15 @@ const routes = [
         const info = await storage.info();
         out.folder = { name: info.folderName, link: info.folderLink };
         out.needsSetup = !(await storage.read('meta'));
+        if (!out.needsSetup) {
+          const xl = await storage.binaryInfo(EXCEL_NAME).catch(() => null);
+          out.excel = xl || { creating: true };
+          // First run after an update: create the Excel copy if it is missing (at most every 10 minutes).
+          if (!xl && Date.now() - lastExcelKick > 600_000) {
+            lastExcelKick = Date.now();
+            scheduleExcel(new Repo(storage));
+          }
+        }
       } catch (e) {
         out.configured = false;
         out.error = e.message;

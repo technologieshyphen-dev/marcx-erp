@@ -65,6 +65,8 @@ export const finYear = (e) => {
   return `${String(n).slice(2)}-${String(n + 1).slice(2)}`;
 };
 export const MOBILE_RE = /^[6-9]\d{9}$/;
+/** Login mobile: Indian 10-digit, or any international number written with + and country code. */
+export const LOGIN_PHONE_RE = /^(?:[6-9]\d{9}|\+\d{8,15})$/;
 export const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 export const STATE_CODES = [
   ['01', 'Jammu and Kashmir'],

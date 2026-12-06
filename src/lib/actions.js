@@ -1,6 +1,6 @@
 import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
 import { createEngine } from './engine.js';
-import { GSTIN_RE, MOBILE_RE, TODAY, nextDocNo } from './format.js';
+import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, nextDocNo } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 const assert = (e, t) => {
   if (!e) {
@@ -842,7 +842,7 @@ export function saveUser(e, t, n, r) {
     .toLowerCase();
   assert(String(t.name || '').trim(), 'Name is required');
   assert(/^[a-z0-9._-]{3,20}$/.test(i), 'Username: 3–20 letters/numbers, no spaces');
-  assert(!t.phone || MOBILE_RE.test(t.phone), 'Mobile number must be 10 digits starting 6–9');
+  assert(!t.phone || LOGIN_PHONE_RE.test(t.phone), 'Mobile: 10 digits starting 6–9, or + country code (e.g. +966501234567)');
   assert(!e.users.some((e) => e.username === i && e.id !== t.id), 'This username is taken');
   assert(
     !t.phone || !e.users.some((e) => e.phone === t.phone && e.id !== t.id),

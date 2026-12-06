@@ -116,13 +116,13 @@ function UserForm({ user, onClose }) {
               autoCapitalize="none"
             />
           </Field>
-          <Field label="Mobile" hint="For 2-step code & alerts">
+          <Field label="Mobile" hint="Indian 10 digits, or + country code (e.g. +966…)">
             <Input
-              inputMode="numeric"
+              inputMode="tel"
               value={a.phone}
               onChange={(e) =>
                 d({
-                  phone: e.target.value.replace(/\D/g, '').slice(0, 10),
+                  phone: e.target.value.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '').slice(0, 16),
                 })
               }
             />

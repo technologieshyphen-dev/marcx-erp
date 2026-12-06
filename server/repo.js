@@ -31,8 +31,9 @@ export function sanitize(state, user) {
 }
 
 export class Repo {
-  constructor(storage) {
+  constructor(storage, { onChange } = {}) {
     this.storage = storage;
+    this.onChange = onChange || (() => {});
   }
 
   async meta() {
@@ -53,6 +54,7 @@ export class Repo {
       updatedBy: by,
     };
     await this.storage.write(META, next);
+    this.onChange(this);
     return next;
   }
 
@@ -144,6 +146,7 @@ export class Repo {
     next.updatedAt = new Date().toISOString();
     next.updatedBy = user?.name || 'System';
     await this.storage.write(META, next);
+    this.onChange(this);
     return { rev: next.rev, changed: changed + (metaChanges ? 1 : 0) };
   }
 

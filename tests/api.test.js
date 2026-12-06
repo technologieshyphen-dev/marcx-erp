@@ -146,3 +146,30 @@ test('owner can recover the login with the setup key', async () => {
   assert.equal((await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Strong#Pass1' })).status, 401);
   assert.equal((await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).status, 200);
 });
+
+test('an Excel copy of the books is kept up to date and can be downloaded', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
+  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'expenses', id: 'EXL1', record: { id: 'EXL1', date: '2026-12-06', cat: 'Rent', amount: 7777, mode: 'Bank' }, index: 0 }] }, t);
+  const file = path.join(api.dir, 'MARCX ERP Data.xlsx');
+  for (let i = 0; i < 40 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 500));
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(file);
+  const names = wb.worksheets.map((w) => w.name);
+  for (const n of ['Read me', 'Users', 'Contacts', 'Sales', 'Purchases', 'Expenses', 'Settings']) assert.ok(names.includes(n), n);
+  const exp = wb.getWorksheet('Expenses');
+  const header = exp.getRow(1).values;
+  const amountCol = header.indexOf('amount');
+  const values = [];
+  exp.eachRow((row, i) => i > 1 && values.push(row.getCell(amountCol).value));
+  assert.ok(values.includes(7777), 'new expense is in the Excel file');
+  const users = wb.getWorksheet('Users');
+  assert.ok(!users.getRow(1).values.includes('pass'), 'password hashes are not exported');
+  const res = await fetch(`${api.base}/excel`, { headers: { Authorization: `Bearer ${t}` } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /spreadsheetml/);
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.equal(buf.subarray(0, 2).toString(), 'PK');
+  assert.equal((await fetch(`${api.base}/excel`)).status, 401);
+});

@@ -18,6 +18,7 @@ class DriveStorage {
   #files = null; // Map name -> file
   #filesAt = 0;
   #sub = new Map();
+  #binary = new Map();
 
   async folder() {
     if (this.#folder) return this.#folder;
@@ -101,6 +102,28 @@ class DriveStorage {
     return { id: file.id, name: file.name, link: file.webViewLink || '' };
   }
 
+  /** Creates or replaces a binary file (the Excel copy) in the main folder; returns its Drive link. */
+  async putBinary(name, buffer, mimeType) {
+    const folder = await this.folder();
+    if (!this.#binary.has(name)) {
+      const found = await drive.listFiles(`'${folder.id}' in parents and name='${name.replace(/'/g, "\\'")}'`);
+      if (found[0]) this.#binary.set(name, found[0]);
+    }
+    const existing = this.#binary.get(name);
+    if (existing) {
+      try {
+        await drive.updateFile(existing.id, buffer, mimeType);
+        return { id: existing.id, link: existing.webViewLink || `https://drive.google.com/file/d/${existing.id}/view` };
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        this.#binary.delete(name);
+      }
+    }
+    const created = await drive.createFile({ name, parent: folder.id, content: buffer, mimeType, appProperties: { marcxDoc: 'excel' } });
+    this.#binary.set(name, created);
+    return { id: created.id, link: created.webViewLink || `https://drive.google.com/file/d/${created.id}/view` };
+  }
+
   async info() {
     const folder = await this.folder();
     return { kind: this.kind, folderId: folder.id, folderName: folder.name, folderLink: folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}` };
@@ -139,6 +162,11 @@ class FileStorage {
     const safe = name.replace(/[^\w.\- ]+/g, '_');
     await fs.writeFile(path.join(dir, safe), content);
     return { id: safe, name: safe, link: '' };
+  }
+  async putBinary(name, buffer) {
+    await fs.mkdir(this.dir, { recursive: true });
+    await fs.writeFile(path.join(this.dir, name), buffer);
+    return { id: name, link: '' };
   }
   async info() {
     return { kind: this.kind, folderName: this.dir, folderLink: '' };

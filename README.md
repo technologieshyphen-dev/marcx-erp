@@ -23,7 +23,11 @@ tests/               API tests (local files + a Google Drive mock)
   register: `sales.json`, `purchases.json`, `units.json`, `contacts.json`, `users.json`, `audit.json`, …
 * Every change in the UI becomes record-level **create / update / delete** operations sent to `POST /api/sync`.
   Other signed-in users get the changes automatically (every 25 s and when the tab gets focus).
-* CSV exports are also copied to **Exports/**, and backups (download, restore, reset) go to **Backups/**.
+* **MARCX ERP Data.xlsx** in the same folder is an Excel copy of the books — one sheet per register (Sales, Purchases,
+  Stock units, Contacts, Expenses, Payroll…, with invoice lines etc. on their own sheets). It is rebuilt automatically
+  after every change; owners and the accountant can also download it from the Backup button. Editing the Excel file
+  does not change the app.
+* CSV exports are also copied to **Exports/**, and backups (download, restore) go to **Backups/**.
 * If the server has no storage configured, the site shows a **Connect Google Drive** screen. The owner can still
   choose *Use this browser only* (data stays on that device). The header button shows *Drive* or *This browser*.
 

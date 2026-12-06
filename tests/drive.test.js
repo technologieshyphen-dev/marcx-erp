@@ -85,3 +85,18 @@ test('CSV exports and backups go to subfolders', async () => {
   assert.equal((await api.call('GET', '/admin/export', undefined, token)).status, 200);
   assert.ok(fileNamed('Backups'));
 });
+
+test('an Excel copy is kept in the Drive folder', async () => {
+  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'contacts', id: 'KX', record: { id: 'KX', name: 'Excel Check', types: ['customer'] } }] }, token);
+  let f;
+  for (let i = 0; i < 50 && !(f = fileNamed('MARCX ERP Data.xlsx')); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(f, 'xlsx created');
+  assert.deepEqual(f.parents, [fileNamed('MARCX ERP Data').id]);
+  assert.equal(f.mimeType, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const before = f.modifiedTime;
+  await new Promise((r) => setTimeout(r, 20));
+  await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'contacts', id: 'KX' }] }, token);
+  for (let i = 0; i < 50 && fileNamed('MARCX ERP Data.xlsx').modifiedTime === before; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.notEqual(fileNamed('MARCX ERP Data.xlsx').modifiedTime, before, 'same file updated, not duplicated');
+  assert.equal([...drive.files.values()].filter((x) => x.name === 'MARCX ERP Data.xlsx').length, 1);
+});

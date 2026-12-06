@@ -139,9 +139,12 @@ export async function downloadText(id) {
 export async function createFile({ name, parent, content, mimeType = 'application/json', appProperties = {} }) {
   const boundary = `marcx${crypto.randomBytes(8).toString('hex')}`;
   const meta = { name, mimeType, parents: parent ? [parent] : undefined, appProperties };
-  const body =
+  const binary = Buffer.isBuffer(content);
+  const head =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
-    `--${boundary}\r\nContent-Type: ${mimeType}; charset=UTF-8\r\n\r\n${content}\r\n--${boundary}--`;
+    `--${boundary}\r\nContent-Type: ${mimeType}${binary ? '' : '; charset=UTF-8'}\r\n\r\n`;
+  const tail = `\r\n--${boundary}--`;
+  const body = binary ? Buffer.concat([Buffer.from(head), content, Buffer.from(tail)]) : head + content + tail;
   const res = await driveFetch(
     `${config.driveUpload}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,modifiedTime,webViewLink,appProperties`,
     { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body }
@@ -153,7 +156,7 @@ export async function createFile({ name, parent, content, mimeType = 'applicatio
 export async function updateFile(id, content, mimeType = 'application/json') {
   const res = await driveFetch(
     `${config.driveUpload}/files/${encodeURIComponent(id)}?uploadType=media&supportsAllDrives=true&fields=id,name,modifiedTime`,
-    { method: 'PATCH', headers: { 'Content-Type': `${mimeType}; charset=UTF-8` }, body: content }
+    { method: 'PATCH', headers: { 'Content-Type': Buffer.isBuffer(content) ? mimeType : `${mimeType}; charset=UTF-8` }, body: content }
   );
   return res.json();
 }

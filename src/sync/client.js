@@ -51,6 +51,25 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
   return data;
 }
 
+/** Downloads the full Excel workbook (owners and accountant). */
+export async function downloadExcel() {
+  const res = await fetch('/api/excel', { headers: { Authorization: `Bearer ${tokenStore.get()}` } });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new ApiError(body.error || `Download failed (${res.status})`, res.status);
+  }
+  const blob = await res.blob();
+  const name = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'MARCX-ERP.xlsx';
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),

@@ -5,6 +5,8 @@ import { config } from './config.js';
 import { googleCreds, resolveStorageMode } from './credentials.js';
 import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
+import { waitUntil } from '@vercel/functions';
+import { EXCEL_NAME, buildWorkbook } from './excel.js';
 import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
@@ -42,10 +44,25 @@ async function readBody(req) {
   }
 }
 
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** Rebuilds the Excel copy of the books in the Drive folder (after the response, so saving stays fast). */
+function scheduleExcel(r) {
+  const job = (async () => {
+    const { state, rev } = await r.loadState();
+    const buffer = await buildWorkbook(state, { company: state.settings?.company, rev });
+    await r.storage.putBinary(EXCEL_NAME, buffer, XLSX);
+  })().catch((e) => console.error('[excel]', e.message));
+  try {
+    waitUntil(job);
+  } catch {}
+  return job;
+}
+
 async function repo() {
   const storage = await getStorage();
   if (!storage) throw httpError(503, 'Storage is not configured. Set the Google Drive environment variables.');
-  return new Repo(storage);
+  return new Repo(storage, { onChange: scheduleExcel });
 }
 
 async function currentUser(req, r) {
@@ -463,6 +480,15 @@ const routes = [
     const meta = await r.writeState(data, user.name);
     return { rev: meta.rev };
   }],
+  ['GET', '/excel', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!['owner', 'accountant'].includes(user.role)) throw httpError(403, 'Only owners and the accountant can download all data');
+    const { state, rev } = await r.loadState();
+    const buffer = await buildWorkbook(state, { company: state.settings?.company, rev });
+    return { file: { name: `MARCX-ERP-${new Date().toISOString().slice(0, 10)}.xlsx`, mime: XLSX, buffer } };
+  }],
+
   ['POST', '/exports', async ({ req, body }) => {
     const r = await repo();
     await currentUser(req, r);
@@ -502,6 +528,13 @@ export async function handle(req, res) {
       const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? await readBody(req) : {};
       const out = await route.fn({ req, params, body });
+      if (out && out.file) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', out.file.mime);
+        res.setHeader('Content-Disposition', `attachment; filename="${out.file.name}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.end(out.file.buffer);
+      }
       if (out && out.redirect) {
         res.statusCode = 302;
         res.setHeader('Location', out.redirect);

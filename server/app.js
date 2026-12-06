@@ -68,6 +68,8 @@ function stamp(name, ext) {
 const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
 const CODE_TTL = 10 * 60_000;
 const MAX_TRIES = 5;
+const LOCK_AFTER = 5;
+const LOCK_MS = 15 * 60_000;
 
 async function createChallenge(r, payload) {
   const auth = (await r.storage.read('auth')) || { challenges: {} };
@@ -272,7 +274,25 @@ const routes = [
     );
     if (!user) throw httpError(401, 'No user with that username, email or mobile');
     if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
-    if (!safeEqual(hashPassword(String(body.password || '')), user.pass)) throw httpError(401, 'Wrong password');
+    // Too many wrong passwords lock the login for a while (stops password guessing).
+    const auth = (await r.storage.read('auth')) || { challenges: {} };
+    const fail = auth.fails?.[user.id];
+    if (fail?.until > Date.now()) {
+      const mins = Math.ceil((fail.until - Date.now()) / 60_000);
+      throw httpError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or ask an owner to reset your password.`);
+    }
+    if (!safeEqual(hashPassword(String(body.password || '')), user.pass)) {
+      auth.fails = auth.fails || {};
+      const count = (fail && fail.until <= Date.now() && fail.count >= LOCK_AFTER ? 0 : fail?.count || 0) + 1;
+      auth.fails[user.id] = { count, until: count >= LOCK_AFTER ? Date.now() + LOCK_MS : 0 };
+      await r.storage.write('auth', auth);
+      const left = LOCK_AFTER - count;
+      throw httpError(401, left > 0 ? `Wrong password (${left} tr${left === 1 ? 'y' : 'ies'} left)` : 'Too many wrong passwords. This login is locked for 15 minutes.');
+    }
+    if (fail) {
+      delete auth.fails[user.id];
+      await r.storage.write('auth', auth);
+    }
     const twoStep = state.settings?.twoStep && ['owner', 'accountant'].includes(user.role) && !config.twoStepDisabled;
     if (twoStep) {
       if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');

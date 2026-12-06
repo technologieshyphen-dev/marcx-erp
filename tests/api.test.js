@@ -125,3 +125,14 @@ test('CSV exports are saved', async () => {
   assert.equal(r.status, 200);
   assert.ok(fs.existsSync(path.join(api.dir, 'Exports', 'sales.csv')));
 });
+
+test('five wrong passwords lock the login for 15 minutes', async () => {
+  let r;
+  for (let i = 0; i < 5; i++) r = await api.call('POST', '/auth/login', { login: 'nimisha', password: 'wrong-pass-1' });
+  assert.equal(r.status, 401);
+  assert.match(r.body.error, /locked/);
+  const right = await api.call('POST', '/auth/login', { login: 'nimisha', password: 'Staff#2026' });
+  assert.equal(right.status, 429, 'even the right password waits until the lock ends');
+  const other = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Strong#Pass1' });
+  assert.equal(other.status, 200, 'other logins are not affected');
+});

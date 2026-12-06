@@ -1,0 +1,138 @@
+import { CircleCheckIcon, LockIcon, TriangleAlertIcon } from 'lucide-react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { AppLayout } from './components/layout.jsx';
+import { Empty, cx } from './components/ui.jsx';
+import { can } from './lib/access.js';
+import { AlertsPage } from './pages/AlertsPage.jsx';
+import { AuditPage } from './pages/AuditPage.jsx';
+import { BankingPage } from './pages/BankingPage.jsx';
+import { ContactsPage } from './pages/ContactsPage.jsx';
+import { CreditPage } from './pages/CreditPage.jsx';
+import { DocsPage } from './pages/DocsPage.jsx';
+import { ExpensesPage } from './pages/ExpensesPage.jsx';
+import { GstPage } from './pages/GstPage.jsx';
+import { HomePage } from './pages/HomePage.jsx';
+import { HrPage } from './pages/HrPage.jsx';
+import { InvestorsPage } from './pages/InvestorsPage.jsx';
+import { ItemsPage } from './pages/ItemsPage.jsx';
+import { LoginPage } from './pages/LoginPage.jsx';
+import { PaymentsPage } from './pages/PaymentsPage.jsx';
+import { PayrollPage } from './pages/PayrollPage.jsx';
+import { PerformancePage } from './pages/PerformancePage.jsx';
+import { PurchasesPage } from './pages/PurchasesPage.jsx';
+import { ReceiptsPage } from './pages/ReceiptsPage.jsx';
+import { ReportsPage } from './pages/ReportsPage.jsx';
+import { SalesPage } from './pages/SalesPage.jsx';
+import { SearchPage } from './pages/SearchPage.jsx';
+import { SettingsPage } from './pages/SettingsPage.jsx';
+import { StockPage } from './pages/StockPage.jsx';
+import { UsersPage } from './pages/UsersPage.jsx';
+import { StoreProvider, useStore } from './store.jsx';
+function RequireArea({ area, children }) {
+  let { user } = useStore();
+  return can(user, area) ? (
+    children
+  ) : (
+    <Empty icon={LockIcon} text="Your role does not open this screen. Ask an owner if you need access." />
+  );
+}
+function Toasts() {
+  let { toasts } = useStore();
+  return (
+    <div
+      className="pointer-events-none fixed inset-x-0 bottom-24 z-[70] flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:pr-6"
+      aria-live="polite"
+    >
+      {toasts.map((e) => (
+        <div
+          key={e.id}
+          className={cx(
+            'pointer-events-auto flex max-w-md animate-fade-up items-start gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-semibold shadow-lift',
+            e.tone === 'neg' ? 'bg-neg text-white' : 'bg-ink text-surface'
+          )}
+        >
+          {e.tone === 'neg' ? (
+            <TriangleAlertIcon className="mt-px h-4 w-4 shrink-0" />
+          ) : (
+            <CircleCheckIcon className="mt-px h-4 w-4 shrink-0 text-accent" />
+          )}
+          {e.msg}
+        </div>
+      ))}
+    </div>
+  );
+}
+const ROUTES = [
+  ['/', 'home', HomePage],
+  ['/alerts', 'alerts', AlertsPage],
+  ['/stock', 'stock', StockPage],
+  ['/purchases', 'purchases', PurchasesPage],
+  ['/sales', 'sales', SalesPage],
+  ['/contacts', 'contacts', ContactsPage],
+  ['/payments', 'payments', PaymentsPage],
+  ['/banking', 'banking', BankingPage],
+  ['/expenses', 'expenses', ExpensesPage],
+  ['/credit', 'credit', CreditPage],
+  ['/reports', 'reports', ReportsPage],
+  ['/investors', 'investors', InvestorsPage],
+  ['/payroll', 'payroll', PayrollPage],
+  ['/docs', 'docs', DocsPage],
+  ['/items', 'items', ItemsPage],
+  ['/receipts', 'receipts', ReceiptsPage],
+  ['/performance', 'performance', PerformancePage],
+  ['/hr', 'hr', HrPage],
+  ['/gst', 'gst', GstPage],
+  ['/settings', 'settings', SettingsPage],
+  ['/users', 'users', UsersPage],
+  ['/audit', 'audit', AuditPage],
+];
+function Splash() {
+  return (
+    <div className="grid min-h-dvh place-items-center" aria-busy="true">
+      <div className="flex flex-col items-center gap-4 text-muted">
+        <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-brand/20 border-t-brand" />
+        <span className="text-[13px] font-semibold">Opening MARCX workspace…</span>
+      </div>
+    </div>
+  );
+}
+function AppRoutes() {
+  let { user, ready } = useStore();
+  if (!ready) return <Splash />;
+  return user ? (
+    <AppLayout>
+      <Routes>
+        {ROUTES.map(([e, t, N]) => (
+          <Route
+            key={e}
+            path={e}
+            element={
+              <RequireArea area={t}>
+                <N />
+              </RequireArea>
+            }
+          />
+        ))}
+        <Route path="/search" element={<SearchPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <Toasts />
+    </AppLayout>
+  ) : (
+    <>
+      <LoginPage />
+      <Toasts />
+    </>
+  );
+}
+const Router = BrowserRouter;
+export function App() {
+  return (
+    <StoreProvider>
+      <Router>
+        <AppRoutes />
+      </Router>
+    </StoreProvider>
+  );
+}
+export default App;

@@ -1,0 +1,79 @@
+import { useState } from 'react';
+import { Avatar, Card, DataTable, PageHeader, SearchInput, Select } from '../components/ui.jsx';
+import { fmtDateTime } from '../lib/format.js';
+import { textMatch } from '../lib/hooks.js';
+import { useStore } from '../store.jsx';
+export function AuditPage() {
+  let { S } = useStore();
+  let [t, n] = useState('');
+  let [r, i] = useState('');
+  let a = [...new Set(S.audit.map((e) => e.user))];
+  let o = S.audit.filter((e) => (!r || e.user === r) && textMatch(t, [e.action, e.ref, e.detail, e.user]));
+  return (
+    <>
+      <PageHeader
+        title="Audit log"
+        sub="Every change, who made it and when. Read-only — nobody can edit or delete it."
+      />
+      <Card>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <SearchInput
+              value={t}
+              onChange={n}
+              placeholder="Search action, reference, detail…"
+              className="flex-1"
+            />
+            <Select
+              value={r}
+              onChange={(e) => i(e.target.value)}
+              options={[['', 'Everyone'], ...a]}
+              className="sm:w-48"
+            />
+          </div>
+          <DataTable
+            dense
+            rows={o.slice(0, 300)}
+            columns={[
+              {
+                key: 'at',
+                label: 'When',
+                mobile: 'sub',
+                render: (e) => (
+                  <span className="whitespace-nowrap text-[12px] text-muted">{fmtDateTime(e.at)}</span>
+                ),
+              },
+              {
+                key: 'u',
+                label: 'User',
+                mobile: 'sub',
+                render: (e) => (
+                  <span className="flex items-center gap-2">
+                    <Avatar name={e.user} className="hidden h-7 w-7 text-[10px] md:grid" tone="muted" />
+                    {e.user}
+                  </span>
+                ),
+              },
+              {
+                key: 'a',
+                label: 'Action',
+                mobile: 'title',
+                render: (e) => <b className="font-semibold">{e.action}</b>,
+              },
+              {
+                key: 'r',
+                label: 'Reference',
+                render: (e) => <span className="font-mono text-[12px] text-brand">{e.ref}</span>,
+              },
+              {
+                key: 'd',
+                label: 'Detail',
+                render: (e) => <span className="text-[12px] text-muted">{e.detail}</span>,
+              },
+            ]}
+          />
+        </div>
+      </Card>
+    </>
+  );
+}

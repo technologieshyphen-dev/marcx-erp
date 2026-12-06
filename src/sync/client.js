@@ -1,0 +1,74 @@
+// Browser client for the MARCX ERP API (Google Drive backed). All calls return parsed JSON or throw ApiError.
+
+const TOKEN_KEY = 'marcx-token';
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const tokenStore = {
+  get() {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  },
+  set(token) {
+    try {
+      if (token) localStorage.setItem(TOKEN_KEY, token);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch {}
+  },
+};
+
+async function request(method, path, { body, token = tokenStore.get(), timeout = 45000 } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    throw new ApiError(e.name === 'AbortError' ? 'The server took too long to answer.' : 'Cannot reach the server.', 0);
+  } finally {
+    clearTimeout(timer);
+  }
+  const type = res.headers.get('content-type') || '';
+  if (!type.includes('application/json')) throw new ApiError('The API is not available on this host.', res.status || 0);
+  const data = await res.json();
+  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+  return data;
+}
+
+export const api = {
+  health: () => request('GET', '/health', { token: '', timeout: 20000 }),
+  login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
+  data: () => request('GET', '/data'),
+  revision: () => request('GET', '/revision', { timeout: 20000 }),
+  sync: (payload) => request('POST', '/sync', { body: payload }),
+  exportAll: () => request('GET', '/admin/export'),
+  importAll: (backup) => request('POST', '/admin/import', { body: backup }),
+  reset: () => request('POST', '/admin/reset', { body: {} }),
+  saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
+};
+
+let serverMode = false;
+export const setServerMode = (on) => (serverMode = on);
+export const isServerMode = () => serverMode;
+
+/** Copies a CSV the user downloads into the Drive "Exports" folder too (server mode only, best effort). */
+export function saveExportCopy(name, content) {
+  if (!serverMode || !tokenStore.get()) return;
+  api.saveExport(name, content, 'text/csv').catch(() => {});
+}

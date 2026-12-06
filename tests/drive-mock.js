@@ -1,0 +1,98 @@
+// In-memory stand-in for the Google OAuth token endpoint and the Drive v3 endpoints the server uses.
+import http from 'node:http';
+
+export async function startDriveMock() {
+  const files = new Map(); // id -> { id, name, mimeType, parents, appProperties, content, trashed, modifiedTime }
+  const calls = [];
+  let seq = 0;
+
+  const matches = (f, query) => {
+    let rest = query;
+    const take = (re) => {
+      const m = rest.match(re);
+      if (m) rest = rest.replace(m[0], '');
+      return m;
+    };
+    let ok = true;
+    let m;
+    while ((m = take(/appProperties has \{ key='([^']+)' and value='([^']+)' \}/))) ok &&= f.appProperties?.[m[1]] === m[2];
+    while ((m = take(/mimeType='([^']+)'/))) ok &&= f.mimeType === m[1];
+    while ((m = take(/name='([^']+)'/))) ok &&= f.name === m[1];
+    while ((m = take(/'([^']+)' in parents/))) ok &&= (f.parents || []).includes(m[1]);
+    if (take(/trashed=false/)) ok &&= !f.trashed;
+    if (rest.replace(/\band\b/g, '').trim()) throw new Error('unsupported query part: ' + rest);
+    return ok;
+  };
+  const pub = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    calls.push(`${req.method} ${url.pathname}`);
+    const json = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (url.pathname === '/token') {
+      const p = new URLSearchParams(raw);
+      if (p.get('grant_type') === 'refresh_token' && p.get('refresh_token') === 'good-refresh') return json(200, { access_token: 'tok-1', expires_in: 3600 });
+      return json(400, { error: 'invalid_grant' });
+    }
+    if (req.headers.authorization !== 'Bearer tok-1') return json(401, { error: { message: 'bad token' } });
+    if (url.pathname === '/drive/v3/files' && req.method === 'GET') {
+      const list = [...files.values()].filter((f) => matches(f, url.searchParams.get('q')));
+      return json(200, { files: list.map(pub) });
+    }
+    if (url.pathname === '/drive/v3/files' && req.method === 'POST') {
+      const meta = JSON.parse(raw);
+      const f = { id: `f${++seq}`, ...meta, parents: meta.parents || [], content: '', modifiedTime: new Date().toISOString() };
+      files.set(f.id, f);
+      return json(200, pub(f));
+    }
+    let m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/);
+    if (m && req.method === 'GET') {
+      const f = files.get(m[1]);
+      if (!f) return json(404, { error: { message: 'File not found' } });
+      if (url.searchParams.get('alt') === 'media') {
+        res.writeHead(200, { 'Content-Type': f.mimeType });
+        return res.end(f.content);
+      }
+      return json(200, pub(f));
+    }
+    if (url.pathname === '/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'multipart') {
+      const boundary = req.headers['content-type'].match(/boundary=(.+)$/)[1];
+      const parts = raw.split(`--${boundary}`).slice(1, -1).map((p) => p.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, ''));
+      const meta = JSON.parse(parts[0]);
+      const f = { id: `f${++seq}`, ...meta, parents: meta.parents || [], content: parts[1], modifiedTime: new Date().toISOString() };
+      files.set(f.id, f);
+      return json(200, pub(f));
+    }
+    m = url.pathname.match(/^\/upload\/drive\/v3\/files\/([^/]+)$/);
+    if (m && req.method === 'PATCH') {
+      const f = files.get(m[1]);
+      if (!f) return json(404, { error: { message: 'File not found' } });
+      f.content = raw;
+      f.modifiedTime = new Date().toISOString();
+      return json(200, pub(f));
+    }
+    json(404, { error: { message: `mock: no route ${req.method} ${url.pathname}` } });
+  });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    files,
+    calls,
+    env: {
+      STORAGE: 'drive',
+      GOOGLE_CLIENT_ID: 'cid',
+      GOOGLE_CLIENT_SECRET: 'csecret',
+      GOOGLE_REFRESH_TOKEN: 'good-refresh',
+      GOOGLE_TOKEN_URL: `${base}/token`,
+      GOOGLE_DRIVE_API: `${base}/drive/v3`,
+      GOOGLE_DRIVE_UPLOAD: `${base}/upload/drive/v3`,
+    },
+    close: () => new Promise((r) => server.close(r)),
+  };
+}

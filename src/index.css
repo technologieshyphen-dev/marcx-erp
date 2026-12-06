@@ -1,0 +1,154 @@
+/* MARCX ERP — base styles, design tokens and shared component classes */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+:root{
+  --bg:244 246 251;
+  --surface:255 255 255;
+  --surface2:248 249 253;
+  --ink:15 22 48;
+  --muted:97 106 135;
+  --line:228 232 242;
+  --brand:0 67 150;
+  --brand-soft:228 237 252;
+  --brand-ink:255 255 255;
+  --accent:236 140 0;
+  --accent-soft:255 243 219;
+  --pos:0 82 196;
+  --neg:214 40 40;
+  --neg-soft:254 232 232;
+  --ok:21 128 61;
+  --ok-soft:224 245 232;
+  --warn:166 98 0;
+  --warn-soft:255 243 214;
+  --nav:6 24 64;
+  --nav-ink:236 241 255;
+  --nav-muted:150 166 208;
+  --nav-hover:20 44 98;
+  color-scheme:light
+}
+.dark{
+  --bg:9 13 28;
+  --surface:17 23 42;
+  --surface2:23 30 53;
+  --ink:231 235 248;
+  --muted:150 160 192;
+  --line:38 47 76;
+  --brand:92 150 255;
+  --brand-soft:22 40 78;
+  --brand-ink:9 13 28;
+  --accent:252 180 30;
+  --accent-soft:56 40 12;
+  --pos:127 166 255;
+  --neg:255 118 118;
+  --neg-soft:61 26 29;
+  --ok:91 208 138;
+  --ok-soft:22 50 34;
+  --warn:242 184 75;
+  --warn-soft:53 42 18;
+  --nav:5 12 30;
+  --nav-ink:231 235 248;
+  --nav-muted:130 142 180;
+  --nav-hover:22 30 56;
+  color-scheme:dark
+}
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-ink antialiased;
+    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+    font-family: Sora, ui-sans-serif, system-ui, sans-serif;
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+  input[type='number']::-webkit-inner-spin-button {
+    opacity: 0.4;
+  }
+  ::selection {
+    background: rgb(var(--brand) / 0.2);
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .field {
+    @apply w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-[14px] font-medium text-ink transition;
+  }
+  .field::placeholder {
+    color: rgb(var(--muted) / 0.7);
+  }
+  .field:focus {
+    @apply border-brand outline-none ring-4 ring-brand/15;
+  }
+  .field:disabled {
+    opacity: 0.6;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background: rgb(var(--line));
+    border-radius: 99px;
+  }
+  .nav-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .nav-scroll::-webkit-scrollbar-thumb {
+    background: rgb(var(--nav-hover));
+    border-radius: 99px;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .pb-safe {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible !important;
+  }
+  .print-area {
+    margin: 0;
+    position: absolute;
+    inset: 0;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  :before,
+  :after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

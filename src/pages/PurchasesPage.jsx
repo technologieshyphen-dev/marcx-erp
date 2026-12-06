@@ -1,0 +1,1048 @@
+import {
+  BanIcon,
+  DownloadIcon,
+  FileTextIcon,
+  IndianRupeeIcon,
+  PackageCheckIcon,
+  PlusIcon,
+  RotateCcwClockIcon,
+  SearchIcon,
+  TrashIcon,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
+import { PayStatus, PurchaseStatus, UnitStatus } from '../components/status.jsx';
+import {
+  Badge,
+  Button,
+  Card,
+  DataTable,
+  DefList,
+  Field,
+  Hint,
+  Input,
+  Modal,
+  Money,
+  PageHeader,
+  PeriodFilter,
+  PeriodTag,
+  PromptDialog,
+  SearchInput,
+  Segmented,
+  Select,
+  Steps,
+  Tabs,
+  cx,
+  periodMatch,
+} from '../components/ui.jsx';
+import { can, isOwnOnly } from '../lib/access.js';
+import { cancelPurchase, createPurchase, receivePurchase, recordPayment } from '../lib/actions.js';
+import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
+import { CONDITIONS } from '../lib/constants.js';
+import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { downloadCsv, textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { useStore } from '../store.jsx';
+const blankLine = () => ({
+  item: '',
+  cat: 'AC',
+  brand: '',
+  model: '',
+  sku: '',
+  serial: '',
+  cond: 'Used',
+  price: '',
+});
+function PriceHistory({ itemId }) {
+  let { c } = useStore();
+  let n = c.priceHistory('', itemId);
+  return n.rows.length ? (
+    <div className="rounded-xl bg-brand-soft/40 p-2.5 text-[12px]">
+      <div className="mb-1 flex flex-wrap items-center gap-x-3 font-semibold text-brand">
+        <RotateCcwClockIcon className="h-3.5 w-3.5" />
+        {'Last '}
+        {n.rows.length}
+        {' purchase rates'}
+        {n.lastSell && (
+          <span className="text-ink">
+            {'· last sold '}
+            {inr(n.lastSell.price)}
+            {' to '}
+            {n.lastSell.to}
+            {' ('}
+            {fmtDate(n.lastSell.date)})
+          </span>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {n.rows.map(({ u, pb }) => (
+          <span
+            key={u.id}
+            title={`${fmtDate(pb.date)} · ${c.C(pb.contact).name} · ${u.cond}`}
+            className="num rounded-lg bg-surface px-2 py-1 ring-1 ring-line"
+          >
+            <b>{inr(u.price)}</b> <span className="text-muted">{fmtDate(pb.date).slice(0, 6)}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  ) : (
+    <Hint>No earlier purchase of this SKU.</Hint>
+  );
+}
+function PriceLookup() {
+  let { c } = useStore();
+  let [t, n] = useState('');
+  let r =
+    t.trim().length >= 2
+      ? c.priceHistory(t)
+      : {
+          rows: [],
+        };
+  return (
+    <Panel className="!bg-brand-soft/40">
+      <div className="mb-2 flex items-center gap-2 text-[13px] font-bold text-brand">
+        <RotateCcwClockIcon className="h-4 w-4" />
+        {' Check last purchase rate'}
+      </div>
+      <label className="relative flex items-center">
+        <SearchIcon className="pointer-events-none absolute left-3 h-4 w-4 text-muted" />
+        <input
+          className="field h-10 !py-0 pl-9"
+          placeholder="Type SKU, brand or model e.g. AcDAI, iPhone 15"
+          value={t}
+          onChange={(e) => n(e.target.value)}
+        />
+      </label>
+      {r.rows.length > 0 && (
+        <ul className="mt-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+          {r.rows.slice(0, 10).map(({ u, pb }) => (
+            <li key={u.id} className="flex items-center gap-3 px-3 py-2 text-[12.5px]">
+              <div className="min-w-0 flex-1">
+                <b className="block truncate">
+                  {c.uname(u)} <span className="font-mono text-[11px] font-normal text-muted">{u.sku}</span>
+                </b>
+                <span className="text-muted">
+                  {fmtDate(pb.date)}
+                  {' · '}
+                  {c.C(pb.contact).name}
+                  {' · '}
+                  {u.cond}
+                </span>
+              </div>
+              <b className="num text-[13.5px]">{inr(u.price)}</b>
+            </li>
+          ))}
+        </ul>
+      )}
+      {r.lastSell && (
+        <Hint className="mt-1.5">
+          {'Last sold '}
+          {inr(r.lastSell.price)}
+          {' to '}
+          {r.lastSell.to}
+          {' on '}
+          {fmtDate(r.lastSell.date)}
+        </Hint>
+      )}
+      {t.trim().length >= 2 && !r.rows.length && (
+        <Hint className="mt-2">No earlier purchase found for “{t}”.</Hint>
+      )}
+    </Panel>
+  );
+}
+function PurchaseForm({ open, onClose, onSaved }) {
+  let { S, c: i, act, user } = useStore();
+  let s = user.role === 'staff' ? user.staffId : '';
+  let [c, l] = useState(() => ({
+    date: TODAY,
+    seller: {
+      phone: '',
+    },
+    staff: s || '',
+    fund: '',
+    goods: 'received',
+    payNow: '',
+    mode: 'Cash',
+    ref: '',
+    lines: [blankLine()],
+    notes: '',
+  }));
+  let u = (e) =>
+    l((t) => ({
+      ...t,
+      ...e,
+    }));
+  let d = (e, t) =>
+    l((n) => ({
+      ...n,
+      lines: n.lines.map((n, r) =>
+        r === e
+          ? {
+              ...n,
+              ...t,
+            }
+          : n
+      ),
+    }));
+  let f = useMemo(() => c.lines.reduce((e, t) => e + (+t.price || 0), 0), [c.lines]);
+  let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase());
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      wide
+      title="New purchase bill"
+      sub="One line per physical item · serial / IMEI must be unique"
+      footer={
+        <>
+          <div className="mr-auto text-[13px]">
+            <span className="text-muted">Bill total</span>{' '}
+            <b className="num font-display text-[18px]">{inr(f)}</b>
+          </div>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => {
+              let e = '';
+              if (
+                act(
+                  (t) => (e = createPurchase(t, c, user.id)),
+                  {
+                    action: 'Created purchase bill',
+                    detail: `${c.lines.length} item(s) · ${inr(f)}`,
+                  },
+                  'Purchase bill saved'
+                )
+              ) {
+                onSaved?.(e);
+                onClose();
+              }
+            }}
+          >
+            Save bill
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-6">
+        <section>
+          <StepRow n={1}>Seller</StepRow>
+          <ContactPicker
+            kind="seller"
+            value={c.seller}
+            onChange={(e) =>
+              u({
+                seller: e,
+              })
+            }
+          />
+        </section>
+        <section>
+          <StepRow n={2}>Bill details</StepRow>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Date" required>
+              <Input
+                type="date"
+                value={c.date}
+                max={TODAY}
+                onChange={(e) =>
+                  u({
+                    date: e.target.value,
+                  })
+                }
+              />
+            </Field>
+            <Field label="Bought by (staff)" required hint="Counts in their target">
+              <Select
+                value={c.staff}
+                disabled={!!s}
+                onChange={(e) =>
+                  u({
+                    staff: e.target.value,
+                  })
+                }
+                options={[['', 'Choose staff…'], ...S.staff.map((e) => [e.id, e.name])]}
+              />
+            </Field>
+            <Field label="Funded by" hint="Whose money pays for this">
+              <Select
+                value={c.fund}
+                onChange={(e) =>
+                  u({
+                    fund: e.target.value,
+                  })
+                }
+                options={[['', 'Company'], ...S.contracts.map((e) => [e.id, i.contractLabel(e.id)])]}
+              />
+            </Field>
+          </div>
+        </section>
+        <PriceLookup />
+        <section>
+          <StepRow
+            n={3}
+            right={
+              <Button
+                variant="soft"
+                size="sm"
+                icon={PlusIcon}
+                onClick={() =>
+                  u({
+                    lines: [...c.lines, blankLine()],
+                  })
+                }
+              >
+                Add item
+              </Button>
+            }
+          >
+            Items
+          </StepRow>
+          <div className="flex flex-col gap-3">
+            {c.lines.map((e, t) => {
+              let n = e.item ? i.item(e.item) : null;
+              let a = categoryOf(n ? n.cat : e.cat);
+              let o = makeSku(e, S.settings.brandCodes);
+              let s = !e.item && (e.sku || o) && findBySku(S.items, e.sku || o);
+              let l = p(e.serial);
+              return (
+                <div key={t} className="relative rounded-2xl border border-line bg-surface p-3.5 shadow-card">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-[12px] font-bold uppercase tracking-wide text-muted">
+                      {'Item '}
+                      {t + 1}
+                      {' · '}
+                      {a.label}
+                      {' · HSN '}
+                      {a.hsn}
+                    </span>
+                    {c.lines.length > 1 && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        icon={TrashIcon}
+                        onClick={() =>
+                          u({
+                            lines: c.lines.filter((e, n) => n !== t),
+                          })
+                        }
+                        aria-label="Remove item"
+                      />
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+                    <Field label="Item (SKU)" className="col-span-2 md:col-span-4">
+                      <Select
+                        value={e.item}
+                        onChange={(n) => {
+                          let r = i.item(n.target.value);
+                          d(
+                            t,
+                            r
+                              ? {
+                                  item: r.id,
+                                  cat: r.cat,
+                                  brand: r.brand,
+                                  model: r.model,
+                                  sku: r.sku,
+                                  price: e.price || '',
+                                }
+                              : {
+                                  item: '',
+                                  sku: '',
+                                }
+                          );
+                        }}
+                        options={[
+                          ['', '+ New model (adds to SKU master)'],
+                          ...CATEGORIES.flatMap((e) =>
+                            S.items
+                              .filter((t) => t.cat === e.key)
+                              .map((e) => [e.id, `${e.sku} — ${e.brand} ${e.model}`])
+                          ),
+                        ]}
+                      />
+                    </Field>
+                    {!e.item && (
+                      <>
+                        <Field label="Category" className="md:col-span-2">
+                          <Select
+                            value={e.cat}
+                            onChange={(n) =>
+                              d(t, {
+                                cat: n.target.value,
+                                brand: n.target.value === 'iPhone' ? 'Apple' : e.brand,
+                              })
+                            }
+                            options={CATEGORIES.map((e) => [e.key, e.label])}
+                          />
+                        </Field>
+                        <Field label="Brand" className="md:col-span-2">
+                          <Input
+                            value={e.brand}
+                            onChange={(e) =>
+                              d(t, {
+                                brand: e.target.value,
+                              })
+                            }
+                            placeholder="Daikin"
+                          />
+                        </Field>
+                        <Field label="Model / spec" className="col-span-2 md:col-span-2">
+                          <Input
+                            value={e.model}
+                            onChange={(e) =>
+                              d(t, {
+                                model: e.target.value,
+                              })
+                            }
+                            placeholder={a.hint}
+                          />
+                        </Field>
+                        <Field
+                          label="SKU (auto, editable)"
+                          className="col-span-2 md:col-span-2"
+                          error={s ? `Already exists: ${s.brand} ${s.model} — pick it above` : ''}
+                        >
+                          <Input
+                            value={e.sku}
+                            onChange={(e) =>
+                              d(t, {
+                                sku: e.target.value,
+                              })
+                            }
+                            placeholder={o || 'e.g. AcDAI1.5/3'}
+                            className="font-mono"
+                          />
+                        </Field>
+                      </>
+                    )}
+                    <Field label="Condition" className="md:col-span-1">
+                      <Select
+                        value={e.cond}
+                        onChange={(e) =>
+                          d(t, {
+                            cond: e.target.value,
+                          })
+                        }
+                        options={CONDITIONS}
+                      />
+                    </Field>
+                    <Field label="Agreed price" className="md:col-span-1">
+                      <Input
+                        type="number"
+                        inputMode="decimal"
+                        value={e.price}
+                        onChange={(e) =>
+                          d(t, {
+                            price: e.target.value,
+                          })
+                        }
+                        placeholder="₹"
+                      />
+                    </Field>
+                    {e.item && (
+                      <div className="col-span-2 md:col-span-6">
+                        <PriceHistory itemId={e.item} />
+                      </div>
+                    )}
+                    <Field
+                      label={a.serialLabel}
+                      required
+                      className="col-span-2 md:col-span-6"
+                      error={l ? 'Already in the system — duplicate refused' : ''}
+                    >
+                      <Input
+                        value={e.serial}
+                        onChange={(e) =>
+                          d(t, {
+                            serial: e.target.value.toUpperCase(),
+                          })
+                        }
+                        placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'}
+                        className={cx('font-mono', l && '!border-neg')}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+        <section>
+          <StepRow n={4}>Goods & payment</StepRow>
+          <div className="flex flex-col gap-3">
+            <Segmented
+              value={c.goods}
+              onChange={(e) =>
+                u({
+                  goods: e,
+                })
+              }
+              options={[
+                ['received', 'Received now → Stock room'],
+                ['ordered', 'Not received yet → Incoming'],
+              ]}
+            />
+            <Hint>
+              {c.goods === 'received'
+                ? 'Each item goes into the Stock room as “In stock”.'
+                : 'Advance / full payment before pickup. Items wait under “Incoming” until you mark the bill received.'}
+            </Hint>
+            <PaymentFields
+              amount={c.payNow}
+              mode={c.mode}
+              refNo={c.ref}
+              max={f}
+              onChange={(e) =>
+                u({
+                  ...(e.amount != null && {
+                    payNow: e.amount,
+                  }),
+                  ...(e.mode && {
+                    mode: e.mode,
+                  }),
+                  ...(e.ref != null && {
+                    ref: e.ref,
+                  }),
+                })
+              }
+            />
+            <Field label="Notes">
+              <Input
+                value={c.notes}
+                onChange={(e) =>
+                  u({
+                    notes: e.target.value,
+                  })
+                }
+                placeholder="Optional"
+              />
+            </Field>
+          </div>
+        </section>
+      </div>
+    </Modal>
+  );
+}
+function PurchaseDetail({ id, onClose }) {
+  let { c: n, S, act, user } = useStore();
+  let o = useNavigate();
+  let [s, c] = useState(false);
+  let [l, u] = useState(false);
+  let d = n.P(id);
+  if (!d) {
+    return null;
+  }
+  let f = n.pbStatus(d);
+  let p = n.pbDue(d);
+  let m = n.C(d.contact);
+  let h = S.pay.filter((e) => e.doc === d.id);
+  let g = can(user, 'purchases', 'own');
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={d.id}
+      sub={`${fmtDate(d.date)} · ${m.name} · ${m.phone}`}
+      badge={
+        <>
+          <PurchaseStatus pb={d} />
+          <PayStatus status={f.pay} />
+        </>
+      }
+      footer={
+        d.status !== 'cancelled' &&
+        g && (
+          <>
+            <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
+              Cancel bill
+            </Button>
+            <Button
+              variant="secondary"
+              icon={FileTextIcon}
+              onClick={() => o(`/docs?open=${encodeURIComponent(`PV:${d.id}`)}`)}
+            >
+              Voucher
+            </Button>
+            {p > 0 && (
+              <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
+                Record payment
+              </Button>
+            )}
+            {d.status === 'ordered' && (
+              <Button
+                icon={PackageCheckIcon}
+                onClick={() =>
+                  act(
+                    (e) => receivePurchase(e, d.id),
+                    {
+                      action: 'Marked goods received',
+                      ref: d.id,
+                    },
+                    'Goods received — items are in the Stock room'
+                  )
+                }
+              >
+                Mark received
+              </Button>
+            )}
+          </>
+        )
+      }
+    >
+      <div className="flex flex-col gap-5">
+        {d.status === 'cancelled' ? (
+          <div className="rounded-xl bg-surface2 p-3 text-[13px]">
+            <b>Cancelled.</b>
+            {' Reason: '}
+            {d.cancelReason}
+          </div>
+        ) : (
+          <Steps
+            steps={['Bill saved', 'Goods received', 'Seller paid']}
+            at={d.status === 'received' ? (f.pay === 'Paid' ? 3 : 2) : 1}
+          />
+        )}
+        <DefList
+          rows={[
+            ['Bill total', inr(d.total), true],
+            ['Paid', inr(n.pbPaid(d))],
+            ['Balance to pay seller', <span className={p ? 'text-neg' : ''}>{inr(p)}</span>],
+            ['Bought by', n.staffName(d.staff)],
+            [
+              'Accounting period',
+              `${n.pName(n.pOf(d))} (${fmtDate(n.pRange(n.pOf(d)).start)} – ${fmtDate(n.pRange(n.pOf(d)).end)})`,
+            ],
+            ['Funded by', n.contractLabel(d.fund)],
+            ['Goods received on', d.receivedOn ? fmtDate(d.receivedOn) : '— not yet'],
+            ['Seller ID (KYC)', m.idno || '—'],
+          ]}
+        />
+        <div>
+          <h3 className="mb-2 text-[13.5px] font-bold">Items</h3>
+          <DataTable
+            dense
+            rows={d.lines.map(n.U)}
+            columns={[
+              {
+                key: 'id',
+                label: 'Stock no',
+                mobile: 'sub',
+                render: (e) => <span className="font-mono text-[12px]">{e.id}</span>,
+              },
+              {
+                key: 'item',
+                label: 'Item',
+                mobile: 'title',
+                render: (e) => (
+                  <div>
+                    <b>{n.uname(e)}</b>
+                    <div className="font-mono text-[11px] text-muted">{e.sku}</div>
+                  </div>
+                ),
+              },
+              {
+                key: 'serial',
+                label: 'Serial / IMEI',
+                render: (e) => <span className="font-mono text-[12px]">{e.serial}</span>,
+              },
+              {
+                key: 'cond',
+                label: 'Condition',
+                render: (e) => e.cond,
+              },
+              {
+                key: 'st',
+                label: 'Status',
+                mobile: 'badge',
+                render: (e) => <UnitStatus u={e} />,
+              },
+              {
+                key: 'p',
+                label: 'Price',
+                num: true,
+                mobile: 'amount',
+                render: (e) => inr(e.price),
+              },
+            ]}
+          />
+        </div>
+        <div>
+          <h3 className="mb-2 text-[13.5px] font-bold">Payments made</h3>
+          <DataTable
+            dense
+            rows={h}
+            empty="No payment yet"
+            columns={[
+              {
+                key: 'id',
+                label: 'No',
+                mobile: 'title',
+              },
+              {
+                key: 'date',
+                label: 'Date',
+                mobile: 'sub',
+                render: (e) => fmtDate(e.date),
+              },
+              {
+                key: 'mode',
+                label: 'Mode',
+                render: (e) => `${e.mode}${e.ref ? ` · ${e.ref}` : ''}`,
+              },
+              {
+                key: 'amt',
+                label: 'Amount',
+                num: true,
+                mobile: 'amount',
+                render: (e) => inr(e.amount),
+              },
+            ]}
+          />
+        </div>
+      </div>
+      <PaymentDialog
+        open={s}
+        onClose={() => c(false)}
+        title={`Pay seller · ${d.id}`}
+        max={p}
+        onSave={(e) =>
+          act(
+            (t) =>
+              recordPayment(t, {
+                kind: 'out',
+                doc: d.id,
+                ...e,
+              }),
+            {
+              action: 'Payment made',
+              ref: d.id,
+              detail: inr(e.amount),
+            },
+            'Payment saved'
+          ) && c(false)
+        }
+      />
+      <PromptDialog
+        open={l}
+        onClose={() => u(false)}
+        title={`Cancel ${d.id}?`}
+        label="Reason (kept in the audit log)"
+        type="textarea"
+        okText="Cancel bill"
+        tone="danger"
+        hint="Records are never deleted — the bill stays in the book marked cancelled."
+        onOk={(e) =>
+          act(
+            (t) => cancelPurchase(t, d.id, e),
+            {
+              action: 'Cancelled purchase bill',
+              ref: d.id,
+              detail: e,
+            },
+            'Bill cancelled'
+          ) && u(false)
+        }
+      />
+    </Modal>
+  );
+}
+export function PurchasesPage() {
+  let { c: e, S: t, user, month } = useStore();
+  let [i, a] = useFilterParam('all');
+  let [o, s] = useState('');
+  let [c, l] = useState('');
+  let [u, d] = useState('all');
+  let { isNew, setNew, openId, setOpenId } = useOpenParams();
+  let g = isOwnOnly(user, 'purchases') ? user.staffId : '';
+  let _ = e
+    .purchases()
+    .concat(t.purchases.filter((e) => e.status === 'cancelled'))
+    .filter((t) => (!g || t.staff === g) && (!c || t.staff === c) && periodMatch(e, month, u, t))
+    .sort((e, t) => t.date.localeCompare(e.date));
+  let y = _.filter((e) => e.status !== 'cancelled');
+  let b = {
+    all: y,
+    incoming: y.filter((e) => e.status === 'ordered'),
+    received: y.filter((e) => e.status === 'received'),
+    due: y.filter((t) => e.pbDue(t) > 0),
+    cancelled: _.filter((e) => e.status === 'cancelled'),
+  };
+  let x = (b[i] || b.all).filter((t) =>
+    textMatch(o, [
+      t.id,
+      e.C(t.contact).name,
+      e.C(t.contact).phone,
+      e.staffName(t.staff),
+      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t).serial} ${e.U(t).sku}`),
+    ])
+  );
+  let S = (e) => x.reduce((t, n) => t + e(n), 0);
+  return (
+    <>
+      <PageHeader
+        title="Purchases"
+        sub="Buy from sellers. Stock first: items enter the Stock room when the goods are received."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              icon={DownloadIcon}
+              onClick={() =>
+                downloadCsv('marcx-imei-register', [
+                  [
+                    'Stock no',
+                    'SKU',
+                    'Category',
+                    'Brand',
+                    'Model',
+                    'IMEI / Serial',
+                    'Condition',
+                    'Bill',
+                    'Date',
+                    'Period',
+                    'Seller',
+                    'Seller phone',
+                    'Seller ID',
+                    'Bought by',
+                    'Agreed price',
+                    'Status',
+                    'Sold on invoice',
+                    'Sold to',
+                  ],
+                  ...x.flatMap((t) =>
+                    t.lines.map((n) => {
+                      let r = e.U(n);
+                      let i = e.SL(r.sale);
+                      return [
+                        r.id,
+                        r.sku,
+                        r.cat,
+                        r.brand,
+                        r.model,
+                        r.serial,
+                        r.cond,
+                        t.id,
+                        t.date,
+                        e.pShort(e.pOf(t)),
+                        e.C(t.contact).name,
+                        e.C(t.contact).phone,
+                        e.C(t.contact).idno,
+                        e.staffName(t.staff),
+                        r.price,
+                        r.status,
+                        i?.id || '',
+                        i ? e.C(i.contact).name : '',
+                      ];
+                    })
+                  ),
+                ])
+              }
+              className="hidden sm:inline-flex"
+            >
+              IMEI register
+            </Button>
+            <Button
+              variant="secondary"
+              icon={DownloadIcon}
+              onClick={() =>
+                downloadCsv('marcx-purchases', [
+                  [
+                    'Bill',
+                    'Date',
+                    'Seller',
+                    'Phone',
+                    'Items',
+                    'Staff',
+                    'Funded by',
+                    'Total',
+                    'Paid',
+                    'Balance',
+                    'Goods',
+                  ],
+                  ...x.map((t) => [
+                    t.id,
+                    t.date,
+                    e.C(t.contact).name,
+                    e.C(t.contact).phone,
+                    t.lines.map((t) => e.uname(e.U(t))).join(' | '),
+                    e.staffName(t.staff),
+                    e.contractLabel(t.fund),
+                    t.total,
+                    e.pbPaid(t),
+                    e.pbDue(t),
+                    t.status,
+                  ]),
+                ])
+              }
+              className="hidden sm:inline-flex"
+            >
+              Export
+            </Button>
+            {can(user, 'purchases', 'own') && (
+              <Button icon={PlusIcon} onClick={() => setNew(true)}>
+                New purchase
+              </Button>
+            )}
+          </>
+        }
+      />
+      <Card>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <SearchInput
+              value={o}
+              onChange={s}
+              placeholder="Search bill, seller, phone, model, IMEI, staff…"
+              className="flex-1"
+            />
+            <PeriodFilter value={u} onChange={d} className="sm:w-60" />
+            {!g && (
+              <Select
+                value={c}
+                onChange={(e) => l(e.target.value)}
+                options={[['', 'All staff'], ...t.staff.map((e) => [e.id, e.name])]}
+                className="sm:w-44"
+              />
+            )}
+          </div>
+          <Tabs
+            value={i}
+            onChange={a}
+            items={[
+              ['all', 'All', b.all.length],
+              ['incoming', 'Incoming · not received', b.incoming.length],
+              ['received', 'Received', b.received.length],
+              ['due', 'Payment due', b.due.length, 'neg'],
+              ['cancelled', 'Cancelled', b.cancelled.length],
+            ]}
+          />
+          <DataTable
+            rows={x}
+            onRow={(e) => setOpenId(e.id)}
+            empty="No purchase bills here"
+            columns={[
+              {
+                key: 'id',
+                label: 'Bill no',
+                mobile: 'sub',
+                render: (e) => <span className="font-semibold text-brand">{e.id}</span>,
+              },
+              {
+                key: 'date',
+                label: 'Date',
+                mobile: 'sub',
+                render: (e) => (
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    {fmtDate(e.date)} <PeriodTag rec={e} />
+                  </span>
+                ),
+              },
+              {
+                key: 'seller',
+                label: 'Seller',
+                render: (t) => (
+                  <div>
+                    <b>{e.C(t.contact).name}</b>
+                    <div className="text-[11.5px] text-muted">{e.C(t.contact).phone}</div>
+                  </div>
+                ),
+                mobile: 'hide',
+              },
+              {
+                key: 'items',
+                label: 'Items',
+                mobile: 'title',
+                render: (t) => (
+                  <div className="max-w-[240px]">
+                    <span className="line-clamp-1">{t.lines.map((t) => e.uname(e.U(t))).join(', ')}</span>
+                    <span className="text-[11.5px] text-muted md:hidden">{e.C(t.contact).name}</span>
+                  </div>
+                ),
+              },
+              {
+                key: 'staff',
+                label: 'Bought by',
+                render: (t) => e.staffName(t.staff),
+              },
+              {
+                key: 'fund',
+                label: 'Funded by',
+                render: (t) => <span className="text-[12px]">{e.contractLabel(t.fund)}</span>,
+              },
+              {
+                key: 'total',
+                label: 'Total',
+                num: true,
+                mobile: 'amount',
+                render: (e) => inr(e.total),
+              },
+              {
+                key: 'paid',
+                label: 'Paid',
+                num: true,
+                render: (t) => inr(e.pbPaid(t)),
+              },
+              {
+                key: 'bal',
+                label: 'Balance',
+                num: true,
+                render: (t) => (
+                  <span className={e.pbDue(t) ? 'text-neg' : 'text-muted'}>{inr(e.pbDue(t))}</span>
+                ),
+              },
+              {
+                key: 'goods',
+                label: 'Goods',
+                render: (e) => <PurchaseStatus pb={e} />,
+              },
+              {
+                key: 'pay',
+                label: 'Payment',
+                mobile: 'badge',
+                render: (t) =>
+                  t.status === 'cancelled' ? (
+                    <Badge>Cancelled</Badge>
+                  ) : (
+                    <PayStatus status={e.pbStatus(t).pay} />
+                  ),
+              },
+            ]}
+            foot={[
+              `${x.length} bills`,
+              '',
+              '',
+              '',
+              '',
+              '',
+              inr(S((e) => e.total)),
+              inr(S(e.pbPaid)),
+              <Money key="b" v={-S(e.pbDue)} />,
+              '',
+              '',
+            ]}
+            footMobile={
+              <div className="flex justify-between">
+                <span>
+                  {x.length}
+                  {' bills'}
+                </span>
+                <span className="num">
+                  {'Total '}
+                  {inr(S((e) => e.total))}
+                  {' · Due '}
+                  <span className="text-neg">{inr(S(e.pbDue))}</span>
+                </span>
+              </div>
+            }
+          />
+        </div>
+      </Card>
+      {isNew && <PurchaseForm open onClose={() => setNew(false)} onSaved={(e) => setOpenId(e)} />}
+      {openId && <PurchaseDetail id={openId} onClose={() => setOpenId('')} />}
+    </>
+  );
+}

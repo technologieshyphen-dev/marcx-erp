@@ -1,0 +1,39 @@
+// Stateless signed session tokens (HMAC-SHA256) and password checks.
+import crypto from 'node:crypto';
+import { config } from './config.js';
+
+/** Same hash the browser uses (src/lib/access.js → hashPassword). */
+export const hashPassword = (password) => crypto.createHash('sha256').update(`marcx::${password}`).digest('hex');
+
+const secret = () => {
+  if (!config.sessionSecret) throw Object.assign(new Error('SESSION_SECRET is not set on the server.'), { status: 503 });
+  return config.sessionSecret;
+};
+
+const sign = (payload) => crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
+
+export function issueToken(user) {
+  const payload = Buffer.from(
+    JSON.stringify({ uid: user.id, role: user.role, iat: Date.now(), exp: Date.now() + config.sessionHours * 3600_000 })
+  ).toString('base64url');
+  return `${payload}.${sign(payload)}`;
+}
+
+export function verifyToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, mac] = token.split('.');
+  const expected = sign(payload);
+  if (mac.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return data.exp > Date.now() ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function safeEqual(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}

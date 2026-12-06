@@ -1,0 +1,459 @@
+import {
+  CheckIcon,
+  EyeIcon,
+  KeyRoundIcon,
+  MinusIcon,
+  PencilIcon,
+  PowerIcon,
+  UserPlusIcon,
+} from 'lucide-react';
+import { useState } from 'react';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  DataTable,
+  Field,
+  Hint,
+  Input,
+  Modal,
+  PageHeader,
+  PromptDialog,
+  Select,
+  cx,
+} from '../components/ui.jsx';
+import { AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem } from '../lib/access.js';
+import { saveUser, toggleUser } from '../lib/actions.js';
+import { fmtDateTime } from '../lib/format.js';
+import { useStore } from '../store.jsx';
+function UserForm({ user, onClose }) {
+  let { S, act, user: i } = useStore();
+  let [a, o] = useState(() =>
+    user
+      ? {
+          ...user,
+        }
+      : {
+          name: '',
+          username: '',
+          email: '',
+          phone: '',
+          role: 'staff',
+          staffId: S.staff[0]?.id || '',
+          investorId: S.investors[0]?.id || '',
+          active: true,
+        }
+  );
+  let [s, c] = useState('');
+  let [l, u] = useState('');
+  let d = (e) =>
+    o((t) => ({
+      ...t,
+      ...e,
+    }));
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={user ? `Edit ${user.name}` : 'New user'}
+      sub="Roles decide who can open or edit a screen — never what is in the books"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={async () => {
+              u('');
+              if (!user || s) {
+                let e = passwordProblem(s);
+                if (e) {
+                  return u(`Password: ${e}`);
+                }
+              }
+              let n = s ? await hashPassword(s) : '';
+              if (
+                act(
+                  (e) => saveUser(e, a, n, i.id),
+                  {
+                    action: user ? 'Edited user' : 'Created user',
+                    ref: a.username,
+                    detail: ROLES[a.role].label,
+                  },
+                  user ? 'User updated' : 'User created — they can sign in now'
+                )
+              ) {
+                onClose();
+              }
+            }}
+          >
+            {user ? 'Save changes' : 'Create user'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Full name" required>
+            <Input
+              value={a.name}
+              onChange={(e) =>
+                d({
+                  name: e.target.value,
+                })
+              }
+            />
+          </Field>
+          <Field label="Username" required hint="Used to sign in">
+            <Input
+              value={a.username}
+              onChange={(e) =>
+                d({
+                  username: e.target.value.toLowerCase().replace(/\s/g, ''),
+                })
+              }
+              autoCapitalize="none"
+            />
+          </Field>
+          <Field label="Mobile" hint="For 2-step code & alerts">
+            <Input
+              inputMode="numeric"
+              value={a.phone}
+              onChange={(e) =>
+                d({
+                  phone: e.target.value.replace(/\D/g, '').slice(0, 10),
+                })
+              }
+            />
+          </Field>
+          <Field label="Email">
+            <Input
+              type="email"
+              value={a.email}
+              onChange={(e) =>
+                d({
+                  email: e.target.value,
+                })
+              }
+            />
+          </Field>
+        </div>
+        <Field label="Role">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {Object.entries(ROLES).map(([e, t]) => (
+              <button
+                key={e}
+                type="button"
+                onClick={() =>
+                  d({
+                    role: e,
+                  })
+                }
+                className={cx(
+                  'flex items-start gap-3 rounded-xl border p-3 text-left transition',
+                  a.role === e
+                    ? 'border-brand bg-brand-soft/60 ring-4 ring-brand/10'
+                    : 'border-line hover:border-brand/40'
+                )}
+              >
+                <span
+                  className={cx(
+                    'mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2',
+                    a.role === e ? 'border-brand bg-brand text-brand-ink' : 'border-line'
+                  )}
+                >
+                  {a.role === e && <CheckIcon className="h-3 w-3" strokeWidth={3} />}
+                </span>
+                <span>
+                  <b className="block text-[13px]">{t.label}</b>
+                  <span className="text-[12px] text-muted">{t.desc}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Field>
+        {a.role === 'staff' && (
+          <Field label="Linked staff record" hint="They see only their own purchases and payslip">
+            <Select
+              value={a.staffId}
+              onChange={(e) =>
+                d({
+                  staffId: e.target.value,
+                })
+              }
+              options={S.staff.map((e) => [e.id, e.name])}
+            />
+          </Field>
+        )}
+        {a.role === 'investor' && (
+          <Field label="Linked investor" hint="They see only their own statement">
+            <Select
+              value={a.investorId}
+              onChange={(e) =>
+                d({
+                  investorId: e.target.value,
+                })
+              }
+              options={S.investors.map((e) => [e.id, e.name])}
+            />
+          </Field>
+        )}
+        <Field
+          label={user ? 'New password (leave empty to keep)' : 'Password'}
+          required={!user}
+          hint="At least 8 characters with letters and numbers"
+          error={l}
+        >
+          <Input
+            type="text"
+            value={s}
+            onChange={(e) => c(e.target.value)}
+            autoComplete="new-password"
+            placeholder={user ? '••••••••' : 'e.g. Marcx@1234'}
+          />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+function RoleMatrix() {
+  let e = Object.keys(ROLES);
+  let t = (e) =>
+    e === 'full' ? (
+      <Badge tone="ok">
+        <CheckIcon className="h-3 w-3" />
+        {' Edit'}
+      </Badge>
+    ) : e === 'view' ? (
+      <Badge tone="info">
+        <EyeIcon className="h-3 w-3" />
+        {' View'}
+      </Badge>
+    ) : e === 'own' ? (
+      <Badge tone="accent">Own</Badge>
+    ) : (
+      <MinusIcon className="mx-auto h-4 w-4 text-line" />
+    );
+  return (
+    <div className="scroll-thin overflow-x-auto rounded-xl border border-line">
+      <table className="w-full min-w-[640px] text-[12.5px]">
+        <thead>
+          <tr className="bg-surface2">
+            <th className="px-3 py-2.5 text-left text-[11.5px] font-bold uppercase tracking-wide text-muted">
+              Screen
+            </th>
+            {e.map((e) => (
+              <th
+                key={e}
+                className="px-2 py-2.5 text-center text-[11.5px] font-bold uppercase tracking-wide text-muted"
+              >
+                {ROLES[e].short}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {AREAS.map(([n, r]) => (
+            <tr key={n} className="border-t border-line">
+              <td className="px-3 py-2 font-semibold">{r}</td>
+              {e.map((e) => (
+                <td key={e} className="px-2 py-2 text-center">
+                  {t(PERMISSIONS[e][n])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+export function UsersPage() {
+  let { S, act, user } = useStore();
+  let [r, i] = useState(undefined);
+  let [a, o] = useState(null);
+  let s = can(user, 'users', 'full');
+  let c = S.users
+    .slice()
+    .sort(
+      (e, t) =>
+        Number(t.active) - Number(e.active) ||
+        Object.keys(ROLES).indexOf(e.role) - Object.keys(ROLES).indexOf(t.role)
+    );
+  let l = Object.keys(ROLES).map((t) => [t, S.users.filter((e) => e.role === t && e.active).length]);
+  return (
+    <>
+      <PageHeader
+        title="Users & roles"
+        sub="Create logins for partners, accountant, staff and investors. Users are switched off, never deleted — the audit log keeps who did what."
+        actions={
+          s && (
+            <Button icon={UserPlusIcon} onClick={() => i(null)}>
+              New user
+            </Button>
+          )
+        }
+      />
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {l.map(([e, t]) => (
+          <div key={e} className="rounded-2xl border border-line bg-surface p-3.5 shadow-card">
+            <div className="text-[12px] font-semibold text-muted">{ROLES[e].label}</div>
+            <b className="num font-display text-[22px]">{t}</b>
+          </div>
+        ))}
+      </div>
+      <Card title="Logins" sub={`${S.users.filter((e) => e.active).length} active of ${S.users.length}`}>
+        <DataTable
+          rows={c}
+          onRow={s ? (e) => i(e) : undefined}
+          columns={[
+            {
+              key: 'n',
+              label: 'User',
+              mobile: 'title',
+              render: (e) => (
+                <div className="flex items-center gap-3">
+                  <Avatar
+                    name={e.name}
+                    tone={e.role === 'owner' ? 'brand' : e.role === 'investor' ? 'warn' : 'muted'}
+                  />
+                  <div className="min-w-0">
+                    <b className="block truncate">
+                      {e.name}
+                      {e.id === user.id && (
+                        <span className="ml-1.5 text-[11px] font-semibold text-accent">(you)</span>
+                      )}
+                    </b>
+                    <span className="block truncate text-[12px] text-muted">@{e.username}</span>
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'r',
+              label: 'Role',
+              mobile: 'badge',
+              render: (e) => (
+                <Badge tone={ROLES[e.role].tone === 'muted' ? 'muted' : ROLES[e.role].tone}>
+                  {ROLES[e.role].label}
+                  {e.admin ? ' · Admin' : ''}
+                </Badge>
+              ),
+            },
+            {
+              key: 'p',
+              label: 'Mobile',
+              render: (e) => <span className="num">{e.phone || '—'}</span>,
+            },
+            {
+              key: 'l',
+              label: 'Last sign-in',
+              render: (e) => (
+                <span className="text-[12px] text-muted">
+                  {e.lastLogin ? fmtDateTime(e.lastLogin) : 'never'}
+                </span>
+              ),
+            },
+            {
+              key: 's',
+              label: 'Status',
+              render: (e) =>
+                e.active ? (
+                  <Badge tone="ok" dot>
+                    Active
+                  </Badge>
+                ) : (
+                  <Badge tone="muted">Switched off</Badge>
+                ),
+            },
+            {
+              key: 'a',
+              label: '',
+              mobile: 'hide',
+              render: (e) =>
+                s && (
+                  <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      icon={PencilIcon}
+                      aria-label="Edit"
+                      onClick={() => i(e)}
+                    />
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      icon={KeyRoundIcon}
+                      aria-label="Reset password"
+                      onClick={() => o(e)}
+                    />
+                    {e.id === user.id && <span className="w-8" />}
+                    {e.id !== user.id && (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        icon={PowerIcon}
+                        aria-label={e.active ? 'Switch off' : 'Switch on'}
+                        className={e.active ? 'text-neg' : 'text-ok'}
+                        onClick={() =>
+                          act(
+                            (t) => toggleUser(t, e.id, user.id),
+                            {
+                              action: e.active ? 'Switched off user' : 'Switched on user',
+                              ref: e.username,
+                            },
+                            e.active ? 'User switched off' : 'User active again'
+                          )
+                        }
+                      />
+                    )}
+                  </div>
+                ),
+            },
+          ]}
+        />
+        <Hint className="mt-3">
+          Owners and the accountant use two-step sign-in (code to mobile). The live system should use Supabase
+          Auth with row-level security.
+        </Hint>
+      </Card>
+      <Card
+        title="Who can see what"
+        sub="Edit = open + change · View = read only · Own = only their own records"
+      >
+        <RoleMatrix />
+      </Card>
+      {r !== undefined && <UserForm user={r} onClose={() => i(undefined)} />}
+      <PromptDialog
+        open={!!a}
+        onClose={() => o(null)}
+        title={`Reset password · ${a?.name}`}
+        label="New password"
+        hint="At least 8 characters with letters and numbers. Tell the user privately."
+        okText="Set password"
+        onOk={async (e) => {
+          let n = passwordProblem(e);
+          if (n) {
+            act(() => {
+              throw Error(n);
+            });
+            return;
+          }
+          let r = await hashPassword(e);
+          act(
+            (e) => {
+              e.users.find((e) => e.id === a.id).pass = r;
+            },
+            {
+              action: 'Reset password',
+              ref: a.username,
+            },
+            'Password reset'
+          );
+          o(null);
+        }}
+      />
+    </>
+  );
+}

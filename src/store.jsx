@@ -1,0 +1,420 @@
+// Application store: ERP state, session, UI preferences and persistence.
+//
+// Two persistence modes, chosen automatically at start-up:
+//   • server – the /api backend is configured (Google Drive). Every change is turned into record-level
+//              create / update / delete operations and saved to Drive; other people's changes are pulled in.
+//   • local  – no backend (e.g. a static preview). Data stays in this browser's localStorage, exactly like
+//              the original single-file app.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { hashPassword } from './lib/access.js';
+import { createEngine } from './lib/engine.js';
+import { TODAY, uid } from './lib/format.js';
+import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
+import { createSeedData } from './lib/seed.js';
+import { ApiError, api, setServerMode, tokenStore } from './sync/client.js';
+import { diffState } from './sync/diff.js';
+
+const STORAGE_KEY = 'marcx-erp-v5';
+const SERVER_CACHE_KEY = 'marcx-erp-v5:drive-cache';
+const SESSION_KEY = 'marcx-session';
+const THEME_KEY = 'marcx-theme';
+const POLL_MS = 25000;
+const SAVE_DELAY_MS = 500;
+
+const StoreContext = createContext(null);
+
+const readJson = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (data.version === 5) return data;
+    }
+  } catch {}
+  return null;
+};
+const writeJson = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+};
+const readSession = () => {
+  try {
+    return localStorage.getItem(SESSION_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+const writeSession = (id) => {
+  try {
+    if (id) localStorage.setItem(SESSION_KEY, id);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {}
+};
+
+export function StoreProvider({ children }) {
+  const [state, setState] = useState(() => readJson(STORAGE_KEY) || createSeedData());
+  const [sessionId, setSessionId] = useState(readSession);
+  const [toasts, setToasts] = useState([]);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) || 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [month, setMonth] = useState(() => periodOf(TODAY, state.settings.periodRules || DEFAULT_PERIOD_RULES));
+  const [taxView, setTaxView] = useState('all');
+  const [mode, setMode] = useState('checking'); // checking | local | server
+  const [sync, setSync] = useState({ status: 'checking', storage: '', rev: 0, savedAt: '', message: '', folder: null, pending: 0 });
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const syncedRef = useRef(null); // last state known to be on the server
+  const revRef = useRef(0);
+  const flushing = useRef(false);
+  const timer = useRef(null);
+  const retry = useRef(0);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const patchSync = useCallback((p) => setSync((s) => ({ ...s, ...p })), []);
+
+  const toast = useCallback((msg, tone = 'ok') => {
+    const id = uid('t');
+    setToasts((list) => [...list, { id, msg, tone }]);
+    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), 3200);
+  }, []);
+
+  /** Replaces the whole state with what the server has (after login, a pull or a restore). */
+  const adoptServerState = useCallback((serverState, rev) => {
+    stateRef.current = serverState;
+    syncedRef.current = serverState;
+    revRef.current = rev;
+    setState(serverState);
+    writeJson(SERVER_CACHE_KEY, serverState);
+    setSync((s) => ({ ...s, status: 'saved', rev, message: '', pending: 0 }));
+  }, []);
+
+  const endSession = useCallback((message) => {
+    writeSession('');
+    tokenStore.set('');
+    setSessionId('');
+    syncedRef.current = null;
+    if (message) toast(message, 'neg');
+  }, [toast]);
+
+  // ---------- start-up: is the Drive backend available? ----------
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let health = null;
+      try {
+        health = await api.health();
+      } catch {}
+      if (cancelled) return;
+      if (!health?.configured) {
+        setServerMode(false);
+        setMode('local');
+        setSync((s) => ({ ...s, status: 'local', message: health?.error || '' }));
+        return;
+      }
+      setServerMode(true);
+      const cached = readJson(SERVER_CACHE_KEY);
+      if (cached) {
+        stateRef.current = cached;
+        setState(cached);
+      }
+      setSync((s) => ({ ...s, folder: health.folder || null, storage: health.storage, status: 'idle' }));
+      if (tokenStore.get() && readSession()) {
+        try {
+          const { state: serverState, rev } = await api.data();
+          if (cancelled) return;
+          adoptServerState(serverState, rev);
+        } catch (e) {
+          if (e.status === 401) endSession('Please sign in again.');
+          else setSync((s) => ({ ...s, status: 'offline', message: e.message }));
+        }
+      } else {
+        writeSession('');
+        setSessionId('');
+      }
+      if (!cancelled) setMode('server');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [adoptServerState, endSession]);
+
+  // ---------- push local changes to Drive ----------
+  const flush = useCallback(async () => {
+    if (modeRef.current !== 'server' || !syncedRef.current || !tokenStore.get()) return;
+    if (flushing.current) return;
+    const sending = stateRef.current;
+    const { ops, meta, empty } = diffState(syncedRef.current, sending);
+    if (empty) {
+      setSync((s) => (s.status === 'saving' ? { ...s, status: 'saved', pending: 0 } : s));
+      return;
+    }
+    flushing.current = true;
+    setSync((s) => ({ ...s, status: 'saving', pending: ops.length }));
+    try {
+      const res = await api.sync({ ops, meta, baseRev: revRef.current });
+      syncedRef.current = sending;
+      revRef.current = res.rev;
+      retry.current = 0;
+      setSync((s) => ({ ...s, status: 'saved', rev: res.rev, savedAt: new Date().toISOString(), message: '', pending: 0 }));
+      writeJson(SERVER_CACHE_KEY, sending);
+      flushing.current = false;
+      if (stateRef.current !== sending) schedule();
+      else if (res.behind) pull();
+    } catch (e) {
+      flushing.current = false;
+      if (e instanceof ApiError && e.status === 401) return endSession('Your session ended — sign in again. Unsaved changes are kept on this device.');
+      if (e instanceof ApiError && (e.status === 400 || e.status === 403)) {
+        // The server refused the change: show why and go back to the server's copy.
+        toast(e.message, 'neg');
+        pull(true);
+        return;
+      }
+      retry.current = Math.min(retry.current + 1, 5);
+      setSync((s) => ({ ...s, status: e.status === 0 ? 'offline' : 'error', message: e.message }));
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => flush(), 2000 * 2 ** retry.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endSession, toast]);
+
+  const schedule = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => flush(), SAVE_DELAY_MS);
+  }, [flush]);
+
+  // ---------- pull other people's changes ----------
+  const pull = useCallback(
+    async (force = false) => {
+      if (modeRef.current !== 'server' || !tokenStore.get() || flushing.current) return;
+      if (!force && syncedRef.current && stateRef.current !== syncedRef.current) return; // local edits waiting
+      try {
+        if (!force) {
+          const { rev } = await api.revision();
+          if (rev <= revRef.current) return;
+        }
+        const { state: serverState, rev } = await api.data();
+        if (!force && syncedRef.current && stateRef.current !== syncedRef.current) return;
+        adoptServerState(serverState, rev);
+      } catch (e) {
+        if (e.status === 401) endSession('Please sign in again.');
+      }
+    },
+    [adoptServerState, endSession]
+  );
+
+  // persist every change
+  useEffect(() => {
+    if (mode === 'local') {
+      writeJson(STORAGE_KEY, state);
+      setSync((s) => ({ ...s, status: 'local', savedAt: new Date().toISOString() }));
+    } else if (mode === 'server' && syncedRef.current && state !== syncedRef.current) {
+      writeJson(SERVER_CACHE_KEY, state);
+      setSync((s) => ({ ...s, status: 'saving' }));
+      schedule();
+    }
+  }, [state, mode, schedule]);
+
+  // poll for remote changes, and on focus
+  useEffect(() => {
+    if (mode !== 'server' || !sessionId) return;
+    const id = setInterval(() => pull(), POLL_MS);
+    const onFocus = () => document.visibilityState === 'visible' && pull();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    const beforeUnload = (e) => {
+      if (syncedRef.current && stateRef.current !== syncedRef.current) {
+        flush();
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
+  }, [mode, sessionId, pull, flush]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {}
+  }, [theme]);
+
+  const engine = useMemo(() => createEngine(state), [state]);
+  const user = useMemo(() => state.users.find((u) => u.id === sessionId && u.active) || null, [state.users, sessionId]);
+
+  /** Runs a mutation on a copy of the state; returns '' on success or the error message. */
+  const update = useCallback(
+    (mutate, audit) => {
+      const next = structuredClone(stateRef.current);
+      try {
+        const result = mutate(next);
+        if (audit) {
+          const actor = next.users.find((u) => u.id === sessionId);
+          next.audit.unshift({
+            id: uid('L'),
+            at: new Date().toISOString(),
+            user: actor?.name || 'System',
+            action: audit.action,
+            ref: audit.ref || (typeof result == 'string' ? result : ''),
+            detail: audit.detail || '',
+          });
+        }
+        stateRef.current = next;
+        setState(next);
+        return '';
+      } catch (e) {
+        return e.message || 'Could not save';
+      }
+    },
+    [sessionId]
+  );
+
+  const pendingToken = useRef('');
+
+  const login = useCallback(
+    async (login, password) => {
+      if (modeRef.current === 'server') {
+        try {
+          const res = await api.login(login, password);
+          pendingToken.current = res.token;
+          tokenStore.set(res.token);
+          adoptServerState(res.state, res.rev);
+          return { user: res.user };
+        } catch (e) {
+          return { error: e.message };
+        }
+      }
+      const needle = login.trim().toLowerCase();
+      const found = stateRef.current.users.find((u) =>
+        [u.username, u.email, u.phone]
+          .filter(Boolean)
+          .map((v) => v.toLowerCase())
+          .includes(needle)
+      );
+      if (!found) return { error: 'No user with that username, email or mobile' };
+      if (!found.active) return { error: 'This user is switched off. Ask an owner to activate it.' };
+      if ((await hashPassword(password)) === found.pass) return { user: found };
+      return { error: 'Wrong password' };
+    },
+    [adoptServerState]
+  );
+
+  const startSession = useCallback((who) => {
+    writeSession(who.id);
+    setSessionId(who.id);
+    const next = structuredClone(stateRef.current);
+    const me = next.users.find((u) => u.id === who.id);
+    me.lastLogin = new Date().toISOString();
+    next.audit.unshift({ id: uid('L'), at: me.lastLogin, user: who.name, action: 'Signed in', ref: who.username, detail: '' });
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const logout = useCallback(() => {
+    if (modeRef.current === 'server') flush();
+    writeSession('');
+    setSessionId('');
+    if (modeRef.current === 'server') {
+      tokenStore.set('');
+      syncedRef.current = null;
+    }
+  }, [flush]);
+
+  const act = useCallback(
+    (mutate, audit, okMessage) => {
+      const error = update(mutate, audit);
+      if (error) {
+        toast(error, 'neg');
+        return false;
+      }
+      if (okMessage) toast(okMessage);
+      return true;
+    },
+    [update, toast]
+  );
+
+  const resetDemo = useCallback(async () => {
+    if (modeRef.current === 'server') {
+      try {
+        await flush();
+        await api.reset();
+        const { state: fresh, rev } = await api.data();
+        adoptServerState(fresh, rev);
+        setMonth(periodOf(TODAY, fresh.settings.periodRules));
+      } catch (e) {
+        toast(e.message, 'neg');
+      }
+      return;
+    }
+    const fresh = createSeedData();
+    stateRef.current = fresh;
+    setState(fresh);
+    setMonth(periodOf(TODAY, fresh.settings.periodRules));
+  }, [adoptServerState, flush, toast]);
+
+  /** Replaces all data from a backup file (owner only). */
+  const restoreBackup = useCallback(
+    async (pack) => {
+      const data = pack?.format === 'MARCX_ERP_BACKUP' ? pack.data : pack;
+      if (!data || data.version !== 5 || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active)) {
+        throw new Error('Not a compatible MARCX v5 data snapshot.');
+      }
+      if (modeRef.current === 'server') {
+        await flush();
+        await api.importAll({ format: 'MARCX_ERP_BACKUP', version: 1, data });
+        const { state: fresh, rev } = await api.data();
+        adoptServerState(fresh, rev);
+      } else {
+        stateRef.current = data;
+        setState(data);
+      }
+      setMonth(periodOf(TODAY, data.settings.periodRules || DEFAULT_PERIOD_RULES));
+    },
+    [adoptServerState, flush]
+  );
+
+  const value = {
+    S: state,
+    c: engine,
+    user,
+    update,
+    act,
+    month,
+    setMonth,
+    taxView,
+    setTaxView,
+    taxOk: useCallback((rec) => taxView === 'all' || (taxView === 'tax' ? rec.tax !== 'bos' : rec.tax === 'bos'), [taxView]),
+    login,
+    startSession,
+    logout,
+    toast,
+    toasts,
+    theme,
+    setTheme,
+    resetDemo,
+    // persistence
+    mode,
+    ready: mode !== 'checking',
+    sync,
+    syncNow: () => (mode === 'server' ? flush().then(() => pull(true)) : Promise.resolve()),
+    restoreBackup,
+  };
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
+
+export const useStore = () => useContext(StoreContext);

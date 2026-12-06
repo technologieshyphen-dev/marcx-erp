@@ -303,6 +303,37 @@ const routes = [
     return session(user, state, rev);
   }],
 
+  // Owner account recovery with the site's SETUP_KEY (only the site admin can read it in Vercel).
+  ['POST', '/auth/recover', async ({ body }) => {
+    if (!config.setupKey) throw httpError(503, 'SETUP_KEY is not set on the server.');
+    if (!safeEqual(String(body.setupKey || '').trim(), config.setupKey)) {
+      await new Promise((r) => setTimeout(r, 800));
+      throw httpError(403, 'Setup key is not correct');
+    }
+    const pw = String(body.password || '');
+    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
+    const r = await repo();
+    const users = await r.users();
+    const needle = String(body.login || '').trim().toLowerCase();
+    const owners = users.filter((u) => u.role === 'owner');
+    const target = needle
+      ? owners.find((u) => [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle))
+      : owners.find((u) => u.active) || owners[0];
+    if (!target) throw httpError(404, needle ? 'No owner login with that username, email or mobile' : 'No owner login found');
+    const actor = { ...target, role: 'owner' };
+    const updated = { ...target, pass: hashPassword(pw), active: true };
+    await r.applyOps(actor, [
+      { op: 'update', collection: 'users', id: target.id, record: updated },
+      { op: 'create', collection: 'audit', id: `L${Date.now().toString(36)}`, index: 0, record: { id: `L${Date.now().toString(36)}`, at: new Date().toISOString(), user: target.name, action: 'Password reset with setup key', ref: target.username, detail: '' } },
+    ]);
+    const auth = (await r.storage.read('auth')) || { challenges: {} };
+    if (auth.fails?.[target.id]) {
+      delete auth.fails[target.id];
+      await r.storage.write('auth', auth);
+    }
+    return { username: target.username, name: target.name, email: target.email || '' };
+  }],
+
   ['POST', '/auth/verify', async ({ body }) => {
     const r = await repo();
     const ch = await useChallenge(r, body.challenge, body.code, 'login');

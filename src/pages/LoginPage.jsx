@@ -16,6 +16,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Button, Logo } from '../components/ui.jsx';
 import { ROLES } from '../lib/access.js';
+import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 
 export function PinInput({ value, onChange }) {
@@ -200,6 +201,91 @@ function TwoStep({ pending, onBack }) {
   );
 }
 
+function Recover({ onBack }) {
+  const [setupKey, setSetupKey] = useState('');
+  const [login, setLogin] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  if (done) {
+    return (
+      <div className="animate-fade-up">
+        <span className="grid h-14 w-14 place-items-center rounded-2xl bg-ok-soft text-ok">
+          <ShieldCheckIcon className="h-7 w-7" />
+        </span>
+        <h2 className="mt-5 text-[26px] font-bold">Password changed</h2>
+        <p className="mt-2 text-[14px] text-muted">
+          {done.name}, your username is <b className="text-ink">{done.username}</b>
+          {done.email ? (
+            <>
+              {' '}(e-mail <b className="text-ink">{done.email}</b>)
+            </>
+          ) : null}
+          . Sign in with the new password.
+        </p>
+        <Button size="lg" className="mt-6 w-full" onClick={() => onBack(done.username)}>
+          Go to sign in
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="animate-fade-up"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setError('');
+        if (password !== confirm) return setError('The two passwords do not match');
+        setBusy(true);
+        try {
+          setDone(await api.recover({ setupKey, login, password }));
+        } catch (err) {
+          setError(err.message);
+        }
+        setBusy(false);
+      }}
+    >
+      <button type="button" onClick={() => onBack('')} className="mb-6 inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+        <ArrowLeftIcon className="h-4 w-4" /> Back
+      </button>
+      <h2 className="text-[26px] font-bold">Reset owner password</h2>
+      <p className="mt-1 text-[14px] text-muted">
+        For owners only. You need the site&apos;s setup key (Vercel → Settings → Environment Variables → SETUP_KEY). Staff:
+        ask an owner to reset your password in Users &amp; roles.
+      </p>
+      <div className="mt-6 flex flex-col gap-3">
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">Setup key</span>
+          <input className="field h-11" value={setupKey} onChange={(e) => setSetupKey(e.target.value.trim())} autoComplete="off" />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">Username, e-mail or mobile (leave empty if you forgot it)</span>
+          <input className="field h-11" value={login} onChange={(e) => setLogin(e.target.value)} autoComplete="off" />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">New password</span>
+          <input className="field h-11" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">Repeat new password</span>
+          <input className="field h-11" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
+        </label>
+        <p className="text-[11.5px] text-muted">At least 8 characters with letters and numbers.</p>
+        {error && (
+          <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
+            {error}
+          </p>
+        )}
+        <Button type="submit" size="lg" disabled={busy || !setupKey || !password} className="w-full">
+          {busy ? 'Saving…' : 'Set new password'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function LoginPage() {
   const { login, startSession, S } = useStore();
   const [username, setUsername] = useState('');
@@ -208,10 +294,21 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(null);
+  const [recovering, setRecovering] = useState(false);
+  const { mode } = useStore();
 
   return (
     <AuthShell>
-      {pending ? (
+      {recovering ? (
+        <Recover
+          onBack={(name) => {
+            setRecovering(false);
+            if (name) setUsername(name);
+            setPassword('');
+            setError('');
+          }}
+        />
+      ) : pending ? (
         <TwoStep pending={pending} onBack={() => setPending(null)} />
       ) : (
         <form
@@ -280,7 +377,15 @@ export function LoginPage() {
             </Button>
           </div>
           <p className="mt-8 text-center text-[12px] text-muted">
-            Forgot your password? Ask an owner to reset it in Users &amp; roles.
+            Forgot your password? Staff: ask an owner to reset it in Users &amp; roles.
+            {mode === 'server' && (
+              <>
+                <br />
+                <button type="button" className="mt-1 font-semibold text-brand underline" onClick={() => setRecovering(true)}>
+                  Owner: reset with the setup key
+                </button>
+              </>
+            )}
           </p>
         </form>
       )}

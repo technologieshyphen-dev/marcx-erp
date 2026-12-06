@@ -136,3 +136,13 @@ test('five wrong passwords lock the login for 15 minutes', async () => {
   const other = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Strong#Pass1' });
   assert.equal(other.status, 200, 'other logins are not affected');
 });
+
+test('owner can recover the login with the setup key', async () => {
+  process.env.SETUP_KEY = 'recover-key-1';
+  assert.equal((await api.call('POST', '/auth/recover', { setupKey: 'nope', password: 'Brand#New2026' })).status, 403);
+  const r = await api.call('POST', '/auth/recover', { setupKey: 'recover-key-1', password: 'Brand#New2026' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.username, 'hawaz');
+  assert.equal((await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Strong#Pass1' })).status, 401);
+  assert.equal((await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).status, 200);
+});

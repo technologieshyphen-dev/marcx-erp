@@ -5,15 +5,7 @@ const env = (name, fallback = '') => {
   return value === undefined || value === '' ? fallback : value;
 };
 
-/** Which storage backend to use: 'drive' (Google Drive), 'file' (local JSON files) or 'none'. */
-export function storageMode() {
-  const explicit = env('STORAGE').toLowerCase();
-  if (explicit) return explicit;
-  if (googleCredentialsKind()) return 'drive';
-  return 'none';
-}
-
-/** 'oauth' when a refresh token is configured, 'service' for a service account, '' when neither. */
+/** Google login set through environment variables: 'oauth', 'service' or '' (see credentials.js for the in-app one). */
 export function googleCredentialsKind() {
   if (env('GOOGLE_CLIENT_ID') && env('GOOGLE_CLIENT_SECRET') && env('GOOGLE_REFRESH_TOKEN')) return 'oauth';
   if (env('GOOGLE_SERVICE_ACCOUNT_JSON') || (env('GOOGLE_SERVICE_ACCOUNT_EMAIL') && env('GOOGLE_PRIVATE_KEY'))) return 'service';
@@ -30,6 +22,10 @@ export const config = {
   },
   get dataDir() {
     return env('DATA_DIR', '.data');
+  },
+  /** One-time key that lets the first visitor connect Google before the company (and its owner) exists. */
+  get setupKey() {
+    return env('SETUP_KEY');
   },
   get sessionSecret() {
     return env('SESSION_SECRET');

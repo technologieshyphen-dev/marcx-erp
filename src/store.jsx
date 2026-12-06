@@ -3,8 +3,8 @@
 // Two persistence modes, chosen automatically at start-up:
 //   • server – the /api backend is configured (Google Drive). Every change is turned into record-level
 //              create / update / delete operations and saved to Drive; other people's changes are pulled in.
-//   • local  – only when the owner explicitly chooses "use this browser only" because no server storage is
-//              connected. Data then stays in this browser's localStorage.
+//   • unconfigured – Google Drive is not connected yet: the app shows the "Connect Google Drive" screen.
+//   Data is never kept only in the browser (the browser holds just a cache of the Drive data).
 // A new install starts empty: the first visit shows the company + owner setup (no demo data).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { hashPassword, passwordProblem } from './lib/access.js';
@@ -17,7 +17,6 @@ import { diffState } from './sync/diff.js';
 
 const STORAGE_KEY = 'marcx-erp:local-book';
 const SERVER_CACHE_KEY = 'marcx-erp:drive-cache';
-const LOCAL_OK_KEY = 'marcx-erp:local-ok';
 const SESSION_KEY = 'marcx-session';
 const THEME_KEY = 'marcx-theme';
 const POLL_MS = 25000;
@@ -121,20 +120,12 @@ export function StoreProvider({ children }) {
       } catch {}
       if (cancelled) return;
       setHealth(health);
+      if (health?.configured && new URLSearchParams(window.location.search).get('google') === 'connected') {
+        window.history.replaceState({}, '', '/');
+      }
       if (!health?.configured) {
         setServerMode(false);
-        let localOk = false;
-        try {
-          localOk = localStorage.getItem(LOCAL_OK_KEY) === '1';
-        } catch {}
-        if (localOk) {
-          const local = readJson(STORAGE_KEY);
-          const book = local || createEmptyData();
-          stateRef.current = book;
-          setState(book);
-          setNeedsSetup(!local || !book.users.length);
-          setMode('local');
-        } else setMode('unconfigured');
+        setMode('unconfigured');
         setSync((s) => ({ ...s, status: 'local', message: health?.error || '' }));
         return;
       }
@@ -387,17 +378,6 @@ export function StoreProvider({ children }) {
     [adoptServerState]
   );
 
-  const useThisBrowser = useCallback(() => {
-    try {
-      localStorage.setItem(LOCAL_OK_KEY, '1');
-    } catch {}
-    const local = readJson(STORAGE_KEY);
-    const book = local || createEmptyData();
-    stateRef.current = book;
-    setState(book);
-    setNeedsSetup(!local || !book.users.length);
-    setMode('local');
-  }, []);
 
   const startSession = useCallback((who) => {
     writeSession(who.id);
@@ -474,7 +454,6 @@ export function StoreProvider({ children }) {
     setTheme,
     verifyCode,
     setupCompany,
-    useThisBrowser,
     // persistence
     mode,
     health,

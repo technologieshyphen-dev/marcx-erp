@@ -61,6 +61,7 @@ export const api = {
   sync: (payload) => request('POST', '/sync', { body: payload }),
   exportAll: () => request('GET', '/admin/export'),
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
+  googleConnect: (payload) => request('POST', '/google/connect', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };
 

@@ -1,6 +1,7 @@
 // Minimal Google Drive v3 client (no SDK): OAuth refresh-token or service-account auth + JSON file helpers.
 import crypto from 'node:crypto';
-import { config, googleCredentialsKind } from './config.js';
+import { config } from './config.js';
+import { googleCreds } from './credentials.js';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -16,7 +17,10 @@ export class DriveError extends Error {
 
 const b64url = (input) => Buffer.from(input).toString('base64url');
 
-async function postToken(params) {
+/** Forget the cached access token (after Google is reconnected). */
+export const resetAccessToken = () => (cachedToken = null);
+
+export async function postToken(params) {
   const res = await fetch(config.tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -24,7 +28,8 @@ async function postToken(params) {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.access_token) {
-    throw new DriveError(`Google sign-in failed: ${body.error_description || body.error || res.status}`, 502, body);
+    const hint = body.error === 'invalid_grant' ? ' — the Google connection was revoked or expired. An owner must reconnect Google Drive.' : '';
+    throw new DriveError(`Google sign-in failed: ${body.error_description || body.error || res.status}${hint}`, 502, body);
   }
   return body;
 }
@@ -32,17 +37,17 @@ async function postToken(params) {
 /** Returns a valid access token, refreshing it when it is about to expire. */
 export async function accessToken() {
   if (cachedToken && cachedToken.expiresAt - 60_000 > Date.now()) return cachedToken.value;
-  const kind = googleCredentialsKind();
+  const creds = await googleCreds();
   let body;
-  if (kind === 'oauth') {
+  if (creds?.kind === 'oauth') {
     body = await postToken({
       grant_type: 'refresh_token',
-      client_id: config.googleClientId,
-      client_secret: config.googleClientSecret,
-      refresh_token: config.googleRefreshToken,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      refresh_token: creds.refreshToken,
     });
-  } else if (kind === 'service') {
-    const { email, key } = config.serviceAccount;
+  } else if (creds?.kind === 'service') {
+    const { email, key } = creds;
     const now = Math.floor(Date.now() / 1000);
     const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
     const claims = b64url(JSON.stringify({ iss: email, scope: DRIVE_SCOPE, aud: config.tokenUrl, iat: now, exp: now + 3600 }));

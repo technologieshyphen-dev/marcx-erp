@@ -19,5 +19,5 @@ export async function startApi(env = {}) {
     });
     return { status: res.status, body: await res.json() };
   };
-  return { dir, call, close: () => new Promise((r) => server.close(r)) };
+  return { dir, base, call, close: () => new Promise((r) => server.close(r)) };
 }

@@ -39,6 +39,10 @@ export async function startDriveMock() {
     if (url.pathname === '/token') {
       const p = new URLSearchParams(raw);
       if (p.get('grant_type') === 'refresh_token' && p.get('refresh_token') === 'good-refresh') return json(200, { access_token: 'tok-1', expires_in: 3600 });
+      if (p.get('grant_type') === 'authorization_code' && p.get('code') === 'good-code' && p.get('client_secret') === 'csecret-1234') {
+        const idt = ['e30', Buffer.from(JSON.stringify({ email: 'owner@gmail.com' })).toString('base64url'), 'sig'].join('.');
+        return json(200, { access_token: 'tok-1', expires_in: 3600, refresh_token: 'good-refresh', id_token: idt, scope: 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send' });
+      }
       return json(400, { error: 'invalid_grant' });
     }
     if (req.headers.authorization !== 'Bearer tok-1') return json(401, { error: { message: 'bad token' } });

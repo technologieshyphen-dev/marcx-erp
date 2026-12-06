@@ -37,7 +37,7 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 function DriveDialog({ open, onClose }) {
   const ref = useRef(null);
   const fileRef = useRef(null);
-  const { S, mode, sync, syncNow, restoreBackup, user, toast } = useStore();
+  const { S, mode, sync, syncNow, restoreBackup, user, toast, health } = useStore();
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const owner = can(user, 'settings', 'full');
@@ -121,6 +121,7 @@ function DriveDialog({ open, onClose }) {
               Revision {sync.rev}
               {sync.savedAt ? ` · last saved ${fmtDateTime(sync.savedAt)}` : ''}
               {sync.folder?.name ? ` · folder “${sync.folder.name}”` : ''}
+              {health?.googleAccount ? ` · Google account ${health.googleAccount}` : ''}
             </small>
           )}
           {sync.message && <small>{sync.message}</small>}
@@ -142,6 +143,20 @@ function DriveDialog({ open, onClose }) {
           <button type="button" disabled={!owner || !!busy} onClick={() => fileRef.current?.click()}>
             Restore backup…
           </button>
+          {mode === 'server' && owner && health?.googleSource === 'app' && (
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() =>
+                run('google', async () => {
+                  const { authUrl } = await api.googleConnect({});
+                  window.location.href = authUrl;
+                })
+              }
+            >
+              {busy === 'google' ? 'Opening Google…' : 'Reconnect Google'}
+            </button>
+          )}
         </div>
         <input
           ref={fileRef}

@@ -1,10 +1,13 @@
 // HTTP API for MARCX ERP. One handler serves every /api/* route (Vercel function and local dev server).
 import crypto from 'node:crypto';
 import { hashPassword, issueToken, safeEqual, verifyToken } from './auth.js';
-import { config, googleCredentialsKind, storageMode } from './config.js';
+import { config } from './config.js';
+import { googleCreds, resolveStorageMode } from './credentials.js';
+import { postToken, resetAccessToken } from './google.js';
+import { readVault, vaultKind, writeVault } from './vault.js';
 import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
-import { getStorage } from './storage.js';
+import { getStorage, resetStorage } from './storage.js';
 import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 
@@ -39,8 +42,8 @@ async function readBody(req) {
   }
 }
 
-function repo() {
-  const storage = getStorage();
+async function repo() {
+  const storage = await getStorage();
   if (!storage) throw httpError(503, 'Storage is not configured. Set the Google Drive environment variables.');
   return new Repo(storage);
 }
@@ -123,25 +126,54 @@ function cleanSetup(body) {
   return { company, owner };
 }
 
+const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
+
+function redirectUri(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0].trim();
+  return `${proto}://${host}/api/google/callback`;
+}
+
+/**
+ * Who may connect Google: before the company exists, whoever has the one-time SETUP_KEY;
+ * afterwards only a signed-in owner.
+ */
+async function requireGoogleAdmin(req, body) {
+  const storage = await getStorage().catch(() => null);
+  const companyExists = storage ? !!(await storage.read('meta').catch(() => null)) : false;
+  if (companyExists) {
+    const user = await currentUser(req, new Repo(storage));
+    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can change the Google connection');
+    return;
+  }
+  if (!config.setupKey) throw httpError(503, 'SETUP_KEY is not set on the server.');
+  if (!safeEqual(String(body.setupKey || '').trim(), config.setupKey)) throw httpError(403, 'Setup key is not correct');
+}
+
 /** Route table: [method, pattern, handler]. Patterns use :params. */
 const routes = [
   ['GET', '/health', async () => {
-    const mode = storageMode();
+    const mode = await resolveStorageMode();
+    const creds = await googleCreds().catch(() => null);
     const out = {
       ok: true,
       storage: mode,
-      credentials: googleCredentialsKind() || null,
+      credentials: creds?.kind || null,
+      googleSource: creds?.source || null,
+      googleAccount: creds?.email || null,
+      canConnect: !!vaultKind(),
       configured: (mode === 'drive' || mode === 'file') && !!config.sessionSecret,
       sessionSecret: !!config.sessionSecret,
       time: new Date().toISOString(),
     };
-    out.mail = mailAvailable();
+    out.mail = creds?.kind === 'oauth' && (!creds.scope || creds.scope.includes('gmail.send'));
     out.twoStep = !config.twoStepDisabled;
     if (out.configured) {
       try {
-        const info = await getStorage().info();
+        const storage = await getStorage();
+        const info = await storage.info();
         out.folder = { name: info.folderName, link: info.folderLink };
-        out.needsSetup = !(await getStorage().read('meta'));
+        out.needsSetup = !(await storage.read('meta'));
       } catch (e) {
         out.configured = false;
         out.error = e.message;
@@ -150,8 +182,65 @@ const routes = [
     return out;
   }],
 
+  // ---- Connect Google Drive from inside the app (no terminal, no environment variables) ----
+  ['POST', '/google/connect', async ({ req, body }) => {
+    await requireGoogleAdmin(req, body);
+    const current = (await readVault())?.active;
+    // Reconnecting with the same OAuth client: the fields may be left empty.
+    const clientId = String(body.clientId || current?.clientId || '').trim();
+    const clientSecret = String(body.clientSecret || current?.clientSecret || '').trim();
+    if (!/\.apps\.googleusercontent\.com$/.test(clientId)) throw httpError(400, 'The Client ID should end with .apps.googleusercontent.com');
+    if (clientSecret.length < 10) throw httpError(400, 'Paste the Client secret from the same OAuth client');
+    const vault = (await readVault()) || {};
+    const state = crypto.randomBytes(18).toString('base64url');
+    vault.pending = { clientId, clientSecret, state, exp: Date.now() + 15 * 60_000, redirectUri: redirectUri(req) };
+    await writeVault(vault);
+    const authUrl =
+      'https://accounts.google.com/o/oauth2/v2/auth?' +
+      new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri(req),
+        response_type: 'code',
+        scope: GOOGLE_SCOPES,
+        access_type: 'offline',
+        prompt: 'consent',
+        include_granted_scopes: 'true',
+        state,
+      });
+    return { authUrl, redirectUri: redirectUri(req) };
+  }],
+
+  ['GET', '/google/callback', async ({ req }) => {
+    const q = new URL(req.url, 'http://local').searchParams;
+    const fail = (message) => ({ redirect: `/?google=error&message=${encodeURIComponent(message)}` });
+    if (q.get('error')) return fail(q.get('error') === 'access_denied' ? 'Google access was not allowed.' : `Google said: ${q.get('error')}`);
+    const vault = (await readVault()) || {};
+    const p = vault.pending;
+    if (!p || p.state !== q.get('state') || p.exp < Date.now()) return fail('This Google sign-in link expired. Start Connect Google Drive again.');
+    let tokens;
+    try {
+      tokens = await postToken({ grant_type: 'authorization_code', code: q.get('code') || '', client_id: p.clientId, client_secret: p.clientSecret, redirect_uri: p.redirectUri });
+    } catch (e) {
+      return fail(e.message);
+    }
+    const scope = String(tokens.scope || '');
+    if (!tokens.refresh_token) return fail('Google did not give long-term access. Remove the app at myaccount.google.com/permissions and connect again.');
+    if (!scope.includes('drive.file')) return fail('Please tick “See, edit, create and delete only the specific Google Drive files you use with this app” and connect again.');
+    let email = '';
+    try {
+      email = JSON.parse(Buffer.from(String(tokens.id_token || '').split('.')[1] || '', 'base64url').toString('utf8')).email || '';
+    } catch {}
+    await writeVault({
+      previous: vault.active ? { email: vault.active.email, connectedAt: vault.active.connectedAt } : undefined,
+      active: { clientId: p.clientId, clientSecret: p.clientSecret, refreshToken: tokens.refresh_token, email, scope, connectedAt: new Date().toISOString() },
+    });
+    resetAccessToken();
+    resetStorage();
+    return { redirect: `/?google=connected${scope.includes('gmail.send') ? '' : '&mail=off'}` };
+  }],
+
   ['POST', '/setup', async ({ body }) => {
-    const r = repo();
+    const r = await repo();
     if (await r.meta()) throw httpError(409, 'This company is already set up. Sign in instead.');
     let company;
     let owner;
@@ -159,7 +248,7 @@ const routes = [
       ({ company, owner } = await useChallenge(r, body.challenge, body.code, 'setup'));
     } else {
       ({ company, owner } = cleanSetup(body));
-      const wantTwoStep = !body.skipTwoStep && !config.twoStepDisabled && mailAvailable();
+      const wantTwoStep = !body.skipTwoStep && !config.twoStepDisabled && (await mailAvailable());
       if (wantTwoStep) {
         // Prove the e-mail works before turning on e-mailed sign-in codes, so nobody gets locked out.
         const { id, code } = await createChallenge(r, { purpose: 'setup', company, owner });
@@ -175,7 +264,7 @@ const routes = [
   }],
 
   ['POST', '/auth/login', async ({ body }) => {
-    const r = repo();
+    const r = await repo();
     const { state, rev } = await r.loadState();
     const needle = String(body.login || '').trim().toLowerCase();
     const user = (state.users || []).find((u) =>
@@ -195,7 +284,7 @@ const routes = [
   }],
 
   ['POST', '/auth/verify', async ({ body }) => {
-    const r = repo();
+    const r = await repo();
     const ch = await useChallenge(r, body.challenge, body.code, 'login');
     const { state, rev } = await r.loadState();
     const user = (state.users || []).find((u) => u.id === ch.uid);
@@ -204,26 +293,26 @@ const routes = [
   }],
 
   ['GET', '/auth/me', async ({ req }) => {
-    const user = await currentUser(req, repo());
+    const user = await currentUser(req, await repo());
     return { user: publicUser(user) };
   }],
 
   ['GET', '/data', async ({ req }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const { state, rev, updatedAt, updatedBy } = await r.loadState();
     return { state: sanitize(state, user), rev, updatedAt, updatedBy };
   }],
 
   ['GET', '/revision', async ({ req }) => {
-    const r = repo();
+    const r = await repo();
     await currentUser(req, r);
     const meta = await r.meta();
     return { rev: meta?.rev || 0, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
   }],
 
   ['POST', '/sync', async ({ req, body }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const before = (await r.meta())?.rev || 0;
     const result = await r.applyOps(user, body.ops || [], body.meta || {});
@@ -233,7 +322,7 @@ const routes = [
 
   // ---- REST record API: create / read / update / delete ----
   ['GET', '/records/:collection', async ({ req, params }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const { state } = await r.loadState();
     const rows = sanitize(state, user)[params.collection];
@@ -241,7 +330,7 @@ const routes = [
     return { collection: params.collection, count: rows.length, records: rows };
   }],
   ['GET', '/records/:collection/:id', async ({ req, params }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const { state } = await r.loadState();
     const record = (sanitize(state, user)[params.collection] || []).find((x) => x.id === params.id);
@@ -249,7 +338,7 @@ const routes = [
     return { record };
   }],
   ['POST', '/records/:collection', async ({ req, params, body }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const record = body.record || body;
     if (!record.id) record.id = `${params.collection.slice(0, 2).toUpperCase()}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -259,7 +348,7 @@ const routes = [
     return { status: 201, body: { record, rev } };
   }],
   ['PUT', '/records/:collection/:id', async ({ req, params, body }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const record = { ...(body.record || body), id: params.id };
     const rows = (await r.storage.read(params.collection)) || [];
@@ -268,7 +357,7 @@ const routes = [
     return { record, rev };
   }],
   ['PATCH', '/records/:collection/:id', async ({ req, params, body }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const rows = (await r.storage.read(params.collection)) || [];
     const current = rows.find((x) => x.id === params.id);
@@ -278,7 +367,7 @@ const routes = [
     return { record: params.collection === 'users' ? publicUser(record) : record, rev };
   }],
   ['DELETE', '/records/:collection/:id', async ({ req, params }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     const rows = (await r.storage.read(params.collection)) || [];
     if (!rows.some((x) => x.id === params.id)) throw httpError(404, 'Record not found');
@@ -288,7 +377,7 @@ const routes = [
 
   // ---- owner tools ----
   ['GET', '/admin/export', async ({ req }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can export everything');
     const { state, rev } = await r.loadState();
@@ -297,7 +386,7 @@ const routes = [
     return { backup, saved };
   }],
   ['POST', '/admin/import', async ({ req, body }) => {
-    const r = repo();
+    const r = await repo();
     const user = await currentUser(req, r);
     if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can restore a backup');
     const data = body?.format === 'MARCX_ERP_BACKUP' ? body.data : body?.data || body;
@@ -310,7 +399,7 @@ const routes = [
     return { rev: meta.rev };
   }],
   ['POST', '/exports', async ({ req, body }) => {
-    const r = repo();
+    const r = await repo();
     await currentUser(req, r);
     const name = String(body.name || 'export.csv').replace(/[\\/]/g, '_').slice(0, 120);
     const content = String(body.content || '');
@@ -348,6 +437,12 @@ export async function handle(req, res) {
       const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? await readBody(req) : {};
       const out = await route.fn({ req, params, body });
+      if (out && out.redirect) {
+        res.statusCode = 302;
+        res.setHeader('Location', out.redirect);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.end();
+      }
       if (out && out.status && out.body) return send(res, out.status, out.body);
       return send(res, 200, out);
     }

@@ -1,16 +1,18 @@
 // Sends e-mail through the Gmail API with the same Google OAuth login used for Drive
 // (the refresh token needs the gmail.send scope – see scripts/google-auth.mjs).
-import { config, googleCredentialsKind } from './config.js';
+import { config } from './config.js';
+import { googleCreds } from './credentials.js';
 import { DriveError, accessToken } from './google.js';
 
 const encodeHeader = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString('base64')}?=`);
 
-export function mailAvailable() {
-  return googleCredentialsKind() === 'oauth';
+export async function mailAvailable() {
+  const c = await googleCreds();
+  return c?.kind === 'oauth' && (!c.scope || c.scope.includes('gmail.send'));
 }
 
 export async function sendMail({ to, subject, text, html }) {
-  if (!mailAvailable()) throw new DriveError('E-mail is not set up (needs the Google OAuth login with Gmail permission).', 503);
+  if (!(await mailAvailable())) throw new DriveError('E-mail is not set up (needs the Google OAuth login with Gmail permission).', 503);
   const boundary = `b${Date.now().toString(36)}`;
   const mime = [
     `To: ${to}`,

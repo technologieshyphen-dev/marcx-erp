@@ -3,7 +3,8 @@
 //   FileStorage  – local folder of JSON files (development and automated tests)
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { config, storageMode } from './config.js';
+import { config } from './config.js';
+import { resolveStorageMode } from './credentials.js';
 import * as drive from './google.js';
 
 const DOC_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
@@ -147,10 +148,16 @@ class FileStorage {
 let instance = null;
 let instanceMode = '';
 /** Returns the configured storage, or null when no backend is configured. */
-export function getStorage() {
-  const mode = storageMode();
+export async function getStorage() {
+  const mode = await resolveStorageMode();
   if (instance && instanceMode === mode) return instance;
   instanceMode = mode;
   instance = mode === 'drive' ? new DriveStorage() : mode === 'file' ? new FileStorage() : null;
   return instance;
+}
+
+/** Drop the cached backend (after Google is connected to a different account). */
+export function resetStorage() {
+  instance = null;
+  instanceMode = '';
 }

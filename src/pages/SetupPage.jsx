@@ -5,6 +5,7 @@ import { Button, Field, Input, Select } from '../components/ui.jsx';
 import { passwordProblem } from '../lib/access.js';
 import { GSTIN_RE, MOBILE_RE, STATE_CODES } from '../lib/format.js';
 import { DEFAULT_COMPANY } from '../lib/setup.js';
+import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 import { AuthShell, PinInput } from './LoginPage.jsx';
 
@@ -209,37 +210,121 @@ export function SetupPage() {
   );
 }
 
-/** Shown when the server has no Google Drive storage configured. */
+/** Shown until Google Drive is connected: walks the owner through Google Cloud and the in-app sign-in. */
 export function StorageMissingPage() {
-  const { health, useThisBrowser } = useStore();
+  const { health } = useStore();
+  const params = new URLSearchParams(window.location.search);
+  const [setupKey, setSetupKey] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [error, setError] = useState(params.get('google') === 'error' ? params.get('message') || 'Google sign-in failed' : health?.error || '');
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const redirectUri = `${window.location.origin}/api/google/callback`;
+  const reconnect = health?.googleSource === 'app';
+
+  useEffect(() => {
+    if (params.get('google')) window.history.replaceState({}, '', '/');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const connect = async (e) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await api.googleConnect({ setupKey, clientId, clientSecret });
+      window.location.href = res.authUrl;
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+
+  const link = (href, text) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-brand underline">
+      {text}
+    </a>
+  );
+
   return (
-    <AuthShell>
-      <div className="animate-fade-up">
+    <AuthShell wide>
+      <form className="animate-fade-up" onSubmit={connect}>
         <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-soft text-brand">
           <CloudIcon className="h-7 w-7" />
         </span>
-        <h2 className="mt-5 text-[26px] font-bold">Connect Google Drive</h2>
+        <h2 className="mt-5 text-[26px] font-bold">{reconnect ? 'Reconnect Google Drive' : 'Connect Google Drive'}</h2>
         <p className="mt-1 text-[14px] text-muted">
-          This site has no storage connected yet, so the ERP cannot save company data for your team.
+          Every record of the ERP is saved in your Google Drive. Connect the company Google account once — after that the
+          company setup opens.
         </p>
-        <ol className="mt-5 list-decimal space-y-2 pl-5 text-[13px] text-ink/80">
-          <li>Create a Google OAuth client and run <code className="rounded bg-surface2 px-1">npm run google:token</code> (see README).</li>
-          <li>
-            In Vercel → Project → Settings → Environment Variables add <b>GOOGLE_CLIENT_ID</b>, <b>GOOGLE_CLIENT_SECRET</b> and{' '}
-            <b>GOOGLE_REFRESH_TOKEN</b>.
-          </li>
-          <li>Redeploy and open this page again — you will be asked to set up the company.</li>
-        </ol>
-        {health?.error && <p className="mt-4 rounded-xl bg-neg-soft px-3.5 py-2.5 text-[12.5px] font-semibold text-neg">{health.error}</p>}
-        <div className="mt-6 flex flex-col gap-2">
-          <Button size="lg" className="w-full" onClick={() => window.location.reload()}>
-            Check again
-          </Button>
-          <Button variant="secondary" className="w-full" onClick={useThisBrowser}>
-            Use this browser only (data stays on this device)
-          </Button>
-        </div>
-      </div>
+
+        {!reconnect && (
+          <section className="mt-6 rounded-2xl border border-line bg-surface2/60 p-4 text-[13px]">
+            <h3 className="mb-2 font-bold">1. In Google Cloud (one time, about 5 minutes)</h3>
+            <ol className="list-decimal space-y-1.5 pl-5 text-ink/80">
+              <li>{link('https://console.cloud.google.com/projectcreate', 'Create a project')} (any name, e.g. MARCX ERP).</li>
+              <li>
+                Enable {link('https://console.cloud.google.com/apis/library/drive.googleapis.com', 'Google Drive API')} and{' '}
+                {link('https://console.cloud.google.com/apis/library/gmail.googleapis.com', 'Gmail API')}.
+              </li>
+              <li>
+                {link('https://console.cloud.google.com/auth/overview', 'Google Auth Platform')} → Get started: app name “MARCX ERP”,
+                audience <b>External</b>, your e-mail. Then <b>Audience → Publish app</b> (otherwise Google stops the connection
+                after 7 days).
+              </li>
+              <li>
+                {link('https://console.cloud.google.com/auth/clients/create', 'Create OAuth client')} → type <b>Web application</b> →
+                Authorised redirect URI:
+                <span className="mt-1.5 flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-lg bg-surface px-2 py-1.5 ring-1 ring-line">{redirectUri}</code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(redirectUri);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1500);
+                    }}
+                  >
+                    {copied ? 'Copied' : 'Copy'}
+                  </Button>
+                </span>
+              </li>
+              <li>Copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below.</li>
+            </ol>
+          </section>
+        )}
+
+        <section className="mt-5">
+          <h3 className="mb-3 text-[13px] font-bold">{reconnect ? 'Sign in to Google again' : '2. Connect'}</h3>
+          <div className="grid gap-3">
+            <Field label="Setup key" hint="One-time key from the site owner (Vercel → Settings → Environment Variables → SETUP_KEY)">
+              <Input value={setupKey} onChange={(e) => setSetupKey(e.target.value.trim())} autoComplete="off" />
+            </Field>
+            <Field label="Client ID" hint={reconnect ? 'Leave empty to use the same OAuth client' : ''}>
+              <Input value={clientId} onChange={(e) => setClientId(e.target.value.trim())} placeholder="….apps.googleusercontent.com" autoComplete="off" />
+            </Field>
+            <Field label="Client secret" hint={reconnect ? 'Leave empty to use the same OAuth client' : ''}>
+              <Input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value.trim())} autoComplete="off" />
+            </Field>
+          </div>
+        </section>
+
+        {error && (
+          <p className="mt-4 rounded-xl bg-neg-soft px-3.5 py-2.5 text-[12.5px] font-semibold text-neg" role="alert">
+            {error}
+          </p>
+        )}
+        <Button type="submit" size="lg" iconRight={ArrowRightIcon} disabled={busy || !setupKey} className="mt-5 w-full">
+          {busy ? 'Opening Google…' : 'Connect with Google'}
+        </Button>
+        <p className="mt-3 text-center text-[12px] text-muted">
+          Google will ask to allow <b>Drive files created by this app</b> and <b>sending e-mail</b> (for sign-in codes). Tick both.
+          {health?.canConnect === false && ' This deployment has no Vercel Blob store to keep the connection — ask the site admin.'}
+        </p>
+      </form>
     </AuthShell>
   );
 }

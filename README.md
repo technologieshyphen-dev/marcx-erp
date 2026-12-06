@@ -68,29 +68,30 @@ npm test                  # API tests (local files + a Google Drive/Gmail mock)
 
 With `STORAGE=file` there is no e-mail, so the setup creates the company with two-step sign-in switched off.
 
-## Google Drive setup
+## Google Drive setup (inside the app — no terminal)
 
-**Option A – any Google account (recommended)**
+Open the site. Until Google is connected it shows **Connect Google Drive**:
 
-1. Google Cloud Console → create a project → *APIs & Services* → enable **Google Drive API** and **Gmail API**.
-2. *OAuth consent screen*: External, add your Google account as a test user (or publish the app).
-3. *Credentials* → *Create credentials* → *OAuth client ID* → **Web application**, authorised redirect URI
-   `http://localhost:5178/oauth2callback`.
-4. Put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, run `npm run google:token`, open the link,
-   allow access (Drive files + send e-mail), and copy the printed `GOOGLE_REFRESH_TOKEN`.
-   Sign-in codes are sent from this Google account's Gmail.
-   (If the consent screen stays in *Testing*, Google expires refresh tokens after 7 days — publish it for production.)
+1. In Google Cloud: create a project, enable **Google Drive API** and **Gmail API**, set up the Google Auth Platform
+   (External) and **publish** the app, then create an **OAuth client → Web application** with the redirect URI shown on
+   the screen (`https://<your-site>/api/google/callback`).
+2. Enter the **Setup key** (Vercel env `SETUP_KEY`), the **Client ID** and **Client secret**, click **Connect with
+   Google** and allow *Drive files created by this app* and *send e-mail*.
+3. The Google login is stored encrypted (AES-256-GCM, key from `SESSION_SECRET`) in the project's private Vercel Blob
+   store. The company setup opens next.
 
-**Option B – Google Workspace service account**: set `GOOGLE_SERVICE_ACCOUNT_JSON` and `DRIVE_FOLDER_ID`
-(a folder in a Shared Drive where the service account is a member). Service accounts cannot send Gmail, so the
-setup finishes with two-step sign-in off.
+Once the company exists, only a signed-in owner can reconnect (Drive button → *Reconnect Google*).
+
+**Alternative – environment variables:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`
+(get the token with `npm run google:token`), or a Workspace service account (`GOOGLE_SERVICE_ACCOUNT_JSON` +
+`DRIVE_FOLDER_ID`, no e-mail codes). Environment variables win over the in-app connection.
 
 ## Deploy on Vercel
 
 1. Import the Git repository in Vercel (framework preset **Vite**; `vercel.json` is included).
-2. Project → Settings → Environment Variables:
-   `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (optional `DRIVE_FOLDER_NAME`).
-3. Redeploy. Open the site and complete **Set up your company** — the Drive folder and files are created then.
+2. Add a **private Blob store** to the project (sets `BLOB_READ_WRITE_TOKEN`) and the env vars `SESSION_SECRET`
+   (long random string) and `SETUP_KEY` (one-time key for connecting Google).
+3. Deploy, open the site, connect Google Drive, then set up the company.
 
 ## Notes
 

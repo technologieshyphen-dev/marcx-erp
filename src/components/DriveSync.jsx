@@ -12,7 +12,7 @@ function label(mode, sync) {
   if (mode === 'local') return 'This browser';
   if (sync.status === 'saving') return 'Saving…';
   if (sync.status === 'error' || sync.status === 'offline') return 'Not saved';
-  return 'Drive';
+  return 'Backup';
 }
 
 const CloudIcon = () => (

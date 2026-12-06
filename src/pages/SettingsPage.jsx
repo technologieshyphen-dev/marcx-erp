@@ -165,6 +165,16 @@ export function SettingsPage() {
                 label="Two-step sign-in for owners & accountant"
                 hint="A 6-digit code is e-mailed to their login e-mail after the password"
               />
+              <Toggle
+                checked={i.loginList !== false}
+                onChange={(e) =>
+                  c({
+                    loginList: e,
+                  })
+                }
+                label="Show login cards on the sign-in page"
+                hint="Names and roles only (tap to fill the username) — passwords are never shown"
+              />
               <Callout tone="info">
                 Records are cancelled with a reason, never deleted. Every change goes to the audit log and is
                 saved to Google Drive. Use the Drive button in the top bar for backups.

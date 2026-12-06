@@ -54,6 +54,7 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
+  people: () => request('GET', '/auth/people', { token: '', timeout: 20000 }),
   recover: (payload) => request('POST', '/auth/recover', { body: payload, token: '' }),
   verify: (challenge, code) => request('POST', '/auth/verify', { body: { challenge, code }, token: '' }),
   setup: (payload) => request('POST', '/setup', { body: payload, token: '', timeout: 90000 }),

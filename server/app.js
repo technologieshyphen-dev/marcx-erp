@@ -343,6 +343,20 @@ const routes = [
     return session(user, state, rev);
   }],
 
+  // Names shown as "tap to fill" cards on the sign-in page, like the original demo (never passwords).
+  ['GET', '/auth/people', async () => {
+    const r = await repo();
+    const meta = await r.meta();
+    if (!meta || meta.settings?.loginList === false) return { people: [] };
+    const order = { owner: 0, accountant: 1, ops: 2, staff: 3, investor: 4 };
+    const people = (await r.users())
+      .filter((u) => u.active)
+      .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))
+      .slice(0, 12)
+      .map((u) => ({ name: u.name, username: u.username, role: u.role }));
+    return { people };
+  }],
+
   ['GET', '/auth/me', async ({ req }) => {
     const user = await currentUser(req, await repo());
     return { user: publicUser(user) };

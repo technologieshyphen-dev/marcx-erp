@@ -173,3 +173,14 @@ test('an Excel copy of the books is kept up to date and can be downloaded', asyn
   assert.equal(buf.subarray(0, 2).toString(), 'PK');
   assert.equal((await fetch(`${api.base}/excel`)).status, 401);
 });
+
+test('two-step switched on without Gmail permission never locks the owner out', async () => {
+  const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
+  const data = (await api.call('GET', '/data', undefined, t)).body;
+  const rev = (await api.call('GET', '/revision', undefined, t)).body.rev;
+  const r = await api.call('POST', '/sync', { baseRev: rev, ops: [], meta: { settings: { ...data.state.settings, twoStep: true } } }, t);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const login = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' });
+  assert.equal(login.status, 200);
+  assert.ok(login.body.token, 'password-only sign-in while e-mail cannot be sent');
+});

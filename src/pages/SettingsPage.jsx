@@ -28,8 +28,21 @@ import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js
 import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { api } from '../sync/client.js';
 export function SettingsPage() {
-  let { S, act, toast } = useStore();
+  let { S, act, toast, health, mode } = useStore();
+  const mailOff = mode === 'server' && health && !health.mail;
+  const [fixing, setFixing] = useState(false);
+  const fixMail = async () => {
+    setFixing(true);
+    try {
+      const { authUrl } = await api.googleConnect({});
+      window.location.href = authUrl;
+    } catch (e) {
+      toast(e.message, 'neg');
+      setFixing(false);
+    }
+  };
   let [i, a] = useState({
     ...S.settings,
   });
@@ -155,13 +168,30 @@ export function SettingsPage() {
           </Card>
           <Card title="Security" icon={ShieldCheckIcon}>
             <div className="flex flex-col gap-3">
+              {mailOff && (
+                <Callout
+                  tone="warn"
+                  title="E-mail codes are off"
+                  action={
+                    health?.googleSource === 'app' && (
+                      <Button size="sm" disabled={fixing} onClick={fixMail}>
+                        {fixing ? 'Opening Google…' : 'Turn on e-mail codes'}
+                      </Button>
+                    )
+                  }
+                >
+                  Google was connected without permission to send e-mail, so two-step codes cannot be sent. Press the
+                  button, sign in as {health?.googleAccount || 'the Drive account'} and tick <b>“Send email on your behalf”</b>.
+                </Callout>
+              )}
               <Toggle
-                checked={!!i.twoStep}
-                onChange={(e) =>
+                checked={!!i.twoStep && !mailOff}
+                onChange={(e) => {
+                  if (e && mailOff) return toast('Turn on e-mail codes first (button above)', 'neg');
                   c({
                     twoStep: e,
-                  })
-                }
+                  });
+                }}
                 label="Two-step sign-in for owners & accountant"
                 hint="A 6-digit code is e-mailed to their login e-mail after the password"
               />

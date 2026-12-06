@@ -120,8 +120,14 @@ export function StoreProvider({ children }) {
       } catch {}
       if (cancelled) return;
       setHealth(health);
-      if (health?.configured && new URLSearchParams(window.location.search).get('google') === 'connected') {
+      const back = new URLSearchParams(window.location.search);
+      if (health?.configured && back.get('google') === 'connected') {
         window.history.replaceState({}, '', '/');
+        setTimeout(() => {
+          if (back.get('mail') === 'off')
+            toast('Google connected, but “Send email” was not ticked — two-step codes stay off. Settings → Security to try again.', 'neg');
+          else toast('Google connected. Two-step e-mail codes can be used.');
+        }, 1200);
       }
       if (!health?.configured) {
         setServerMode(false);

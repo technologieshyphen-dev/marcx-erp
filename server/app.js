@@ -320,7 +320,9 @@ const routes = [
       delete auth.fails[user.id];
       await r.storage.write('auth', auth);
     }
-    const twoStep = state.settings?.twoStep && ['owner', 'accountant'].includes(user.role) && !config.twoStepDisabled;
+    // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
+    const twoStep =
+      state.settings?.twoStep && ['owner', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
     if (twoStep) {
       if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
       const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });

@@ -91,7 +91,7 @@ export function AuthShell({ children, wide = false }) {
         <div className="relative mt-auto max-w-lg">
           <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[12px] font-semibold ring-1 ring-white/15">
             <BadgeCheckIcon className="h-4 w-4 text-accent" />
-            {' GST margin scheme · Shariah-compliant investors'}
+            {' GST margin scheme · partners & investors'}
           </span>
           <h1 className="mt-5 font-display text-[44px] font-extrabold leading-[1.05] tracking-tight">
             Buy. Stock. Sell.

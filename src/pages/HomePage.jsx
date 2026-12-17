@@ -34,8 +34,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { InvestorStatementCard, PositionCard } from '../components/shared.jsx';
-import { Button, Card, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
+import { PositionCard } from '../components/shared.jsx';
+import { Button, Card, DataTable, DefList, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, daysBetween, fmtDate, inr, inrShort } from '../lib/format.js';
@@ -283,15 +283,11 @@ function OwnerHome() {
             </ResponsiveContainer>
           </div>
         </Card>
-        <Card
-          title="Partners position"
-          sub={(() => {
-            const partners = S.investors.filter((x) => x.partner).map((x) => x.name);
-            return partners.length ? `${partners.join(' · ')} and investors` : 'Partners and investors';
-          })()}
-        >
-          <PositionCard />
-        </Card>
+        {can(user, 'partners') && (
+          <Card title="Balance check" sub={`${e.partners().map((x) => x.name).join(' · ')} and investors`}>
+            <PositionCard />
+          </Card>
+        )}
       </div>
       <OpsHome />
       <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
@@ -405,7 +401,7 @@ function OwnerHome() {
                     </span>
                   </div>
                   <div className="text-right">
-                    <b className="num block text-[13.5px]">{inr(e.saleTotal(t))}</b>
+                    <b className="num block text-[13.5px]">{inr(e.saleNet(t))}</b>
                     <Money v={e.saleProfit(t)} className="text-[12px]" />
                   </div>
                 </button>
@@ -493,22 +489,44 @@ function StaffHome() {
 }
 function InvestorHome() {
   let { c, S, user } = useStore();
+  let nav = useNavigate();
   let r = c.byId(S.investors, user.investorId);
-  let i = S.contracts.filter((e) => e.inv === user.investorId);
+  let L = r ? c.capLedger(r.id) : null;
+  let mine = (S.closings || []).filter((x) => x.status === 'closed').slice(-6).reverse();
   return (
     <>
-      <PageHeader
-        title={`${greeting()}, ${r?.name || user.name}`}
-        sub={`Your investment statement with ${S.settings.brand || S.settings.company}`}
-      />
-      {i.length ? (
-        i.map((e) => (
-          <Card key={e.id} title={`Contract ${e.id}`} sub={`Capital ${inr(e.amount)} · ${e.type}`}>
-            <InvestorStatementCard contract={e} />
+      <PageHeader title={`${greeting()}, ${r?.name || user.name}`} sub={`Your investment with ${S.settings.brand || S.settings.company}`} />
+      {r ? (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card title="Your account" sub="Running balance">
+            <DefList
+              rows={[
+                ['Capital put in', inr(L.introduced)],
+                ['− Withdrawn', inr(L.withdrawn)],
+                ['+ Profit share credited', inr(L.credited)],
+                ['− Profit paid to you', inr(L.paid)],
+                ['= Balance', inr(L.closing), true],
+              ]}
+            />
+            <Button className="mt-3" variant="secondary" onClick={() => nav('/investors')}>
+              Full statement
+            </Button>
           </Card>
-        ))
+          <Card title="Recent months" sub="Your share is credited when a month is closed">
+            <DataTable
+              dense
+              rows={mine}
+              empty="No month closed yet"
+              columns={[
+                { key: 'p', label: 'Period', mobile: 'title', render: (x) => periodName(x.id) },
+                { key: 'cd', label: 'Your capital-days', num: true, render: (x) => Math.round(x.figures?.capDays || 0).toLocaleString('en-IN') },
+                { key: 'm', label: 'Your share', num: true, mobile: 'amount', render: (x) => inr(x.figures?.mine || 0) },
+              ]}
+            />
+          </Card>
+        </div>
       ) : (
-        <Empty text="No contract linked yet." />
+        <Empty text="Your login is not linked to an investor account yet." />
       )}
     </>
   );

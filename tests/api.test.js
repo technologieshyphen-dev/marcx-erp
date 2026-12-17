@@ -40,7 +40,11 @@ test('setup creates an empty company with the owner (no e-mail → two-step off)
   const s = owner.state;
   assert.equal(s.users.length, 1);
   assert.equal(s.users[0].role, 'owner');
-  for (const c of ['sales', 'purchases', 'units', 'contacts', 'items', 'investors', 'expenses']) assert.equal(s[c].length, 0, c);
+  for (const c of ['sales', 'purchases', 'units', 'contacts', 'items', 'expenses', 'capital']) assert.equal(s[c].length, 0, c);
+  // the three partners and their 40/30/30 split come with every new book
+  assert.deepEqual(s.investors.filter((i) => i.kind === 'partner').map((i) => i.name), ['Rifan', 'Momi (Muhammed)', 'Hawaz']);
+  assert.deepEqual(Object.values(s.settings.profitSplits[0].shares), [40, 30, 30]);
+  assert.equal(s.version, 6);
   assert.equal(s.settings.company, 'INMARKX DIGI HUB PRIVATE LIMITED');
   assert.equal(s.settings.twoStep, false);
   assert.equal(s.settings.opening, 0);
@@ -66,8 +70,9 @@ test('REST create / read / update / delete a contact', async () => {
   assert.equal(u.body.record.place, 'Kochi');
   const onDisk = JSON.parse(fs.readFileSync(path.join(api.dir, 'contacts.json'), 'utf8'));
   assert.equal(onDisk[0].place, 'Kochi');
-  assert.equal((await api.call('DELETE', '/records/contacts/K1', undefined, t)).status, 200);
-  assert.equal((await api.call('GET', '/records/contacts/K1', undefined, t)).status, 404);
+  // records are never deleted — not even by the owner
+  assert.equal((await api.call('DELETE', '/records/contacts/K1', undefined, t)).status, 403);
+  assert.equal((await api.call('GET', '/records/contacts/K1', undefined, t)).status, 200);
 });
 
 test('sync: owner adds a staff login; hashes kept; counters merge; audit append-only; reserved names', async () => {

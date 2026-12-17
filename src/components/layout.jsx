@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  ClipboardCheckIcon,
   BoxesIcon,
   Grid2x2Icon,
   KeyRoundIcon,
@@ -25,6 +26,7 @@ import { inr, inrShort } from '../lib/format.js';
 import { NAV, navFor } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { DriveSyncButton } from './DriveSync.jsx';
+import { pendingChanges } from '../lib/approvals.js';
 import {
   Avatar,
   Button,
@@ -141,8 +143,9 @@ function ChangePasswordDialog({ open, onClose }) {
   );
 }
 function useNavBadges() {
-  let { c, S } = useStore();
+  let { c, S, user } = useStore();
   return {
+    approvals: pendingChanges(S, user).length,
     alerts: c.alerts().filter((e) => e.lvl !== 'info').length,
     sales: c.sales().filter((t) => c.saleDue(t) > 0).length,
     purchases: c.purchases().filter((e) => e.status === 'ordered').length,
@@ -367,6 +370,21 @@ function TopBar({ onMenu }) {
             aria-label="Switch theme"
             className="hidden sm:inline-flex"
           />
+          {can(user, 'approvals') && (
+            <button
+              onClick={() => a('/approvals')}
+              className="relative grid h-10 w-10 place-items-center rounded-xl text-muted hover:bg-surface2 hover:text-ink"
+              aria-label={`Pending approvals (${f.approvals})`}
+              title="Pending approvals"
+            >
+              <ClipboardCheckIcon className="h-[18px] w-[18px]" />
+              {f.approvals > 0 && (
+                <span className="num absolute right-1 top-1 grid min-w-[18px] place-items-center rounded-full bg-warn px-1 text-[10px] font-bold leading-[18px] text-white ring-2 ring-bg">
+                  {f.approvals}
+                </span>
+              )}
+            </button>
+          )}
           {can(user, 'alerts') && (
             <button
               onClick={() => a('/alerts')}

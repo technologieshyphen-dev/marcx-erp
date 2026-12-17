@@ -3,6 +3,11 @@ import {
   BadgeIndianRupeeIcon,
   BellIcon,
   BoxesIcon,
+  ClipboardCheckIcon,
+  FileSpreadsheetIcon,
+  HandshakeIcon,
+  RulerIcon,
+  Undo2Icon,
   CalculatorIcon,
   CalendarDaysIcon,
   ChartColumnIcon,
@@ -83,6 +88,20 @@ export const NAV = [
         icon: HandCoinsIcon,
       },
       {
+        to: '/returns',
+        area: 'returns',
+        label: 'Returns',
+        hint: 'SR / PRN',
+        icon: Undo2Icon,
+      },
+      {
+        to: '/prices',
+        area: 'prices',
+        label: 'Price ranges',
+        hint: 'By team',
+        icon: RulerIcon,
+      },
+      {
         to: '/contacts',
         area: 'contacts',
         label: 'Contacts',
@@ -158,6 +177,13 @@ export const NAV = [
         icon: CalendarDaysIcon,
       },
       {
+        to: '/partners',
+        area: 'partners',
+        label: 'Partners & profit',
+        hint: '40·30·30',
+        icon: HandshakeIcon,
+      },
+      {
         to: '/investors',
         area: 'investors',
         label: 'Investors',
@@ -169,10 +195,23 @@ export const NAV = [
     group: 'Other',
     items: [
       {
+        to: '/approvals',
+        area: 'approvals',
+        label: 'Approvals',
+        icon: ClipboardCheckIcon,
+      },
+      {
         to: '/docs',
         area: 'docs',
         label: 'Documents',
         icon: FileTextIcon,
+      },
+      {
+        to: '/exports',
+        area: 'exports',
+        label: 'Bulk export',
+        hint: 'Excel',
+        icon: FileSpreadsheetIcon,
       },
       {
         to: '/settings',

@@ -437,11 +437,11 @@ function NoteDoc({ n: e }) {
   let n = c.SL(e.invoice);
   let r = c.C(n.contact);
   let i = e.units?.length;
-  let a = n.tax === 'bos' || n.tax === 'margin' ? 0 : e.amount - e.amount / 1.18;
+  let a = Math.abs(c.noteGst(e).tax);
   return (
     <>
       <DocHeader
-        title={e.kind === 'credit' ? 'Credit note' : 'Debit note'}
+        title={i ? 'Sales return (credit note)' : e.kind === 'credit' ? 'Credit note' : 'Debit note'}
         subtitle={i ? 'Sales return — goods received back' : 'Change in value after invoice'}
         no={e.id}
         date={e.date}
@@ -487,10 +487,59 @@ function NoteDoc({ n: e }) {
         {a ? (
           <>
             <br />
-            {'GST included: '}
+            {n.tax === 'margin' ? 'GST effect (margin scheme, never below zero): ' : 'GST included: '}
             {inr2(a)}
           </>
         ) : null}
+      </p>
+      <DocFooter />
+    </>
+  );
+}
+function PurchaseReturnDoc({ r: e }) {
+  let { c } = useStore();
+  let pb = c.P(e.pb);
+  return (
+    <>
+      <DocHeader
+        title="Purchase return (debit note to supplier)"
+        subtitle="Goods sent back to the seller"
+        no={e.id}
+        date={e.date}
+        extra={
+          <>
+            <br />
+            <b>Against bill:</b> {e.pb}
+            {pb ? ` (${fmtDate(pb.date)})` : ''}
+          </>
+        }
+      />
+      <div className="mt-4">
+        <DocParty label="Seller / dealer" k={c.C(e.contact)} />
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        <DocTable
+          num={[2]}
+          head={['#', 'Item', 'Value']}
+          rows={e.units.map((u, i) => {
+            let x = c.U(u);
+            return [
+              i + 1,
+              <>
+                <b>{c.uname(x)}</b> · <span className="font-mono">{x?.serial}</span>
+              </>,
+              inr2(x?.price || 0),
+            ];
+          })}
+          foot={['', 'Total', inr2(e.amount)]}
+        />
+      </div>
+      <p className="mt-3 text-[12px]">
+        <b>Reason:</b> {e.reason}
+        <br />
+        <b>Money:</b> {e.refundMode === 'adjust' ? 'Adjusted against the amount we owe' : `Refunded by ${e.refundMode}`}
+        <br />
+        <b>Amount in words:</b> {amountInWords(e.amount)}
       </p>
       <DocFooter />
     </>
@@ -600,7 +649,13 @@ function DocViewer({ id }) {
       );
     }
   }
-  if (r === 'CN') {
+  if (r === 'PRN') {
+    let e = (S.purchaseReturns || []).find((e) => e.id === i);
+    if (e) {
+      a = <PurchaseReturnDoc r={e} />;
+    }
+  }
+  if (r === 'CN' || r === 'SR') {
     let e = (S.notes || []).find((e) => e.id === i);
     if (e) {
       a = <NoteDoc n={e} />;
@@ -687,12 +742,25 @@ function listDocuments(e, t) {
       amt: t.amount,
     })
   );
+  (t.purchaseReturns || []).forEach((t) =>
+    n.push({
+      id: `PRN:${t.id}`,
+      no: t.id,
+      date: t.date,
+      type: 'Purchase return',
+      sub: t.pb,
+      party: e.C(t.contact),
+      amt: t.amount,
+      cancelled: t.status === 'cancelled',
+    })
+  );
   (t.notes || []).forEach((t) =>
     n.push({
       id: `CN:${t.id}`,
       no: t.id,
       date: t.date,
-      type: t.kind === 'credit' ? 'Credit note' : 'Debit note',
+      cancelled: t.status === 'cancelled',
+      type: t.units?.length ? 'Sales return' : t.kind === 'credit' ? 'Credit note' : 'Debit note',
       sub: (t.units?.length ? 'Sales return · ' : '') + t.invoice,
       party: e.C(e.SL(t.invoice)?.contact),
       amt: t.amount,

@@ -1,6 +1,6 @@
 import { DownloadIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
-import { PositionCard } from '../components/shared.jsx';
+import { can } from '../lib/access.js';
 import {
   Button,
   Callout,
@@ -13,6 +13,7 @@ import {
   Select,
   Stat,
   Tabs,
+  cx,
 } from '../components/ui.jsx';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { downloadCsv, useFilterParam } from '../lib/hooks.js';
@@ -225,27 +226,33 @@ function YearlyPL() {
 }
 function BalancePosition() {
   let { c } = useStore();
-  let t = c.position();
+  let b = c.balanceCheck();
+  let ok = Math.abs(b.difference) <= 1;
+  let side = (title, rows, total, tone) => (
+    <Card title={title}>
+      <DefList rows={[...rows.map(([k, v]) => [k, inr(v)]), ['Total', inr(total), true]]} />
+    </Card>
+  );
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <Card title="Balance check" sub="Assets (B) vs investors' capital (A)">
-        <PositionCard />
-      </Card>
-      <Card title="Reconciliation" sub="Run after the Excel import, then every period">
-        <DefList
-          rows={[
-            ['Cash + bank (book)', inr(t.cash)],
-            ['Stock units (count in system)', `${c.stockUnits().length} units`],
-            ['Incoming units', `${c.incomingUnits().length} units`],
-            ['Receivable from buyers', inr(t.recv)],
-            ['Payable to sellers', inr(t.payable)],
-            ['Profit already paid to investors', inr(t.profPaid)],
-          ]}
-        />
-        <Hint className="mt-3">
-          Compare Excel closing vs ERP closing, and the stock count against a physical count of the room.
-        </Hint>
-      </Card>
+    <div className="flex flex-col gap-4">
+      <div className={cx('rounded-2xl p-4 text-white', ok ? 'bg-gradient-to-br from-ok to-[#0f5132]' : 'bg-gradient-to-br from-neg to-[#7a0f1c]')}>
+        <div className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-80">Balance check</div>
+        <div className="mt-1 font-display text-[20px] font-extrabold">
+          Assets {inr(b.totalAssets)} − Liabilities {inr(b.totalLiab)} = {inr(b.netAssets)}
+        </div>
+        <div className="mt-1 text-[13px]">
+          Partners&apos; + investors&apos; capital + retained profit = {inr(b.totalEquity)} ·{' '}
+          {ok ? <b>Tallies ✓</b> : <b>Difference {inr(b.difference)} — find the missing entry</b>}
+        </div>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        {side('What the business has', b.assets, b.totalAssets)}
+        {side('What it owes', b.liabilities, b.totalLiab)}
+        {side('Whose money it is', b.equity, b.totalEquity)}
+      </div>
+      <Hint>
+        Cash + bank + stock + receivables + credit given + advances paid − payables − advances received = partners&apos; capital + investors&apos; capital + retained profit. A difference usually means a sale or bill dated before go-live, or an opening balance not entered.
+      </Hint>
     </div>
   );
 }
@@ -369,7 +376,7 @@ function Ageing() {
       return {
         k: t,
         n: n.reduce((e, t) => e + t.lines.length, 0),
-        t: n.reduce((t, n) => t + c.saleTotal(n), 0),
+        t: n.reduce((t, n) => t + c.saleNet(n), 0),
         p: n.reduce((t, n) => t + c.saleProfit(n), 0),
         due: n.reduce((t, n) => t + c.saleDue(n), 0),
       };
@@ -459,7 +466,8 @@ function Ageing() {
 }
 export function ReportsPage() {
   let [e, t] = useFilterParam('pl');
-  let { month, c } = useStore();
+  let { month, c, user } = useStore();
+  let full = can(user, 'partners');
   return (
     <>
       <PageHeader
@@ -477,14 +485,14 @@ export function ReportsPage() {
         items={[
           ['pl', 'P&L by period'],
           ['year', 'Year report'],
-          ['balance', 'Balance check'],
+          ...(full ? [['balance', 'Balance check']] : []),
           ['gst', 'GST tax cost'],
           ['ageing', 'Ageing & dealers'],
         ]}
       />
       <div className="print-area flex flex-col gap-5">
         {e === 'pl' && <MonthlyPL />}
-        {e === 'balance' && <BalancePosition />}
+        {e === 'balance' && full && <BalancePosition />}
         {e === 'gst' && <ProfitTrend />}
         {e === 'year' && <YearlyPL />}
         {e === 'ageing' && <Ageing />}

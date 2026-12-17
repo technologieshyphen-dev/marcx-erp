@@ -12,6 +12,7 @@ import {
   PageHeader,
   PeriodChip,
   PeriodTag,
+  PromptDialog,
   SearchInput,
   Select,
   Toggle,
@@ -19,14 +20,21 @@ import {
 } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { addExpense } from '../lib/actions.js';
+import { isApprover, requestChange } from '../lib/approvals.js';
+import { useChange } from '../lib/useChange.js';
+import { api, billUrl, prepareBill } from '../sync/client.js';
 import { EXPENSE_CATS, PAY_MODES } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 function ExpenseForm({ onClose }) {
-  let { act, c } = useStore();
+  let { act, c, S, user, toast } = useStore();
+  let [uploading, setUploading] = useState(false);
+  let limit = +S.settings.expenseLimit || 0;
   let [r, i] = useState({
+    spentBy: user.staffId || '',
+    bill: null,
     date: TODAY,
     cat: 'Rent',
     desc: '',
@@ -61,18 +69,27 @@ function ExpenseForm({ onClose }) {
             Cancel
           </Button>
           <Button
-            onClick={() =>
+            disabled={uploading}
+            onClick={() => {
+              let pending = false;
               act(
-                (e) => addExpense(e, r),
+                (e) => {
+                  let id = addExpense(e, { ...r, byAdmin: isApprover(user) });
+                  if (e.expenses.find((x) => x.id === id).status === 'pending') {
+                    pending = true;
+                    requestChange(e, { action: 'approveExpense', args: { id, reason: `${r.cat} ${inr(+r.amount)} is above the ${inr(limit)} limit` }, ref: id, summary: r.desc || r.cat }, user);
+                  }
+                  return id;
+                },
                 {
                   action: 'Added expense',
                   detail: `${r.cat} ${inr(r.amount)}`,
                 },
-                'Expense saved'
-              ) && onClose()
-            }
+                ''
+              ) && (toast(pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), onClose());
+            }}
           >
-            Save expense
+            {uploading ? 'Uploading bill…' : 'Save expense'}
           </Button>
         </>
       }
@@ -176,9 +193,35 @@ function ExpenseForm({ onClose }) {
               placeholder="Optional note"
             />
           </Field>
-          <Field label="Bill / photo" hint="Attach on the live system (stored with the entry)">
-            <Input type="file" accept="image/*,application/pdf" className="!py-2 text-[12px]" />
+          <Field label="Spent by (staff)">
+            <Select value={r.spentBy} onChange={(e) => s({ spentBy: e.target.value })} options={[['', '—'], ...S.staff.map((x) => [x.id, x.name])]} />
           </Field>
+          <Field label="Bill / photo" hint={r.bill ? `Attached · ${r.bill.name}` : 'Photo or PDF — saved in the Drive folder “Bills”'}>
+            <Input
+              type="file"
+              accept="image/*,application/pdf"
+              capture="environment"
+              className="!py-2 text-[12px]"
+              onChange={async (e) => {
+                let f = e.target.files?.[0];
+                if (!f) return;
+                setUploading(true);
+                try {
+                  let up = await api.uploadBill(await prepareBill(f));
+                  s({ bill: { id: up.id, name: up.name, mime: up.mime, link: up.link } });
+                } catch (err) {
+                  toast(err.message, 'neg');
+                } finally {
+                  setUploading(false);
+                }
+              }}
+            />
+          </Field>
+          {limit > 0 && +r.amount > limit && !isApprover(user) && (
+            <div className="sm:col-span-2 rounded-xl bg-warn-soft px-3 py-2 text-[12.5px] font-semibold text-warn">
+              Above the {inr(limit)} limit — it counts in the books after Hawas or Rifan approves it.
+            </div>
+          )}
         </div>
         <Toggle
           checked={r.exclude}
@@ -195,12 +238,22 @@ function ExpenseForm({ onClose }) {
   );
 }
 export function ExpensesPage() {
-  let { S, c: t, month, user } = useStore();
+  let { S, c: t, month, user, toast } = useStore();
+  let change = useChange();
   let { isNew, setNew } = useOpenParams();
   let [o, s] = useState('');
   let [c, l] = useState('');
-  let u = S.expenses.filter((e) => t.pOf(e) === month);
-  let d = u
+  let [voiding, setVoiding] = useState(null);
+  let all = S.expenses.filter((e) => t.pOf(e) === month);
+  let u = all.filter((e) => !e.status || e.status === 'ok');
+  let openBill = async (b) => {
+    try {
+      window.open(await billUrl(b.id), '_blank');
+    } catch (err) {
+      toast(err.message, 'neg');
+    }
+  };
+  let d = all
     .filter((e) => (!c || e.cat === c) && textMatch(o, [e.cat, e.desc, e.mode]))
     .sort((e, t) => t.date.localeCompare(e.date));
   let f = EXPENSE_CATS.map((e) => [e, u.filter((t) => t.cat === e).reduce((e, t) => e + t.amount, 0)])
@@ -296,15 +349,45 @@ export function ExpensesPage() {
                   render: (e) => e.mode,
                 },
                 {
+                  key: 'by',
+                  label: 'Spent by',
+                  render: (e) => (e.spentBy ? t.staffName(e.spentBy) : ''),
+                },
+                {
+                  key: 'st',
+                  label: 'Status',
+                  render: (e) =>
+                    e.status === 'pending' ? <Badge tone="warn">Waiting approval</Badge> : e.status === 'cancelled' ? <Badge tone="muted">Void</Badge> : e.bill ? <Badge tone="ok">Bill</Badge> : '',
+                },
+                {
                   key: 'amt',
                   label: 'Amount',
                   num: true,
                   mobile: 'amount',
-                  render: (e) => <span className="text-neg">{inr(e.amount)}</span>,
+                  render: (e) => <span className={e.status === 'cancelled' ? 'text-muted line-through' : 'text-neg'}>{inr(e.amount)}</span>,
+                },
+                {
+                  key: 'x',
+                  label: '',
+                  render: (e) => (
+                    <span className="flex justify-end gap-1">
+                      {e.bill && (
+                        <Button size="sm" variant="ghost" onClick={() => openBill(e.bill)}>
+                          View bill
+                        </Button>
+                      )}
+                      {can(user, 'expenses', 'full') && e.status !== 'cancelled' && (
+                        <Button size="sm" variant="ghost" className="text-neg" onClick={() => setVoiding(e)}>
+                          Void
+                        </Button>
+                      )}
+                    </span>
+                  ),
                 },
               ]}
-              foot={[`${d.length} entries`, '', '', '', inr(d.reduce((e, t) => e + t.amount, 0))]}
-              footMobile={`${d.length} entries · ${inr(d.reduce((e, t) => e + t.amount, 0))}`}
+              exportName="expenses"
+              foot={[`${d.length} entries`, '', '', '', '', '', inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0)), '']}
+              footMobile={`${d.length} entries · ${inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0))}`}
             />
             <Hint>
               Credit given (loans to partners, room advance) is not an expense — record it under Credit.
@@ -313,6 +396,15 @@ export function ExpensesPage() {
         </Card>
       </div>
       {isNew && <ExpenseForm onClose={() => setNew(false)} />}
+      <PromptDialog
+        open={!!voiding}
+        onClose={() => setVoiding(null)}
+        title={`Void expense ${voiding ? inr(voiding.amount) : ''}?`}
+        label="Reason"
+        okText="Void"
+        tone="danger"
+        onOk={(reason) => change('voidExpense', { id: voiding.id, reason }, { ref: voiding.desc, okMessage: 'Expense voided' }) && setVoiding(null)}
+      />
     </>
   );
 }

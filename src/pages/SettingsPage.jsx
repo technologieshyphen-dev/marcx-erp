@@ -164,6 +164,7 @@ export function SettingsPage() {
               {l('recvDays', 'Paid, not received > days', '', 'number')}
               {l('shipDays', 'Shipped, not delivered > days', '', 'number')}
               {l('sellerDays', 'Seller unpaid after receipt > days', '', 'number')}
+              {l('expenseLimit', 'Expense approval above ₹', '0 = no approval needed', 'number')}
             </div>
           </Card>
           <Card title="Security" icon={ShieldCheckIcon}>

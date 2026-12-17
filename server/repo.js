@@ -1,7 +1,9 @@
 // ERP data repository on top of a storage backend.
 // Layout: "meta" document { version, settings, n, ack, rev, collections[], updatedAt, updatedBy }
 //         plus one document per collection holding an array of records with a string `id`.
-import { can } from '../src/lib/access.js';
+import { isAdmin } from '../src/lib/access.js';
+import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
+import { authorizeOp, authorizeSettings, mergeHidden, redactFor } from './policy.js';
 import { assertDocName } from './storage.js';
 
 const META = 'meta';
@@ -22,12 +24,9 @@ export function splitState(state) {
   return { meta, collections };
 }
 
-/** Removes password hashes from every user except the signed-in one. */
+/** The part of the book this user may load (password hashes, and for limited roles much more, removed). */
 export function sanitize(state, user) {
-  return {
-    ...state,
-    users: (state.users || []).map((u) => (user && u.id === user.id ? u : (({ pass, ...rest }) => rest)(u))),
-  };
+  return redactFor(state, user);
 }
 
 export class Repo {
@@ -66,6 +65,17 @@ export class Repo {
     const state = {};
     for (const k of META_KEYS) if (k in meta) state[k] = meta[k];
     for (const name of meta.collections || []) state[name] = docs[name] || [];
+    if ((state.version || 0) < DATA_VERSION) {
+      // One-time upgrade of an older book (kept as a backup copy first).
+      if (this.storage.saveFile) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        await this.storage
+          .saveFile('backup', `before-upgrade-v${state.version || 0}-${stamp}.json`, JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, data: state }), 'application/json')
+          .catch(() => null);
+      }
+      const next = await this.writeState(migrate(structuredClone(state)), 'System (upgrade)');
+      return this.loadState().then((r) => ({ ...r, rev: next.rev }));
+    }
     return { state, rev: meta.rev || 0, updatedAt: meta.updatedAt, updatedBy: meta.updatedBy };
   }
 
@@ -97,15 +107,27 @@ export class Repo {
       const id = op.id ?? op.record?.id;
       if (typeof id !== 'string' || !id) throw httpError(400, 'Every record needs a string id');
       if (op.op !== 'delete' && (!op.record || typeof op.record !== 'object' || Array.isArray(op.record))) throw httpError(400, 'record must be an object');
-      this.authorize(user, op);
+      if (!user) throw httpError(401, 'Sign in first');
       if (!byCollection.has(op.collection)) byCollection.set(op.collection, []);
       byCollection.get(op.collection).push({ ...op, id });
     }
-    const metaChanges = this.authorizeMeta(user, metaPatch);
+    const metaChanges = this.authorizeMeta(user, metaPatch, meta);
     if (!byCollection.size && !metaChanges) return { rev: meta.rev || 0, changed: 0 };
 
     const names = [...byCollection.keys()];
     const docs = await this.storage.readMany(names);
+    // Check every operation against the stored record before anything is written.
+    for (const name of names) {
+      const rows = Array.isArray(docs[name]) ? docs[name] : [];
+      const seen = new Map(rows.map((r) => [r?.id, r]));
+      for (const op of byCollection.get(name)) {
+        const existing = seen.get(op.id) || null;
+        authorizeOp(user, op, existing);
+        if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
+        if (op.op === 'create' && existing && !isAdmin(user)) op.op = 'update';
+        if (op.op !== 'delete') seen.set(op.id, op.record);
+      }
+    }
     let changed = 0;
     const writes = [];
     for (const name of names) {
@@ -150,22 +172,7 @@ export class Repo {
     return { rev: next.rev, changed: changed + (metaChanges ? 1 : 0) };
   }
 
-  authorize(user, op) {
-    if (!user) throw httpError(401, 'Sign in first');
-    const own = op.collection === 'users' && (op.id === user.id || op.record?.id === user.id);
-    if (op.collection === 'audit') {
-      if (op.op !== 'create') throw httpError(403, 'The audit log is append-only');
-      return;
-    }
-    if (op.collection === 'users') {
-      if (can(user, 'users', 'full')) return;
-      if (own && op.op === 'update') return; // last login, own password
-      throw httpError(403, 'Only an owner can change users');
-    }
-    if (user.role === 'investor') throw httpError(403, 'Investor logins are read-only');
-  }
-
-  authorizeMeta(user, patch) {
+  authorizeMeta(user, patch, meta = {}) {
     if (!patch || typeof patch !== 'object') return null;
     const out = {};
     for (const k of ['settings', 'n', 'ack', 'version']) if (patch[k] !== undefined) out[k] = patch[k];
@@ -175,9 +182,12 @@ export class Repo {
       if (out.ack !== undefined && Object.keys(out).length === 1) return out;
       throw httpError(403, 'Investor logins are read-only');
     }
-    if (out.settings && !(can(user, 'settings', 'full') || can(user, 'items', 'full'))) {
-      throw httpError(403, 'Your role cannot change company settings');
+    if (out.settings) {
+      authorizeSettings(user, meta.settings || {}, out.settings);
+      // Limited roles load a trimmed copy of the settings: keep everything they could not see.
+      if (!isAdmin(user)) out.settings = { ...(meta.settings || {}), brandCodes: out.settings.brandCodes ?? meta.settings?.brandCodes };
     }
-    return out;
+    if (out.version !== undefined && !isAdmin(user)) delete out.version;
+    return Object.keys(out).length ? out : null;
   }
 }

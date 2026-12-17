@@ -83,6 +83,7 @@ export const api = {
   exportAll: () => request('GET', '/admin/export'),
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
   googleConnect: (payload) => request('POST', '/google/connect', { body: payload }),
+  uploadBill: (payload) => request('POST', '/attachments', { body: payload, timeout: 90000 }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };
 
@@ -94,4 +95,33 @@ export const isServerMode = () => serverMode;
 export function saveExportCopy(name, content) {
   if (!serverMode || !tokenStore.get()) return;
   api.saveExport(name, content, 'text/csv').catch(() => {});
+}
+
+/** Fetches a bill photo with the sign-in token and returns an object URL for <img>/<a>. */
+export async function billUrl(id) {
+  const token = tokenStore.get();
+  const res = await fetch(`/api/attachments/${encodeURIComponent(id)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error('Could not open the bill photo');
+  return URL.createObjectURL(await res.blob());
+}
+
+/** Shrinks a phone photo (max 1600 px, JPEG) before upload. PDFs go as they are. */
+export async function prepareBill(file) {
+  if (file.type === 'application/pdf') {
+    const b64 = await new Promise((ok, no) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(',')[1]);
+      r.onerror = no;
+      r.readAsDataURL(file);
+    });
+    return { mime: 'application/pdf', data: b64, name: file.name };
+  }
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+  return { mime: 'image/jpeg', data: dataUrl.split(',')[1], name: file.name };
 }

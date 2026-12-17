@@ -31,8 +31,8 @@ import {
   Tabs,
   cx,
 } from '../components/ui.jsx';
-import { can } from '../lib/access.js';
-import { receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
+import { can, seesCost } from '../lib/access.js';
+import { markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { fmtDate, inr } from '../lib/format.js';
@@ -160,7 +160,6 @@ function UnitDetail({ id, onClose, onSend }) {
           ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
           ['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`],
           ['Handled by', r.staffName(c.staff)],
-          ['Funded by', r.contractLabel(c.fund)],
           ['Days in stock', s.status === 'sold' ? '—' : `${r.unitAge(s)} days`],
           s.dealer && [
             'At dealer',
@@ -202,7 +201,8 @@ export function StockPage() {
     at_dealer: t.units.filter((e) => e.status === 'at_dealer'),
     incoming: e.incomingUnits(),
     sold: t.units.filter((e) => e.status === 'sold'),
-    returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned'),
+    damaged: t.units.filter((e) => e.status === 'damaged'),
+    returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned' || e.status === 'sent_back'),
   };
   let S = (x[a] || [])
     .filter((n) => {
@@ -319,9 +319,11 @@ export function StockPage() {
               <span className="min-w-0">
                 <span className="block truncate text-[12px] font-semibold text-muted">{t.label}</span>
                 <b className="num block font-display text-[20px] leading-tight">{n.length}</b>
-                <span className="num block truncate text-[12px] text-muted">
-                  {inr(n.reduce((t, n) => t + e.unitCost(n), 0))}
-                </span>
+                {seesCost(user) && (
+                  <span className="num block truncate text-[12px] text-muted">
+                    {inr(n.reduce((t, n) => t + e.unitCost(n), 0))}
+                  </span>
+                )}
               </span>
             </button>
           );
@@ -359,11 +361,14 @@ export function StockPage() {
               ['at_dealer', 'At dealer · price pending', x.at_dealer.length],
               ['incoming', 'Incoming · paid, not received', x.incoming.length],
               ['sold', 'Sold', x.sold.length],
+              ['damaged', 'Damaged', x.damaged.length, 'neg'],
               ['returned', 'Returned', x.returned.length],
             ]}
           />
           <DataTable
             rows={S}
+            exportName="stock"
+            hide={seesCost(user) ? [] : ['paid', 'cost']}
             onRow={(e) => y(e.id)}
             empty="No units here"
             columns={[
@@ -482,6 +487,15 @@ export function StockPage() {
                       {e.status === 'in_stock' && (
                         <Button size="sm" variant="secondary" icon={SendIcon} onClick={() => g(e)}>
                           Dealer
+                        </Button>
+                      )}
+                      {e.status === 'damaged' && (
+                        <Button
+                          size="sm"
+                          variant="soft"
+                          onClick={() => act((t) => markRepaired(t, e.id), { action: 'Marked repaired', ref: e.serial }, 'Back in stock')}
+                        >
+                          Repaired
                         </Button>
                       )}
                       {e.status === 'at_dealer' && (

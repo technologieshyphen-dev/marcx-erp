@@ -1,10 +1,12 @@
 // A brand-new, empty company book: no demo records. Created once by the first-run setup.
 import { TODAY } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './periods.js';
+import { migrate } from './migrate.js';
 
 export const COLLECTIONS = [
   'users', 'contacts', 'investors', 'contracts', 'withdrawals', 'staff', 'items', 'units', 'purchases', 'sales', 'pay',
   'notes', 'proformas', 'receipts', 'expenses', 'credits', 'leaves', 'advances', 'salPay', 'letters', 'audit',
+  'capital', 'closings', 'changes', 'priceList', 'purchaseReturns',
 ];
 
 export const DEFAULT_COMPANY = {
@@ -81,5 +83,5 @@ export function createEmptyData(company = {}, owner = null) {
     });
   }
   data.audit.push({ id: 'L1', at: now, user: owner?.name || 'System', action: 'Opened books', ref: '', detail: `Company created: ${settings.company}` });
-  return data;
+  return migrate(data);
 }

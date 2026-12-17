@@ -198,14 +198,14 @@ function ContactDetail({ id, onClose, onEdit }) {
       id: e.id,
       date: e.date,
       t: 'Purchase',
-      amt: e.total,
+      amt: r.pbNet(e),
       go: `/purchases?open=${e.id}`,
     })),
     ...l.map((e) => ({
       id: e.id,
       date: e.date,
       t: 'Sale',
-      amt: r.saleTotal(e),
+      amt: r.saleNet(e),
       go: `/sales?open=${e.id}`,
     })),
   ].sort((e, t) => t.date.localeCompare(e.date));
@@ -243,8 +243,8 @@ function ContactDetail({ id, onClose, onEdit }) {
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-2 gap-2">
           {[
-            ['Bought from', c.reduce((e, t) => e + t.total, 0)],
-            ['Sold to', l.reduce((e, t) => e + r.saleTotal(t), 0)],
+            ["Bought from", c.reduce((e, t) => e + r.pbNet(t), 0)],
+            ["Sold to", l.reduce((e, t) => e + r.saleNet(t), 0)],
             ['We owe', c.reduce((e, t) => e + r.pbDue(t), 0), 'neg'],
             ['They owe', l.reduce((e, t) => e + r.saleDue(t), 0), 'neg'],
           ].map(([e, t, n]) => (
@@ -304,6 +304,7 @@ function ContactDetail({ id, onClose, onEdit }) {
 }
 export function ContactsPage() {
   let { c, S, user } = useStore();
+  let nav = useNavigate();
   let [r, i] = useFilterParam('all');
   let [a, o] = useState('');
   let { isNew, setNew } = useOpenParams();
@@ -319,8 +320,8 @@ export function ContactsPage() {
     let n = c.purchases().filter((e) => e.contact === t.id);
     let r = c.sales().filter((e) => e.contact === t.id);
     return {
-      b: n.reduce((e, t) => e + t.total, 0),
-      s: r.reduce((t, n) => t + c.saleTotal(n), 0),
+      b: n.reduce((e, t) => e + c.pbNet(t), 0),
+      s: r.reduce((t, n) => t + c.saleNet(n), 0),
       owe: n.reduce((t, n) => t + c.pbDue(n), 0),
       they: r.reduce((t, n) => t + c.saleDue(n), 0),
     };
@@ -359,7 +360,8 @@ export function ContactsPage() {
           />
           <DataTable
             rows={h}
-            onRow={(e) => u(e.id)}
+            exportName="contacts"
+            onRow={(e) => nav(`/party/${e.id}`)}
             columns={[
               {
                 key: 'name',

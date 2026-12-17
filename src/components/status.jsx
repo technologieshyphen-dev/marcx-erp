@@ -29,6 +29,14 @@ export function UnitStatus({ u }) {
           Sold
         </Badge>
       );
+    case 'damaged':
+      return (
+        <Badge tone="neg" dot>
+          Damaged
+        </Badge>
+      );
+    case 'sent_back':
+      return <Badge tone="muted">Sent back to seller</Badge>;
     default:
       return <Badge tone="muted">Returned</Badge>;
   }
@@ -47,8 +55,17 @@ export function SaleStatus({ s }) {
     </Badge>
   );
 }
+const PAY_TONES = {
+  Paid: 'ok',
+  'Part paid': 'warn',
+  Unpaid: 'neg',
+  'Fully credited': 'muted',
+  Returned: 'muted',
+  'Refund due': 'warn',
+  Cancelled: 'muted',
+};
 export function PayStatus({ status }) {
-  return <Badge tone={status === 'Paid' ? 'ok' : status === 'Part paid' ? 'warn' : 'neg'}>{status}</Badge>;
+  return <Badge tone={PAY_TONES[status] || 'neg'}>{status}</Badge>;
 }
 export function PurchaseStatus({ pb }) {
   if (pb.status === 'cancelled') {

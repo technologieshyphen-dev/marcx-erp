@@ -1,3 +1,5 @@
+import { DEFAULT_TEAMS } from './access.js';
+import { CAPITAL_KINDS } from './capital.js';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, nextDocNo } from './format.js';
@@ -8,7 +10,10 @@ const assert = (e, t) => {
   }
 };
 const byId = (e, t) => (e || []).find((e) => e.id === t);
-const paidOn = (e, t) => e.pay.filter((e) => e.doc === t).reduce((e, t) => e + t.amount, 0);
+const paidOn = (e, t) =>
+  e.pay
+    .filter((p) => p.doc === t && p.status !== 'cancelled')
+    .reduce((a, p) => a + (p.type === 'refund' || p.type === 'sellerRefund' ? -p.amount : p.amount), 0);
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const newId = (e) => e + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const rulesOf = (e) => e.settings.periodRules || DEFAULT_PERIOD_RULES;
@@ -199,6 +204,23 @@ export function createPurchase(e, t, n) {
     e.units.push(i);
     return i.id;
   });
+  // Team price range check: above the maximum needs a reason and an admin's approval.
+  let team = teamForStaff(e, t.staff);
+  let checks = l
+    .map((uid) => {
+      let u = byId(e.units, uid);
+      let rg = rangeFor(e, { item: u.item, cond: u.cond, team, staffId: t.staff });
+      return rg ? { unit: uid, sku: u.sku, serial: u.serial, price: u.price, min: rg.min, max: rg.max, range: rg.id } : null;
+    })
+    .filter(Boolean);
+  let over = checks.filter((x) => x.price > x.max);
+  let below = checks.filter((x) => x.price < x.min);
+  if (over.length) {
+    assert(
+      String(t.rangeReason || '').trim().length >= 4,
+      `${over.map((x) => `${x.sku} ₹${x.price} is above the range max ₹${x.max}`).join('; ')} — write the reason (an admin must approve)`
+    );
+  }
   e.purchases.push({
     id: s,
     date: t.date,
@@ -206,11 +228,21 @@ export function createPurchase(e, t, n) {
     lines: l,
     total: a,
     staff: t.staff,
-    fund: t.fund || '',
+    team,
     status: c ? 'received' : 'ordered',
     receivedOn: c ? t.date : '',
     notes: t.notes || '',
     by: n,
+    ...(checks.length
+      ? {
+          range: {
+            status: over.length ? (t.byAdmin ? 'approved' : 'pending') : 'ok',
+            reason: over.length ? String(t.rangeReason).trim() : '',
+            over,
+            below,
+          },
+        }
+      : {}),
   });
   if (o > 0) {
     e.pay.push({
@@ -244,7 +276,7 @@ export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
   if (kind === 'out') {
     let s = byId(e.purchases, doc);
     assert(s && s.status !== 'cancelled', 'Bill not found');
-    assert(amount <= s.total - paidOn(e, doc) + 0.5, 'More than the balance on this bill');
+    assert(amount <= createEngine(e).pbNet(s) - paidOn(e, doc) + 0.5, 'More than the balance on this bill');
     e.pay.push({
       id: nextDocNo(e, 'PM', date || TODAY),
       kind: kind,
@@ -380,6 +412,9 @@ export function createSale(e, t, n) {
       ref: t.ref || '',
     });
   }
+  if (t.useAdvance !== false) {
+    applyAdvance(e, i);
+  }
   return i;
 }
 export function shipSale(e, t, n = TODAY) {
@@ -448,6 +483,13 @@ export function createNote(e, t) {
   assert(a > 0, 'Enter the amount');
   if (t.kind === 'credit') {
     assert(a <= r.saleNet(n) + 0.5, 'Credit note cannot be more than the invoice value');
+    // Crediting the whole value without units back is only allowed when it is really a price reduction.
+    if (!i.length && a >= r.saleNet(n) - 0.5) {
+      assert(
+        t.purpose === 'price',
+        'This credits the full invoice value. Choose "Price reduction (item stays sold)" or make a Sales return.'
+      );
+    }
   }
   let o = nextDocNo(e, t.kind === 'credit' ? 'CN' : 'DN', t.date || TODAY);
   (e.notes ||= []).push({
@@ -458,6 +500,7 @@ export function createNote(e, t) {
     amount: a,
     reason: t.reason.trim(),
     units: i,
+    purpose: t.kind === 'credit' ? (i.length ? 'return' : 'price') : 'charge',
     status: 'ok',
   });
   i.forEach((t) => {
@@ -588,57 +631,14 @@ export function returnFromDealer(e, t) {
   n.dealer = '';
   n.sentOn = '';
 }
-export function addInvestment(e, t) {
-  assert(t.inv || t.newName, 'Choose or add an investor');
-  assert(+t.amount > 0, 'Enter the amount');
-  assert(
-    t.returnType !== 'fixed',
-    'Refused (R1): a fixed amount or fixed %/month on capital is riba. Only a share of actual profit is allowed.'
-  );
-  assert(+t.share > 0 && +t.share < 100, 'Profit share must be between 1 and 99 %');
-  let t_inv = t.inv;
-  if (!t_inv) {
-    t_inv = newId('I');
-    e.investors.push({
-      id: t_inv,
-      name: t.newName.trim(),
-      phone: t.phone || '',
-      partner: !!t.partner,
-    });
-  }
-  let r = newId('C');
-  e.contracts.push({
-    id: r,
-    inv: t_inv,
-    date: t.date || TODAY,
-    amount: +t.amount,
-    type: t.type,
-    share: +t.share,
-    due: t.due,
-    version: 1,
-    remark: (t.remark || '').trim(),
-    mode: t.mode || 'Bank',
-  });
-  return r;
-}
-export function addWithdrawal(e, t) {
-  assert(t.contract, 'Choose the investment');
-  assert(+t.amount > 0, 'Enter the amount');
-  e.withdrawals.push({
-    id: newId('W'),
-    contract: t.contract,
-    date: t.date || TODAY,
-    amount: +t.amount,
-    kind: t.kind,
-    mode: t.mode || 'Bank',
-    remark: (t.remark || '').trim(),
-  });
-}
 export function addExpense(e, t) {
   assert(t.date, 'Date is required');
   assert(t.cat, 'Choose a category');
   assert(+t.amount > 0, 'Enter the amount');
   let n = newId('E');
+  let limit = +e.settings.expenseLimit || 0;
+  // Above the limit, an expense by anyone but an admin waits for approval before it counts.
+  let pending = limit > 0 && +t.amount > limit && !t.byAdmin;
   e.expenses.push({
     id: n,
     date: t.date,
@@ -649,6 +649,9 @@ export function addExpense(e, t) {
     exclude: !!t.exclude,
     remarks: (t.remarks || '').trim(),
     periodOverride: checkPeriodOverride(e, t.periodOverride),
+    spentBy: t.spentBy || '',
+    bill: t.bill || null,
+    status: pending ? 'pending' : 'ok',
   });
   return n;
 }
@@ -798,7 +801,7 @@ export function saveSettings(e, t) {
   if (t.gstin) {
     assert(GSTIN_RE.test(String(t.gstin).toUpperCase()), 'Company GSTIN format looks wrong (15 characters)');
   }
-  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave'];
+  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit'];
   let r = {
     ...t,
     gstin: String(t.gstin || '').toUpperCase(),
@@ -850,11 +853,43 @@ export function saveUser(e, t, n, r) {
   );
   assert(t.role, 'Choose a role');
   assert(!t.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(t.email).trim()), 'E-mail address looks wrong');
-  if (e.settings.twoStep && ['owner', 'accountant'].includes(t.role)) {
+  let actor = byId(e.users, r);
+  if (actor && actor.role === 'admin') {
+    let old = t.id ? byId(e.users, t.id) : null;
+    assert(
+      (!['owner', 'admin'].includes(t.role) && !['owner', 'admin'].includes(old?.role)) || old?.id === actor.id,
+      'Only the super admin can create or change owner / admin logins'
+    );
+    assert(!(old?.id === actor.id && t.role !== 'admin'), 'You cannot change your own role');
+  }
+  if (actor && !['owner', 'admin'].includes(actor.role)) {
+    assert(t.id === actor.id && (!t.role || t.role === actor.role), 'Only an admin can create or change logins');
+  }
+  if (t.role === 'staff') {
+    assert(t.team, 'Choose the team (it decides which price list this staff member sees)');
+  }
+  if (e.settings.twoStep && ['owner', 'admin', 'accountant'].includes(t.role)) {
     assert(String(t.email || '').trim(), 'Owners and accountants need an e-mail — their sign-in code is sent there');
   }
   if (t.role === 'staff') {
     assert(t.staffId, 'Link this login to a staff member (for own purchases & payslip)');
+    if (t.staffId === 'new') {
+      let sid = newId('S');
+      e.staff.push({
+        id: sid,
+        name: String(t.name).trim(),
+        phone: t.phone || '',
+        designation: 'Staff',
+        joined: TODAY,
+        team: t.team || '',
+        history: [{ from: periodOf(TODAY, rulesOf(e)), basic: 0, allow: 0, other: 0, target: 0, rate: 0, profitPct: 0, bonus: 0 }],
+      });
+      t = { ...t, staffId: sid };
+    } else {
+      let st = byId(e.staff, t.staffId);
+      assert(st, 'Staff record not found');
+      st.team = t.team || st.team || '';
+    }
   }
   if (t.role === 'investor') {
     assert(t.investorId, 'Link this login to an investor (for their statement)');
@@ -867,6 +902,7 @@ export function saveUser(e, t, n, r) {
     role: t.role,
     staffId: t.role === 'staff' ? t.staffId : '',
     investorId: t.role === 'investor' ? t.investorId : '',
+    team: ['staff', 'ops', 'admin', 'owner'].includes(t.role) ? t.team || '' : '',
     active: t.active !== false,
   };
   if (t.id) {
@@ -904,9 +940,596 @@ export function saveUser(e, t, n, r) {
 export function toggleUser(e, t, n) {
   let r = byId(e.users, t);
   assert(r.id !== n, 'You cannot switch off your own login');
+  let actor = byId(e.users, n);
+  assert(actor && ['owner', 'admin'].includes(actor.role), 'Only an admin can switch logins on or off');
+  assert(actor.role === 'owner' || !['owner', 'admin'].includes(r.role), 'Only the super admin can switch off an owner / admin login');
   r.active = !r.active;
   assert(
     e.users.some((e) => e.role === 'owner' && e.active),
     'Keep at least one active owner'
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notes, returns, refunds and advances
+// ---------------------------------------------------------------------------------------------
+const reasonOk = (r) => assert(String(r || '').trim().length >= 4, 'Write a reason (at least 4 letters) — it stays in the audit log');
+
+/** Edit the amount / reason / date of a credit or debit note (not a sales return). */
+export function editNote(e, t) {
+  let n = byId(e.notes, t.id);
+  assert(n && n.status !== 'cancelled', 'Note not found');
+  assert(!n.units?.length, 'A sales return cannot be edited — void it and make a new one');
+  let s = byId(e.sales, n.invoice);
+  let eng = createEngine(e);
+  let amount = +t.amount;
+  assert(amount > 0, 'Enter the amount');
+  if (n.kind === 'credit') {
+    let room = eng.saleNet(s) + n.amount;
+    assert(amount <= room + 0.5, 'Credit note cannot be more than the invoice value');
+  }
+  reasonOk(t.reason);
+  n.history = [...(n.history || []), { at: new Date().toISOString(), amount: n.amount, reason: n.reason, date: n.date }];
+  n.amount = amount;
+  n.reason = String(t.reason).trim();
+  if (t.date) n.date = t.date;
+  return n.id;
+}
+
+/** Void a credit/debit note or sales return. Units of a return go back to "sold" if they are still in stock. */
+export function voidNote(e, t) {
+  let n = byId(e.notes, t.id);
+  assert(n && n.status !== 'cancelled', 'Note not found or already void');
+  reasonOk(t.reason);
+  (n.units || []).forEach((id) => {
+    let u = byId(e.units, id);
+    assert(u && (u.status === 'in_stock' || u.status === 'damaged'), `${u?.serial || id} is no longer in stock — cannot undo the return`);
+  });
+  let refunds = e.pay.filter((p) => p.type === 'refund' && p.note === n.id && p.status !== 'cancelled');
+  refunds.forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: `Return ${n.id} voided` }));
+  (n.units || []).forEach((id) => {
+    let u = byId(e.units, id);
+    Object.assign(u, { status: 'sold', sale: n.invoice, returnedFrom: '' });
+  });
+  n.status = 'cancelled';
+  n.cancelReason = String(t.reason).trim();
+  return n.id;
+}
+
+/**
+ * Sales return: units come back to stock (or Damaged), cost and profit are reversed.
+ * refund: { mode: 'Cash' | 'Bank' | 'adjust', amount }
+ */
+export function createSalesReturn(e, t) {
+  let s = byId(e.sales, t.invoice);
+  assert(s && s.status !== 'cancelled', 'Choose a live invoice');
+  let eng = createEngine(e);
+  let lines = (t.units || []).map((x) => (typeof x === 'string' ? { unit: x, cond: 'good' } : x));
+  assert(lines.length, 'Tick the unit(s) coming back');
+  lines.forEach((x) => {
+    let line = s.lines.find((l) => l.unit === x.unit);
+    assert(line, 'That unit is not on this invoice');
+    assert(!eng.isReturned(s, line), `${byId(e.units, x.unit)?.serial} is already returned`);
+  });
+  reasonOk(t.reason);
+  let date = t.date || TODAY;
+  let amount = s.lines.filter((l) => lines.some((x) => x.unit === l.unit)).reduce((a, l) => a + l.price, 0);
+  amount = Math.min(amount, eng.saleNet(s));
+  let id = nextDocNo(e, 'SR', date);
+  (e.notes ||= []).push({
+    id,
+    kind: 'credit',
+    ret: true,
+    purpose: 'return',
+    invoice: s.id,
+    date,
+    amount,
+    reason: String(t.reason).trim(),
+    units: lines.map((x) => x.unit),
+    conds: Object.fromEntries(lines.map((x) => [x.unit, x.cond === 'damaged' ? 'damaged' : 'good'])),
+    refundMode: t.refund?.mode || 'adjust',
+    status: 'ok',
+  });
+  lines.forEach((x) => {
+    let u = byId(e.units, x.unit);
+    Object.assign(u, { status: x.cond === 'damaged' ? 'damaged' : 'in_stock', sale: '', returnedFrom: s.id, dealer: '', sentOn: '' });
+  });
+  let refund = +t.refund?.amount || 0;
+  if (t.refund && t.refund.mode !== 'adjust' && refund > 0) {
+    let after = createEngine(e).saleState(s);
+    assert(refund <= after.refundDue + 0.5, `Only ${Math.round(after.refundDue)} was received above the new net value — refund up to that`);
+    e.pay.push({
+      id: nextDocNo(e, 'RF', date),
+      kind: 'out',
+      type: 'refund',
+      doc: s.id,
+      note: id,
+      contact: s.contact,
+      date,
+      amount: refund,
+      mode: t.refund.mode,
+      ref: `Refund for ${id}`,
+    });
+  }
+  return id;
+}
+
+/** Purchase return: units go back to the seller; refund received or adjusted against what we owe. */
+export function createPurchaseReturn(e, t) {
+  let pb = byId(e.purchases, t.pb);
+  assert(pb && pb.status !== 'cancelled', 'Choose a live purchase bill');
+  let ids = t.units || [];
+  assert(ids.length, 'Tick the unit(s) going back');
+  ids.forEach((id) => {
+    assert(pb.lines.includes(id), 'That unit is not on this bill');
+    let u = byId(e.units, id);
+    assert(['in_stock', 'damaged', 'incoming'].includes(u.status), `${u.serial} is not in stock (it is ${u.status.replace('_', ' ')})`);
+  });
+  reasonOk(t.reason);
+  let date = t.date || TODAY;
+  let amount = ids.reduce((a, id) => a + byId(e.units, id).price, 0);
+  let id = nextDocNo(e, 'PRN', date);
+  (e.purchaseReturns ||= []).push({
+    id,
+    pb: pb.id,
+    contact: pb.contact,
+    date,
+    units: ids,
+    amount,
+    reason: String(t.reason).trim(),
+    refundMode: t.refund?.mode || 'adjust',
+    status: 'ok',
+  });
+  ids.forEach((u) => Object.assign(byId(e.units, u), { status: 'sent_back', returnedTo: id }));
+  let refund = +t.refund?.amount || 0;
+  if (t.refund && t.refund.mode !== 'adjust' && refund > 0) {
+    let eng = createEngine(e);
+    let over = Math.max(0, eng.pbPaid(pb) - eng.pbNet(pb));
+    assert(refund <= over + 0.5, `We paid only ${Math.round(over)} more than the new bill value — refund up to that`);
+    e.pay.push({
+      id: nextDocNo(e, 'RR', date),
+      kind: 'in',
+      type: 'sellerRefund',
+      doc: pb.id,
+      note: id,
+      contact: pb.contact,
+      date,
+      amount: refund,
+      mode: t.refund.mode,
+      ref: `Refund for ${id}`,
+    });
+  }
+  return id;
+}
+
+export function voidPurchaseReturn(e, t) {
+  let r = byId(e.purchaseReturns, t.id);
+  assert(r && r.status !== 'cancelled', 'Return not found or already void');
+  reasonOk(t.reason);
+  e.pay
+    .filter((p) => p.type === 'sellerRefund' && p.note === r.id && p.status !== 'cancelled')
+    .forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: `Return ${r.id} voided` }));
+  let pb = byId(e.purchases, r.pb);
+  r.units.forEach((u) => Object.assign(byId(e.units, u), { status: pb.status === 'received' ? 'in_stock' : 'incoming', returnedTo: '' }));
+  r.status = 'cancelled';
+  r.cancelReason = String(t.reason).trim();
+  return r.id;
+}
+
+/** Void (cancel) a payment, receipt, refund or advance record — it stays in the book marked cancelled. */
+export function voidPayment(e, t) {
+  reasonOk(t.reason);
+  let rows = e.pay.filter((p) => (p.id === t.id || (t.rcpt && p.rcpt === t.rcpt)) && p.status !== 'cancelled');
+  assert(rows.length, 'Payment not found or already void');
+  rows.forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: String(t.reason).trim() }));
+  let r = t.rcpt && byId(e.receipts, t.rcpt);
+  if (r) Object.assign(r, { status: 'cancelled', cancelReason: String(t.reason).trim() });
+  return t.rcpt || t.id;
+}
+
+/**
+ * Uses the party's advance (money received earlier and not yet allocated) on an invoice.
+ * The cash date stays the original one; only the allocation moves.
+ */
+export function applyAdvance(e, invoiceId) {
+  let s = byId(e.sales, invoiceId);
+  if (!s || s.status === 'cancelled') return 0;
+  let eng = createEngine(e);
+  let due = eng.saleDue(s);
+  let used = 0;
+  let adv = e.pay
+    .filter((p) => p.kind === 'in' && !p.doc && p.contact === s.contact && p.status !== 'cancelled' && !p.type)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  for (let p of adv) {
+    if (due <= 0.5) break;
+    let take = Math.min(p.amount, due);
+    if (take >= p.amount - 0.5) {
+      p.doc = s.id;
+      p.ref = `${p.ref ? `${p.ref} · ` : ''}advance used on ${s.id}`;
+    } else {
+      p.amount -= take;
+      let n = e.pay.filter((x) => x.splitFrom === p.id).length + 2;
+      e.pay.push({ ...p, id: `${p.id}-U${n}`, amount: take, doc: s.id, splitFrom: p.id, ref: `Advance used on ${s.id}` });
+    }
+    due -= take;
+    used += take;
+  }
+  // Money left over on fully credited / overpaid invoices of the same party.
+  for (let other of eng.sales().filter((x) => x.contact === s.contact && x.id !== s.id)) {
+    if (due <= 0.5) break;
+    let extra = createEngine(e).saleState(other).refundDue;
+    let take = Math.min(extra, due);
+    if (take <= 0.5) continue;
+    let base = { kind: 'in', type: 'realloc', contact: s.contact, date: s.date, mode: '', ref: `Moved from ${other.id} to ${s.id}` };
+    e.pay.push({ ...base, id: `${s.id}-RA${e.pay.length}`, doc: other.id, amount: -take });
+    e.pay.push({ ...base, id: `${s.id}-RB${e.pay.length}`, doc: s.id, amount: take });
+    due -= take;
+    used += take;
+  }
+  return used;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Edits that go through approval (see approvals.js)
+// ---------------------------------------------------------------------------------------------
+
+/** Tax invoice (INV/) ⇄ bill of supply (BOS/): old number cancelled with the reason, new number issued, both linked. */
+export function reissueSale(e, t) {
+  let s = byId(e.sales, t.id);
+  assert(s && s.status !== 'cancelled', 'Invoice not found');
+  reasonOk(t.reason);
+  let toBos = t.tax === 'bos';
+  assert(['bos', 'margin', 'full'].includes(t.tax), 'Choose the correct document type');
+  assert(toBos !== (s.tax === 'bos'), toBos ? 'It is already a bill of supply' : 'It is already a tax invoice');
+  assert(
+    !(e.notes || []).some((n) => n.invoice === s.id && n.status !== 'cancelled'),
+    'Void the credit/debit notes and returns on this invoice first'
+  );
+  let nid = nextDocNo(e, toBos ? 'BOS' : 'INV', s.date);
+  let copy = structuredClone(s);
+  e.sales.push({ ...copy, id: nid, tax: t.tax, replaces: s.id, notes: `${copy.notes ? `${copy.notes} · ` : ''}Re-issued from ${s.id}` });
+  s.lines.forEach((l) => {
+    let u = byId(e.units, l.unit);
+    if (u && u.sale === s.id) u.sale = nid;
+  });
+  e.pay.filter((p) => p.doc === s.id).forEach((p) => Object.assign(p, { doc: nid, movedFrom: s.id }));
+  Object.assign(s, { status: 'cancelled', cancelReason: `${String(t.reason).trim()} · re-issued as ${nid}`, replacedBy: nid });
+  return nid;
+}
+
+/** Correct a purchase bill: agreed prices, date, notes. */
+export function editPurchase(e, t) {
+  let pb = byId(e.purchases, t.id);
+  assert(pb && pb.status !== 'cancelled', 'Bill not found');
+  reasonOk(t.reason);
+  let before = { date: pb.date, notes: pb.notes, prices: pb.lines.map((u) => byId(e.units, u).price) };
+  (t.lines || []).forEach((l) => {
+    assert(pb.lines.includes(l.unit), 'That unit is not on this bill');
+    assert(+l.price > 0, 'Price must be more than zero');
+    byId(e.units, l.unit).price = +l.price;
+  });
+  pb.total = pb.lines.reduce((a, u) => a + byId(e.units, u).price, 0);
+  if (t.date) pb.date = t.date;
+  if (t.notes != null) pb.notes = t.notes;
+  assert(paidOn(e, pb.id) <= createEngine(e).pbNet(pb) + 0.5, 'More is already paid than the new bill value');
+  pb.history = [...(pb.history || []), { at: new Date().toISOString(), ...before, reason: String(t.reason).trim() }];
+  return pb.id;
+}
+
+export function editExpense(e, t) {
+  let x = byId(e.expenses, t.id);
+  assert(x && x.status !== 'cancelled', 'Expense not found');
+  reasonOk(t.reason);
+  assert(+t.amount > 0, 'Enter the amount');
+  x.history = [...(x.history || []), { at: new Date().toISOString(), date: x.date, cat: x.cat, desc: x.desc, amount: x.amount, mode: x.mode }];
+  Object.assign(x, {
+    date: t.date || x.date,
+    cat: t.cat || x.cat,
+    desc: (t.desc ?? x.desc).trim() || x.cat,
+    amount: +t.amount,
+    mode: t.mode || x.mode,
+  });
+  return x.id;
+}
+
+export function voidExpense(e, t) {
+  let x = byId(e.expenses, t.id);
+  assert(x && x.status !== 'cancelled', 'Expense not found or already void');
+  reasonOk(t.reason);
+  Object.assign(x, { status: 'cancelled', cancelReason: String(t.reason).trim() });
+  return x.id;
+}
+
+export function approveExpense(e, t) {
+  let x = byId(e.expenses, t.id);
+  assert(x && x.status === 'pending', 'This expense is not waiting for approval');
+  Object.assign(x, { status: 'ok', approvedBy: t.approvedBy || '' });
+  return x.id;
+}
+
+/** An admin accepts a purchase bought above the team's price range. */
+export function acceptOverRange(e, t) {
+  let pb = byId(e.purchases, t.id);
+  assert(pb, 'Bill not found');
+  pb.range = { ...(pb.range || {}), status: 'approved', approvedBy: t.approvedBy || '' };
+  return pb.id;
+}
+
+/** Void a partner / investor ledger entry (profit credited by a month close is undone by re-opening the month). */
+export function voidCapital(e, t) {
+  let x = byId(e.capital, t.id);
+  assert(x && x.status !== 'cancelled', 'Entry not found or already void');
+  assert(!x.closing, `This was posted when ${x.closing} was closed — re-open that month instead`);
+  reasonOk(t.reason);
+  Object.assign(x, { status: 'cancelled', cancelReason: String(t.reason).trim() });
+  return x.id;
+}
+
+/** Re-open a closed month: its profit postings are reversed (kept, marked cancelled). */
+export function reopenMonth(e, t) {
+  let c = byId(e.closings, t.period);
+  assert(c && c.status === 'closed', 'That month is not closed');
+  reasonOk(t.reason);
+  (e.capital || [])
+    .filter((x) => x.closing === t.period && x.status !== 'cancelled')
+    .forEach((x) => Object.assign(x, { status: 'cancelled', cancelReason: `Month ${t.period} re-opened` }));
+  Object.assign(c, { status: 'reopened', reopenedAt: new Date().toISOString(), reopenReason: String(t.reason).trim() });
+  return c.id;
+}
+
+/** Entries made through Claude (MCP) wait as drafts; confirming runs the real action. */
+export const DRAFT_ACTIONS = {
+  createPurchase: (s, a) => createPurchase(s, a.args, a.by),
+  recordDealerReceipt: (s, a) => recordDealerReceipt(s, a.args),
+  createSalesReturn: (s, a) => createSalesReturn(s, a.args),
+  createPurchaseReturn: (s, a) => createPurchaseReturn(s, a.args),
+};
+export function runDraft(e, t) {
+  let fn = DRAFT_ACTIONS[t.draft];
+  assert(fn, 'Unknown draft');
+  return fn(e, t);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Teams and purchase price ranges
+// ---------------------------------------------------------------------------------------------
+const teamsIn = (e) => (e.settings.teams?.length ? e.settings.teams : DEFAULT_TEAMS);
+
+export function saveTeams(e, teams) {
+  let clean = (teams || [])
+    .map((t) => ({ id: String(t.id || t.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: String(t.name || '').trim(), note: t.note || '' }))
+    .filter((t) => t.name);
+  assert(clean.length, 'Keep at least one team');
+  assert(new Set(clean.map((t) => t.id)).size === clean.length, 'Two teams have the same name');
+  e.settings.teams = clean;
+}
+
+/** Team whose price list applies to a purchase: the buying staff member's team. */
+export function teamForStaff(e, staffId) {
+  let st = byId(e.staff, staffId);
+  if (st?.team) return st.team;
+  let u = (e.users || []).find((x) => x.staffId === staffId && x.team);
+  if (u) return u.team;
+  return st?.office ? 'wholesale' : '';
+}
+
+/** The range that applies: one assigned to this staff member, else the team's, matching condition first. */
+export function rangeFor(e, { item, cond, team, staffId }) {
+  let rows = (e.priceList || []).filter((r) => r.item === item && !r.hidden && r.status !== 'cancelled');
+  let pick = (list) => list.find((r) => r.cond === cond) || list.find((r) => !r.cond);
+  return (staffId && pick(rows.filter((r) => r.staff === staffId))) || (team && pick(rows.filter((r) => !r.staff && r.team === team))) || null;
+}
+
+export function savePriceRange(e, t, by) {
+  let item = byId(e.items, t.item);
+  assert(item, 'Pick the item (SKU) first');
+  assert(teamsIn(e).some((x) => x.id === t.team), 'Choose the team');
+  let min = +t.min;
+  let max = +t.max;
+  assert(min > 0 && max > 0, 'Enter both the minimum and maximum buy price');
+  assert(min <= max, 'Minimum cannot be more than maximum');
+  let dup = (e.priceList ||= []).find(
+    (r) => r.id !== t.id && r.item === item.id && r.team === t.team && (r.cond || '') === (t.cond || '') && (r.staff || '') === (t.staff || '') && r.status !== 'cancelled'
+  );
+  assert(!dup, `This team already has a ${t.cond || 'any condition'} range for ${item.sku} — edit that one`);
+  let rec = {
+    item: item.id,
+    sku: item.sku,
+    name: `${item.brand} ${item.model}`,
+    team: t.team,
+    staff: t.staff || '',
+    cond: t.cond || '',
+    min,
+    max,
+    notes: String(t.notes || '').trim(),
+    from: t.from || TODAY,
+    by: by || '',
+    updatedAt: new Date().toISOString(),
+    hidden: !!t.hidden,
+  };
+  if (t.id) {
+    let r = byId(e.priceList, t.id);
+    assert(r, 'Range not found');
+    r.history = [...(r.history || []), { min: r.min, max: r.max, from: r.from, by: r.by, at: r.updatedAt }];
+    Object.assign(r, rec);
+    return r.id;
+  }
+  let id = newId('PL');
+  e.priceList.push({ id, ...rec });
+  return id;
+}
+
+export function setRangeHidden(e, id, hidden) {
+  let r = byId(e.priceList, id);
+  assert(r, 'Range not found');
+  r.hidden = !!hidden;
+}
+
+/** Copy one team's list to another, adjusting prices by a percentage. Existing rows are updated or skipped. */
+export function copyPriceList(e, { from, to, pct = 0, overwrite = false }, by) {
+  assert(from && to && from !== to, 'Choose two different teams');
+  let f = 1 + (+pct || 0) / 100;
+  let round = (v) => Math.round((v * f) / 100) * 100;
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+  (e.priceList || [])
+    .filter((r) => r.team === from && !r.staff && r.status !== 'cancelled')
+    .forEach((r) => {
+      let ex = e.priceList.find((x) => x.team === to && !x.staff && x.item === r.item && (x.cond || '') === (r.cond || '') && x.status !== 'cancelled');
+      if (ex && !overwrite) return skipped++;
+      savePriceRange(e, { ...r, id: ex?.id, team: to, min: round(r.min), max: round(r.max), from: TODAY, staff: '' }, by);
+      ex ? updated++ : added++;
+    });
+  return { added, updated, skipped };
+}
+
+/** Bulk import rows { sku, condition, min, max, notes, team? } into a team. */
+export function importPriceList(e, rows, team, by) {
+  let added = 0;
+  let errors = [];
+  rows.forEach((r, i) => {
+    try {
+      let item = findBySku(e.items, String(r.sku || '').trim());
+      assert(item, `SKU ${r.sku} not in the item master`);
+      let t = r.team ? teamsIn(e).find((x) => x.id === r.team || x.name.toLowerCase() === String(r.team).toLowerCase())?.id : team;
+      let cond = String(r.condition || r.cond || '').trim();
+      let ex = (e.priceList || []).find((x) => x.team === t && !x.staff && x.item === item.id && (x.cond || '') === cond && x.status !== 'cancelled');
+      savePriceRange(e, { id: ex?.id, item: item.id, team: t, cond, min: r.min, max: r.max, notes: r.notes || '', from: r.from || TODAY }, by);
+      added++;
+    } catch (err) {
+      errors.push(`Row ${i + 2}: ${err.message}`);
+    }
+  });
+  return { added, errors };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Partners, investors and capital accounts
+// ---------------------------------------------------------------------------------------------
+
+export function savePerson(e, t) {
+  assert(String(t.name || '').trim(), 'Name is required');
+  assert(['partner', 'investor'].includes(t.kind), 'Partner or investor?');
+  let rec = { name: t.name.trim(), phone: String(t.phone || '').trim(), kind: t.kind, note: String(t.note || '').trim() };
+  if (t.id) {
+    let p = byId(e.investors, t.id);
+    assert(p, 'Not found');
+    Object.assign(p, rec);
+    return p.id;
+  }
+  let id = newId(t.kind === 'partner' ? 'P' : 'I');
+  e.investors.push({ id, ...rec, terms: [] });
+  return id;
+}
+
+/** Agreed profit share of an outside investor from a period on (older terms stay as history). */
+export function setInvestorTerms(e, t, by) {
+  let p = byId(e.investors, t.id);
+  assert(p && p.kind !== 'partner', 'Choose an investor');
+  assert(PERIOD_RE.test(t.from || ''), 'Choose the period it starts from');
+  assert(['pct_profit', 'capital_days'].includes(t.method), 'Choose how the share is worked out');
+  let pct = +t.pct;
+  assert(pct > 0 && pct < 100, 'Share must be between 0 and 100 %');
+  p.terms = [...(p.terms || []).filter((x) => x.from !== t.from), { from: t.from, method: t.method, pct, note: String(t.note || '').trim(), by: by || '', at: new Date().toISOString() }].sort((a, b) =>
+    a.from.localeCompare(b.from)
+  );
+  return p.id;
+}
+
+/** Partners' profit split (must add up to 100 %) from a period on. */
+export function setProfitSplit(e, t, by) {
+  assert(PERIOD_RE.test(t.from || ''), 'Choose the period it starts from');
+  let shares = Object.fromEntries(Object.entries(t.shares || {}).map(([k, v]) => [k, +v || 0]));
+  let total = Object.values(shares).reduce((a, v) => a + v, 0);
+  assert(Math.abs(total - 100) < 0.01, `The split must add up to 100 % (now ${total} %)`);
+  assert(!(e.closings || []).some((c) => c.status === 'closed' && c.id >= t.from), 'A closed month uses this split — re-open it first or start from a later period');
+  e.settings.profitSplits = [...(e.settings.profitSplits || []).filter((x) => x.from !== t.from), { from: t.from, shares, by: by || '', at: new Date().toISOString(), note: String(t.note || '').trim() }].sort(
+    (a, b) => a.from.localeCompare(b.from)
+  );
+}
+
+/** Capital introduced / withdrawn, drawings, profit paid out. */
+export function addCapitalEntry(e, t) {
+  let p = byId(e.investors, t.who);
+  assert(p, 'Choose the partner or investor');
+  assert(CAPITAL_KINDS[t.kind] && CAPITAL_KINDS[t.kind].cash, 'Choose the entry type');
+  let amount = +t.amount;
+  assert(amount > 0, 'Enter the amount');
+  assert(t.date, 'Date is required');
+  if (t.kind === 'profit_paid') {
+    let eng = createEngine(e);
+    assert(amount <= eng.capBalance(p.id) + 0.5, `Only ${Math.round(eng.capBalance(p.id))} is in ${p.name}'s account`);
+  }
+  if (t.kind === 'withdrawn' && p.kind !== 'partner') {
+    let eng = createEngine(e);
+    assert(amount <= eng.capBalance(p.id) + 0.5, `${p.name}'s balance is only ${Math.round(eng.capBalance(p.id))}`);
+  }
+  let id = nextDocNo(e, 'CAP', t.date);
+  (e.capital ||= []).push({
+    id,
+    date: t.date,
+    who: p.id,
+    kind: t.kind,
+    amount,
+    mode: t.mode || 'Bank',
+    remark: String(t.remark || '').trim(),
+    status: 'ok',
+  });
+  return id;
+}
+
+/** Freezes a month: profit / loss shares are credited to each partner and investor account. */
+export function closeMonth(e, t, by) {
+  let eng = createEngine(e);
+  let period = t.period;
+  assert(PERIOD_RE.test(period || ''), 'Choose the month');
+  assert(period < eng.curPeriod(), 'A month can be closed only after it ends');
+  let old = byId(e.closings, period);
+  assert(!old || old.status !== 'closed', 'This month is already closed');
+  let earlier = eng.months().filter((m) => m < period && !(e.closings || []).some((c) => c.id === m && c.status === 'closed'));
+  assert(!t.allowGaps ? !earlier.length : true, `Close ${earlier[0]} first (months are closed in order)`);
+  let mp = eng.monthProfit(period);
+  let { end } = eng.pRange(period);
+  let post = (who, amount, note) => {
+    if (!amount) return null;
+    let id = nextDocNo(e, 'CAP', end);
+    (e.capital ||= []).push({ id, date: end, who, kind: amount > 0 ? 'profit_credit' : 'loss_debit', amount: Math.abs(amount), mode: '', remark: note, closing: period, status: 'ok' });
+    return id;
+  };
+  let ids = [];
+  mp.investors.forEach((r) => ids.push(post(r.p.id, r.share, `Profit share ${period} · ${r.how}`)));
+  mp.partners.forEach((r) => ids.push(post(r.p.id, r.share, `${r.share >= 0 ? 'Profit' : 'Loss'} share ${period} · ${r.pct}%`)));
+  let rec = {
+    id: period,
+    period,
+    status: 'closed',
+    closedAt: new Date().toISOString(),
+    by: by || '',
+    entries: ids.filter(Boolean),
+    figures: {
+      turnover: mp.turnover,
+      cogs: mp.cogs,
+      saleExp: mp.saleExp,
+      office: mp.office,
+      salaries: mp.salaries,
+      net: mp.net,
+      investorTotal: mp.investorTotal,
+      partnersProfit: mp.partnersProfit,
+      shares: Object.fromEntries([...mp.investors.map((r) => [r.p.id, r.share]), ...mp.partners.map((r) => [r.p.id, r.share])]),
+      capDays: Object.fromEntries(Object.entries(mp.capDays).map(([k, v]) => [k, v.total])),
+      expensesByCat: mp.expensesByCat,
+    },
+  };
+  if (old) Object.assign(old, rec, { history: [...(old.history || []), { reopenedAt: old.reopenedAt, reopenReason: old.reopenReason }] });
+  else (e.closings ||= []).push(rec);
+  return period;
+}
+
+/** A damaged unit (from a sales return) is fixed and can be sold again. */
+export function markRepaired(e, id) {
+  let u = byId(e.units, id);
+  assert(u && u.status === 'damaged', 'This unit is not marked damaged');
+  u.status = 'in_stock';
+  u.repairedOn = TODAY;
 }

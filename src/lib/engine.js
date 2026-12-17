@@ -1,3 +1,4 @@
+import { CAPITAL_KINDS, attachCapital } from './capital.js';
 import { TODAY, daysBetween, inr } from './format.js';
 import {
   DEFAULT_PERIOD_RULES,
@@ -10,6 +11,13 @@ import {
   shiftPeriod,
 } from './periods.js';
 export function createEngine(e) {
+  // Cancelled payment records stay in the book (never deleted) but count for nothing.
+  e = {
+    ...e,
+    pay: (e.pay || []).filter((p) => p.status !== 'cancelled'),
+    // Expenses waiting for approval or voided are not in the books.
+    expenses: (e.expenses || []).filter((x) => !x.status || x.status === 'ok'),
+  };
   let t = e.settings.periodRules || DEFAULT_PERIOD_RULES;
   let n = (e, n = 'date') => periodOfRecord(e, t, n);
   let r = (e) => periodOf(e, t);
@@ -34,11 +42,15 @@ export function createEngine(e) {
   let _ = (t) => (c(e.users, t) || {}).name || t || '—';
   let v = (e) => e.status !== 'cancelled';
   let y = (e, t) => e.reduce((e, n) => e + (t ? t(n) : n), 0);
+  // Refunds (money paid back to a buyer / received back from a seller) count against the document.
+  let paySign = (p) => (p.type === 'refund' || p.type === 'sellerRefund' ? -1 : 1);
   let b = (t) =>
     y(
       e.pay.filter((e) => e.doc === t),
-      (e) => e.amount
+      (e) => paySign(e) * e.amount
     );
+  let pReturns = (id) => (e.purchaseReturns || []).filter((r) => r.pb === id && r.status !== 'cancelled');
+  let pbNet = (pb) => (pb ? pb.total - y(pReturns(pb.id), (r) => r.amount) : 0);
   let x = (e) => b(e.id);
   let S = (e) => {
     let t = d(e.pb);
@@ -71,7 +83,7 @@ export function createEngine(e) {
       e.lines.filter((t) => t.hold && !D(e, t)),
       (e) => e.price
     );
-  let ne = (e) => (v(e) ? Math.max(0, e.total - x(e)) : 0);
+  let ne = (e) => (v(e) ? Math.max(0, pbNet(e) - x(e)) : 0);
   let re = (e, t) => {
     if (D(e, t)) {
       return 0;
@@ -117,20 +129,66 @@ export function createEngine(e) {
   };
   let ue = (e) => (e.tax === 'margin' ? ce(e).tax : e.tax === 'full' ? le(e).tax : 0);
   let de = (e) => e.tax !== 'bos';
-  let fe = (t) => {
-    let n = c(e.contracts, t);
-    return n ? `${c(e.investors, n.inv)?.name} · ${n.type}` : 'Company';
-  };
+  let fe = () => 'Company';
+  let personName = (id) => (c(e.investors, id) || {}).name || '—';
   let pe = (e) => {
     let t = x(e);
     return {
       recv: e.status === 'received',
-      pay: t >= e.total ? 'Paid' : t > 0 ? 'Part paid' : 'Unpaid',
+      pay: pbNet(e) <= 0.5 ? (t > 0.5 ? 'Refund due' : 'Returned') : t >= pbNet(e) - 0.5 ? 'Paid' : t > 0 ? 'Part paid' : 'Unpaid',
     };
   };
-  let me = (e) => {
-    let t = b(e.id);
-    return t >= k(e) ? 'Paid' : t > 0 ? 'Part paid' : 'Unpaid';
+  /** One source of truth for an invoice's delivery stage and payment state (uses the net value after notes). */
+  let saleState = (s) => {
+    let net = k(s);
+    let received = b(s.id);
+    let stage = s.status === 'cancelled' ? 'cancelled' : s.status === 'delivered' ? 'delivered' : s.status === 'shipped' ? 'shipped' : 'confirmed';
+    let pay =
+      stage === 'cancelled'
+        ? 'Cancelled'
+        : net <= 0.5
+          ? received > 0.5
+            ? 'Refund due'
+            : 'Fully credited'
+          : received >= net - 0.5
+            ? 'Paid'
+            : received > 0.5
+              ? 'Part paid'
+              : 'Unpaid';
+    return { stage, pay, net, received, due: Math.max(0, net - received), refundDue: Math.max(0, received - net) };
+  };
+  let me = (e) => saleState(e).pay;
+  /** Margin-scheme figures on the net value (after credit/debit notes and returns). */
+  let gstMarginNet = (s) => {
+    let cost = y(s.lines.filter((t) => !D(s, t)), (t) => C(u(t.unit)));
+    let margin = Math.max(0, k(s) - cost);
+    return { purchase: cost, margin, tax: (margin * 18) / 118 };
+  };
+  /**
+   * GST effect of one credit/debit note (or sales return). Margin scheme: only the margin can move,
+   * never below zero, so tax on a margin invoice can never go negative.
+   */
+  let noteGst = (note) => {
+    let s = f(note.invoice);
+    if (!s || s.tax === 'bos') return { taxable: 0, tax: 0 };
+    let sign = note.kind === 'credit' ? -1 : 1;
+    if (s.tax === 'full') {
+      let tax = (note.amount * 18) / 118;
+      return { taxable: (sign * note.amount * 100) / 118, tax: sign * tax };
+    }
+    let all = (e.notes || [])
+      .filter((n) => n.invoice === s.id && n.status !== 'cancelled')
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    let at = all.findIndex((n) => n.id === note.id);
+    let marginAfter = (upto) => {
+      let used = all.slice(0, upto);
+      let value = O(s) + y(used, (n) => (n.kind === 'credit' ? -n.amount : n.amount));
+      let back = new Set(used.filter((n) => n.kind === 'credit').flatMap((n) => n.units || []));
+      let cost = y(s.lines.filter((l) => !back.has(l.unit)), (l) => C(u(l.unit)));
+      return Math.max(0, value - cost);
+    };
+    let delta = at < 0 ? 0 : marginAfter(at + 1) - marginAfter(at);
+    return { taxable: (delta * 100) / 118, tax: (delta * 18) / 118 };
   };
   let he = () => periodsBetween(e.settings.openingDate, TODAY, t);
   let ge = () => e.staff.filter((e) => !e.office);
@@ -261,32 +319,35 @@ export function createEngine(e) {
         e.settings.openingMode || 'Bank'
       );
     }
-    e.contracts.forEach((e) =>
-      i(
-        e.date,
-        `Investment · ${fe(e.id)}${e.remark ? ` · ${e.remark}` : ''}`,
-        e.amount,
-        0,
-        'Investor',
-        e.id,
-        e.mode || 'Bank'
-      )
-    );
-    e.withdrawals.forEach((e) =>
-      i(
-        e.date,
-        (e.kind === 'profit' ? 'Profit paid · ' : 'Withdrawal · ') +
-          fe(e.contract) +
-          (e.remark ? ` · ${e.remark}` : ''),
-        0,
-        e.amount,
-        'Investor',
-        e.contract,
-        e.mode
-      )
-    );
+    (e.capital || [])
+      .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
+      .forEach((x) => {
+        let k = CAPITAL_KINDS[x.kind];
+        let who = c(e.investors, x.who);
+        i(
+          x.date,
+          `${k.label} · ${who?.name || '—'}${x.remark ? ` · ${x.remark}` : ''}`,
+          k.cash === 'in' ? +x.amount : 0,
+          k.cash === 'out' ? +x.amount : 0,
+          who?.kind === 'partner' ? 'Partner' : 'Investor',
+          x.id,
+          x.mode || 'Bank'
+        );
+      });
+    // Sale expenses (delivery, packing) and commission written on an invoice are paid out.
+    ie().forEach((s) => {
+      if (+s.exp > 0) i(s.date, `Sale expenses · ${s.id}`, 0, +s.exp, 'Sale', s.id, s.expMode || 'Cash');
+      if (+s.comm > 0) i(s.date, `Commission · ${s.id}`, 0, +s.comm, 'Sale', s.id, s.commMode || s.expMode || 'Cash');
+    });
     e.pay.forEach((e) => {
-      if (e.kind === 'out') {
+      if (e.type === 'realloc') {
+        return;
+      }
+      if (e.type === 'refund') {
+        i(e.date, `Refund to buyer · ${l(e.contact || f(e.doc)?.contact).name}`, 0, e.amount, 'Sale', e.doc, e.mode);
+      } else if (e.type === 'sellerRefund') {
+        i(e.date, `Refund from seller · ${l(d(e.doc)?.contact).name}`, e.amount, 0, 'Purchase', e.doc, e.mode);
+      } else if (e.kind === 'out') {
         let t = d(e.doc);
         i(e.date, `Paid to seller · ${l(t?.contact).name}`, 0, e.amount, 'Purchase', e.doc, e.mode);
       } else {
@@ -377,20 +438,21 @@ export function createEngine(e) {
     let T = y(r, ue);
     let E = y(r, (e) => ce(e).margin);
     let D = y(
-      e.pay.filter((e) => e.kind === 'in' && n(e) === t),
+      e.pay.filter((e) => e.kind === 'in' && e.type !== 'realloc' && e.type !== 'sellerRefund' && n(e) === t),
       (e) => e.amount
     );
     let k = y(
-      e.pay.filter((e) => e.kind === 'out' && n(e) === t),
+      e.pay.filter((e) => e.kind === 'out' && e.type !== 'refund' && n(e) === t),
       (e) => e.amount
     );
+    let liveCap = (e.capital || []).filter((x) => x.status !== 'cancelled' && n(x) === t);
     let A = y(
-      e.contracts.filter((e) => n(e) === t),
-      (e) => e.amount
+      liveCap.filter((x) => x.kind === 'introduced'),
+      (x) => +x.amount
     );
     let j = y(
-      e.withdrawals.filter((e) => n(e) === t),
-      (e) => e.amount
+      liveCap.filter((x) => ['withdrawn', 'drawings', 'profit_paid'].includes(x.kind)),
+      (x) => +x.amount
     );
     let ee = y(
       e.expenses.filter((e) => n(e) === t && e.cat === 'Delivery'),
@@ -478,7 +540,12 @@ export function createEngine(e) {
       });
     let i = {};
     e.pay
-      .filter((e) => e.kind === 'in' && (e.contact === t || f(e.doc)?.contact === t))
+      .filter((e) => e.type === 'refund' && (e.contact === t || f(e.doc)?.contact === t))
+      .forEach((e) =>
+        r.push({ date: e.date, type: 'Refund paid', ref: e.id, debit: e.amount, credit: 0, mode: e.mode })
+      );
+    e.pay
+      .filter((e) => e.kind === 'in' && !e.type && (e.contact === t || f(e.doc)?.contact === t))
       .forEach((e) => {
         let t = e.rcpt || e.id;
         i[t] ||= {
@@ -507,6 +574,11 @@ export function createEngine(e) {
       e.pay.filter((e) => e.kind === 'in' && !e.doc && e.contact === t),
       (e) => e.amount
     );
+    // Money held on fully paid invoices that were later credited is also the party's advance.
+    s += y(
+      ie().filter((e) => e.contact === t),
+      (e) => saleState(e).refundDue
+    );
     return {
       rows: r,
       balance: a,
@@ -514,151 +586,10 @@ export function createEngine(e) {
       advance: s,
     };
   }
-  function je() {
-    let t = y(e.contracts, (e) => e.amount);
-    let n = y(
-      e.withdrawals.filter((e) => e.kind === 'capital'),
-      (e) => e.amount
-    );
-    let r = y(
-      e.withdrawals.filter((e) => e.kind === 'profit'),
-      (e) => e.amount
-    );
-    let i = t - n - r;
-    let a = Ce();
-    let o = y(e.credits, (e) => e.amount - y(e.returns, (e) => e.amount));
-    let s = y(De(), C);
-    let c = y(Oe(), S);
-    let l =
-      y(ie(), ee) -
-      y(
-        e.pay.filter((e) => e.kind === 'in' && !e.doc),
-        (e) => e.amount
-      );
-    let u = y(ae(), ne);
-    let d = a + o + s + c + l - u;
-    return {
-      capIn: t,
-      capOut: n,
-      profPaid: r,
-      A: i,
-      cash: a,
-      credit: o,
-      stock: s,
-      transit: c,
-      recv: l,
-      payable: u,
-      B: d,
-      pl: d - i,
-    };
-  }
-  let Me = (t, n = '', r = '9999') => {
-    let i = e.contracts.filter((e) => e.inv === t);
-    let a = y(
-      i.filter((e) => e.date >= n && e.date <= r),
-      (e) => e.amount
-    );
-    let o = y(
-      e.withdrawals.filter((e) => i.some((t) => t.id === e.contract) && e.date >= n && e.date <= r),
-      (e) => e.amount
-    );
-    return {
-      invested: a,
-      withdrawn: o,
-      balance: a - o,
-    };
+  let je = () => {
+    let b = api.balanceCheck();
+    return { ...b, recv: b.receivables, payable: b.payables, pl: b.retained, A: b.partnersCap + b.investorsCap, B: b.netAssets };
   };
-  function Ne() {
-    let t = {};
-    e.contracts.forEach(
-      (e) =>
-        (t[e.id] = {
-          earned: 0,
-          loss: 0,
-          carry: 0,
-          lines: [],
-        })
-    );
-    ie()
-      .slice()
-      .sort((e, t) => e.date.localeCompare(t.date))
-      .forEach((n) =>
-        n.lines.forEach((r) => {
-          let i = d(u(r.unit)?.pb);
-          if (!i?.fund) {
-            return;
-          }
-          let a = c(e.contracts, i.fund);
-          if (!a) {
-            return;
-          }
-          let o = t[a.id];
-          let s = re(n, r);
-          if (s >= 0) {
-            let e = s;
-            if (o.carry > 0) {
-              let t = Math.min(o.carry, e);
-              o.carry -= t;
-              e -= t;
-              o.lines.push({
-                s: n,
-                l: r,
-                fp: s,
-                inv: 0,
-                note: `Recovered past loss ${inr(t)} first (R5)`,
-              });
-            }
-            let t = (e * a.share) / 100;
-            o.earned += t;
-            if (e > 0) {
-              o.lines.push({
-                s: n,
-                l: r,
-                fp: e,
-                inv: t,
-                note: `${a.share}% of profit`,
-              });
-            }
-          } else {
-            o.loss += -s;
-            o.carry += -s;
-            o.lines.push({
-              s: n,
-              l: r,
-              fp: s,
-              inv: s,
-              note:
-                a.type === 'Mudarabah'
-                  ? 'Loss reduces capital (Mudarabah)'
-                  : 'Loss by capital ratio (Musharakah)',
-            });
-          }
-        })
-      );
-    return t;
-  }
-  function Pe(t) {
-    let n = Ne()[t.id];
-    let r = y(
-      e.withdrawals.filter((e) => e.contract === t.id && e.kind !== 'profit'),
-      (e) => e.amount
-    );
-    let i = y(
-      e.withdrawals.filter((e) => e.contract === t.id && e.kind === 'profit'),
-      (e) => e.amount
-    );
-    let a = y(
-      e.units.filter((e) => e.status !== 'sold' && e.status !== 'returned' && d(e.pb)?.fund === t.id),
-      S
-    );
-    return {
-      ...n,
-      wCap: r,
-      wPro: i,
-      inStock: a,
-      bal: t.amount - r - n.loss + n.earned - i,
-    };
-  }
   function Fe(t) {
     let r = (e) => (t ? (typeof t == 'string' ? n(e) === t : e.date >= t.from && e.date <= t.to) : true);
     return e.staff.map((e) => {
@@ -734,12 +665,12 @@ export function createEngine(e) {
         })
       );
     let d = je();
-    if (d.pl < 0) {
+    if (Math.abs(d.difference) > 1) {
       t.push({
         lvl: 'warn',
-        t: 'Company position in loss',
-        d: `B − A = ${inr(d.pl)}`,
-        go: '/investors',
+        t: 'Books do not tally',
+        d: `Balance check difference ${inr(d.difference)} — open Reports → Balance check`,
+        go: '/reports?f=balance',
       });
     }
     ae()
@@ -878,7 +809,7 @@ export function createEngine(e) {
         : null,
     };
   }
-  return {
+  let api = {
     RULES: t,
     pOf: n,
     pDate: r,
@@ -924,6 +855,12 @@ export function createEngine(e) {
     contractLabel: fe,
     pbStatus: pe,
     salePay: me,
+    saleState,
+    gstMarginNet,
+    noteGst,
+    paySign,
+    pbNet,
+    purchaseReturnsOf: pReturns,
     months: he,
     payroll: be,
     payrollLine: ye,
@@ -938,12 +875,11 @@ export function createEngine(e) {
     incomingUnits: Oe,
     unitAge: ke,
     position: je,
-    allocations: Ne,
-    statement: Pe,
+    personName,
     staffPerf: Fe,
     alerts: Ie,
     priceHistory: Le,
     ledger: Ae,
-    investorBalance: Me,
   };
+  return Object.assign(api, attachCapital(e, api));
 }

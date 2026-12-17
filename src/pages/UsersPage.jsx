@@ -23,7 +23,7 @@ import {
   Select,
   cx,
 } from '../components/ui.jsx';
-import { AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem } from '../lib/access.js';
+import { AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, teamsOf } from '../lib/access.js';
 import { saveUser, toggleUser } from '../lib/actions.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
@@ -40,8 +40,9 @@ function UserForm({ user, onClose }) {
           email: '',
           phone: '',
           role: 'staff',
-          staffId: S.staff[0]?.id || '',
+          staffId: S.staff.find((e) => !e.office)?.id || 'new',
           investorId: S.investors[0]?.id || '',
+          team: teamsOf(S.settings)[1]?.id || '',
           active: true,
         }
   );
@@ -141,7 +142,9 @@ function UserForm({ user, onClose }) {
         </div>
         <Field label="Role">
           <div className="grid gap-2 sm:grid-cols-2">
-            {Object.entries(ROLES).map(([e, t]) => (
+            {Object.entries(ROLES)
+              .filter(([e]) => i.role === 'owner' || !['owner', 'admin'].includes(e) || user?.id === i.id)
+              .map(([e, t]) => (
               <button
                 key={e}
                 type="button"
@@ -173,6 +176,15 @@ function UserForm({ user, onClose }) {
             ))}
           </div>
         </Field>
+        {['staff', 'ops', 'admin', 'owner'].includes(a.role) && (
+          <Field label="Team" hint={a.role === 'staff' ? 'They see only this team’s purchase price list' : 'Optional — for reports by team'}>
+            <Select
+              value={a.team || ''}
+              onChange={(e) => d({ team: e.target.value })}
+              options={[...(a.role === 'staff' ? [] : [['', 'No team']]), ...teamsOf(S.settings).map((t) => [t.id, t.name])]}
+            />
+          </Field>
+        )}
         {a.role === 'staff' && (
           <Field label="Linked staff record" hint="They see only their own purchases and payslip">
             <Select
@@ -182,7 +194,7 @@ function UserForm({ user, onClose }) {
                   staffId: e.target.value,
                 })
               }
-              options={S.staff.map((e) => [e.id, e.name])}
+              options={[['new', '+ Make a new staff record with this name'], ...S.staff.filter((e) => !e.office).map((e) => [e.id, e.name])]}
             />
           </Field>
         )}
@@ -295,7 +307,7 @@ export function UsersPage() {
           )
         }
       />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
         {l.map(([e, t]) => (
           <div key={e} className="rounded-2xl border border-line bg-surface p-3.5 shadow-card">
             <div className="text-[12px] font-semibold text-muted">{ROLES[e].label}</div>

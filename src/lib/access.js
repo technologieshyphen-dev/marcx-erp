@@ -1,9 +1,15 @@
 export const ROLES = {
   owner: {
-    label: 'Owner / Partner',
-    short: 'Owner',
+    label: 'Super admin (Owner)',
+    short: 'Super admin',
     tone: 'brand',
-    desc: 'Full access, settings, users',
+    desc: 'Everything: users, settings, approvals, partners',
+  },
+  admin: {
+    label: 'Partner / Admin',
+    short: 'Admin',
+    tone: 'brand',
+    desc: 'Same as super admin, but cannot change owner or admin logins',
   },
   accountant: {
     label: 'Accountant / CA',
@@ -21,7 +27,13 @@ export const ROLES = {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Own purchases, views stock, own payslip',
+    desc: 'Own team price list & purchases, views stock, own payslip — no profit or investor data',
+  },
+  billing: {
+    label: 'Billing – tax only',
+    short: 'Billing',
+    tone: 'accent',
+    desc: 'Creates and sees only tax invoices (and their notes / returns); no purchase prices, profit or partners',
   },
   investor: {
     label: 'Investor',
@@ -57,6 +69,11 @@ export const PERMISSIONS = {
     settings: ACCESS_FULL,
     users: ACCESS_FULL,
     audit: ACCESS_VIEW,
+    approvals: ACCESS_FULL,
+    prices: ACCESS_FULL,
+    partners: ACCESS_FULL,
+    returns: ACCESS_FULL,
+    exports: ACCESS_FULL,
   },
   accountant: {
     items: ACCESS_VIEW,
@@ -79,6 +96,11 @@ export const PERMISSIONS = {
     payroll: ACCESS_FULL,
     docs: ACCESS_FULL,
     audit: ACCESS_VIEW,
+    approvals: ACCESS_OWN,
+    prices: ACCESS_VIEW,
+    partners: ACCESS_VIEW,
+    returns: ACCESS_FULL,
+    exports: ACCESS_FULL,
   },
   ops: {
     items: ACCESS_FULL,
@@ -97,6 +119,10 @@ export const PERMISSIONS = {
     expenses: ACCESS_VIEW,
     reports: ACCESS_VIEW,
     docs: ACCESS_FULL,
+    approvals: ACCESS_OWN,
+    prices: ACCESS_VIEW,
+    returns: ACCESS_FULL,
+    exports: ACCESS_FULL,
   },
   staff: {
     items: ACCESS_VIEW,
@@ -108,12 +134,31 @@ export const PERMISSIONS = {
     sales: ACCESS_VIEW,
     contacts: ACCESS_VIEW,
     payroll: ACCESS_OWN,
+    approvals: ACCESS_OWN,
+    prices: ACCESS_OWN,
+  },
+  billing: {
+    home: ACCESS_OWN,
+    stock: ACCESS_VIEW,
+    items: ACCESS_VIEW,
+    sales: ACCESS_FULL,
+    contacts: ACCESS_FULL,
+    docs: ACCESS_VIEW,
+    returns: ACCESS_FULL,
+    approvals: ACCESS_OWN,
   },
   investor: {
     home: ACCESS_OWN,
     investors: ACCESS_OWN,
   },
 };
+// Admin (Rifan) has the same powers as the super admin; saveUser stops admins changing owner/admin logins.
+PERMISSIONS.admin = { ...PERMISSIONS.owner };
+/** Roles that may approve change requests and see everything. */
+export const ADMIN_ROLES = ['owner', 'admin'];
+export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
+/** Purchase cost, profit and partner figures are hidden from these roles (also removed by the server). */
+export const seesCost = (u) => !!u && !['staff', 'billing', 'investor'].includes(u.role);
 export const can = (e, t, n = 'view') => {
   if (!e) {
     return false;
@@ -145,7 +190,17 @@ export const AREAS = [
   ['settings', 'Settings'],
   ['users', 'Users & roles'],
   ['audit', 'Audit log'],
+  ['approvals', 'Approvals'],
+  ['prices', 'Purchase price ranges'],
+  ['partners', 'Partners & profit'],
+  ['returns', 'Returns'],
+  ['exports', 'Bulk export'],
 ];
+export const DEFAULT_TEAMS = [
+  { id: 'wholesale', name: 'Wholesale team', note: 'Buys from dealers' },
+  { id: 'retail', name: 'Retail team', note: 'Buys from direct customers' },
+];
+export const teamsOf = (settings) => (settings?.teams?.length ? settings.teams : DEFAULT_TEAMS);
 export async function hashPassword(e) {
   let t = `marcx::${e}`;
   try {

@@ -6,12 +6,14 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  FileSpreadsheetIcon,
   FunnelIcon,
   InboxIcon,
   SearchIcon,
   XIcon,
 } from 'lucide-react';
-import { cloneElement, isValidElement, useEffect, useId, useState } from 'react';
+import { Fragment, cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
+import { downloadRows, tableRows } from '../lib/xlsx.js';
 import { TODAY, daysBetween, inr } from '../lib/format.js';
 import { periodDays, periodLabelLong, periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
@@ -332,7 +334,15 @@ export function DataTable({
   empty = 'Nothing here yet',
   footMobile,
   dense,
+  expanded,
+  exportName,
+  hide,
 }) {
+  let tableRef = useRef(null);
+  if (hide?.length) {
+    foot = foot && foot.filter((_, i) => !hide.includes(columns[i]?.key));
+    columns = columns.filter((e) => !hide.includes(e.key));
+  }
   if (!rows.length) {
     return <Empty text={empty} />;
   }
@@ -344,8 +354,9 @@ export function DataTable({
   let p = columns.filter((e) => !e.mobile && e.label);
   return (
     <>
+      {exportName && <TableExport name={exportName} tableRef={tableRef} />}
       <div className="scroll-thin hidden overflow-x-auto rounded-xl border border-line md:block">
-        <table className="w-full border-collapse text-[13px]">
+        <table ref={tableRef} className="w-full border-collapse text-[13px]">
           <thead>
             <tr className="bg-surface2">
               {columns.map((e) => (
@@ -364,8 +375,8 @@ export function DataTable({
           </thead>
           <tbody>
             {rows.map((t) => (
+              <Fragment key={rowKey(t)}>
               <tr
-                key={rowKey(t)}
                 onClick={onRow ? () => onRow(t) : undefined}
                 className={cx(
                   'border-b border-line last:border-0 transition',
@@ -386,6 +397,14 @@ export function DataTable({
                   </td>
                 ))}
               </tr>
+              {expanded?.(t) && (
+                <tr className="border-b border-line" data-noexport>
+                  <td colSpan={columns.length} className="px-3 pb-3">
+                    {expanded(t)}
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
           {foot && (
@@ -443,6 +462,7 @@ export function DataTable({
                 </dl>
               )}
             </button>
+            {expanded?.(e) && <div className="mt-2">{expanded(e)}</div>}
           </li>
         ))}
         {footMobile && (
@@ -452,6 +472,29 @@ export function DataTable({
         )}
       </ul>
     </>
+  );
+}
+/** Excel + CSV of exactly what the table shows (filters already applied). */
+export function TableExport({ name, tableRef, className }) {
+  let [busy, setBusy] = useState(false);
+  let run = async (fmt) => {
+    setBusy(true);
+    try {
+      let rows = tableRows(tableRef.current);
+      await downloadRows(`${name}-${TODAY}`, rows, fmt);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={cx('mb-2 flex justify-end gap-1.5', className)}>
+      <Button size="sm" variant="secondary" icon={FileSpreadsheetIcon} disabled={busy} onClick={() => run('xlsx')}>
+        {busy ? 'Preparing…' : 'Excel'}
+      </Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => run('csv')}>
+        CSV
+      </Button>
+    </div>
   );
 }
 export function Empty({ text = 'Nothing here yet', icon: Icon = InboxIcon, action }) {
@@ -465,12 +508,13 @@ export function Empty({ text = 'Nothing here yet', icon: Icon = InboxIcon, actio
     </div>
   );
 }
-export function Steps({ steps, at }) {
+/** at = index of the step in progress; reached = index of the last step already done (shown ticked). */
+export function Steps({ steps, at, reached }) {
   return (
     <ol className="flex items-center gap-1">
       {steps.map((n, r) => {
-        let i = r < at;
-        let a = r === at;
+        let i = reached != null ? r <= reached : r < at;
+        let a = reached != null ? r === reached : r === at;
         return (
           <li key={n} className="flex min-w-0 flex-1 items-center gap-1">
             <div className="flex min-w-0 flex-1 flex-col items-center gap-1">

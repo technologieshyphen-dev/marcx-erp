@@ -1,0 +1,220 @@
+import { ArrowLeftIcon, HandCoinsIcon, PhoneIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router';
+import { printTable } from '../components/capital.jsx';
+import { PayStatus, SaleStatus } from '../components/status.jsx';
+import { Badge, Button, Card, DataTable, Empty, Field, Input, Money, PageHeader, Stat, Tabs } from '../components/ui.jsx';
+import { can, seesCost } from '../lib/access.js';
+import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
+import { useFilterParam } from '../lib/hooks.js';
+import { partyBook } from '../lib/party.js';
+import { useStore } from '../store.jsx';
+import { DealerReceiptForm } from './ReceiptsPage.jsx';
+
+/** A dealer's (or any party's) own room: totals, ageing, every document and one combined statement. */
+export function PartyPage() {
+  const { id } = useParams();
+  const { c, S, user } = useStore();
+  const nav = useNavigate();
+  const [tab, setTab] = useFilterParam('statement');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState(TODAY);
+  const [receive, setReceive] = useState(false);
+  const k = S.contacts.find((x) => x.id === id);
+  if (!k) return <Empty text="Contact not found" />;
+  const B = partyBook(c, S, id, from, to);
+  const both = B.sales.length > 0 && B.bills.length > 0;
+  const statementText = `${S.settings.brand} — Statement · ${k.name}\n${from ? `From ${fmtDate(from)} ` : ''}to ${fmtDate(to)}\n${B.rows
+    .slice(-12)
+    .map((r) => `${fmtDate(r.date)} ${r.type} ${r.ref} ${r.debit ? `+${inr(r.debit)}` : `−${inr(r.credit)}`}`)
+    .join('\n')}\nYou owe us: ${inr(B.theyOwe)}${B.weOwe ? `\nWe owe you: ${inr(B.weOwe)}\nNet: ${inr(B.net)}` : ''}${B.advance ? `\nAdvance with us: ${inr(B.advance)}` : ''}${S.settings.upi ? `\nUPI: ${S.settings.upi}` : ''}`;
+  const print = () =>
+    printTable(
+      `Statement · ${k.name}`,
+      `${S.settings.company} · ${k.phone} · ${from ? fmtDate(from) : 'start'} to ${fmtDate(to)}`,
+      ['Date', 'Type', 'Ref', 'Debit', 'Credit', 'Balance'],
+      [['', 'Opening balance', '', '', '', inr(B.opening)], ...B.rows.map((r) => [fmtDate(r.date), r.type, r.ref, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', inr(r.bal)])],
+      ['', both ? 'Net (they owe − we owe)' : 'Balance', '', '', '', inr(B.net)]
+    );
+  const docRow = (go) => (r) => go && nav(go(r));
+  return (
+    <>
+      <PageHeader
+        title={k.name}
+        sub={`${(k.types || []).join(' · ')}${k.place ? ` · ${k.place}` : ''}${k.gstin ? ` · GSTIN ${k.gstin}` : ''}`}
+        actions={
+          <>
+            <Button variant="ghost" icon={ArrowLeftIcon} onClick={() => nav(-1)}>
+              Back
+            </Button>
+            <a href={`tel:${k.phone}`}>
+              <Button variant="secondary" icon={PhoneIcon}>
+                {k.phone}
+              </Button>
+            </a>
+            {can(user, 'receipts', 'full') && (
+              <Button variant="ok" icon={HandCoinsIcon} onClick={() => setReceive(true)}>
+                Receive money
+              </Button>
+            )}
+          </>
+        }
+      />
+      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <Stat label="Total business" value={inr(B.business)} sub={`sold ${inr(B.soldTo)} · bought ${inr(B.boughtFrom)}`} />
+        <Stat label="They owe us" value={inr(B.theyOwe)} tone="warn" valueTone={B.theyOwe ? 'text-neg' : ''} />
+        <Stat label="Overdue" value={inr(B.overdue)} tone="neg" valueTone={B.overdue ? 'text-neg' : ''} sub={`credit ${k.days || 15} days`} />
+        <Stat label="Advance with us" value={inr(B.advance)} tone="ok" sub="used on the next invoice" />
+        {B.weOwe > 0 && <Stat label="We owe them" value={inr(B.weOwe)} tone="warn" />}
+        <Stat label={both ? 'Net (they − we − advance)' : 'Net balance'} value={inr(B.net)} tone="brand" />
+      </div>
+      <Card title="Ageing of what they owe" className="mb-4">
+        <div className="grid grid-cols-3 gap-2 text-center">
+          {[
+            ['0–30 days', B.ageing.a, 'bg-ok-soft text-ok'],
+            ['31–60 days', B.ageing.b, 'bg-warn-soft text-warn'],
+            ['60+ days', B.ageing.c, 'bg-neg-soft text-neg'],
+          ].map(([l, v, tone]) => (
+            <div key={l} className={`rounded-xl p-3 ${tone}`}>
+              <div className="text-[11.5px] font-bold uppercase tracking-wide">{l}</div>
+              <div className="num font-display text-[18px] font-extrabold">{inr(v)}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+      <Card>
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          items={[
+            ['statement', 'Statement', B.rows.length],
+            ['sales', 'Sales', B.sales.length],
+            ['purchases', 'Purchases', B.bills.length],
+            ['returns', 'Returns', B.notes.filter((n) => n.units?.length).length + B.pret.length],
+            ['notes', 'Credit / debit notes', B.notes.filter((n) => !n.units?.length).length],
+            ['money', 'Receipts / payments', B.rows.filter((r) => /Receipt|Paid|Refund/.test(r.type)).length],
+          ]}
+        />
+        {tab === 'statement' && (
+          <>
+            <div className="mb-3 flex flex-wrap items-end gap-3">
+              <Field label="From">
+                <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+              </Field>
+              <Field label="To">
+                <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+              </Field>
+              <span className="ml-auto flex gap-2">
+                <a href={waLink(k.phone, statementText)} target="_blank" rel="noreferrer">
+                  <Button variant="secondary" icon={Share2Icon}>
+                    WhatsApp
+                  </Button>
+                </a>
+                <Button icon={PrinterIcon} onClick={print}>
+                  PDF / print
+                </Button>
+              </span>
+            </div>
+            <DataTable
+              exportName={`statement-${k.name}`}
+              rows={[{ id: 'open', date: from, type: 'Opening balance', ref: '', debit: 0, credit: 0, bal: B.opening }, ...B.rows.map((r, i) => ({ ...r, id: `${r.ref}-${i}` }))]}
+              onRow={(r) => r.go && nav(r.go)}
+              columns={[
+                { key: 'date', label: 'Date', mobile: 'sub', render: (r) => (r.date ? fmtDate(r.date) : '') },
+                { key: 'type', label: 'Type', mobile: 'title', render: (r) => <b>{r.type}</b> },
+                { key: 'ref', label: 'Ref', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.ref}</span> },
+                { key: 'mode', label: 'Mode', render: (r) => r.mode || '' },
+                { key: 'dr', label: 'Debit', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
+                { key: 'cr', label: 'Credit', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
+                { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => <b>{inr(r.bal)}</b> },
+              ]}
+            />
+          </>
+        )}
+        {tab === 'sales' && (
+          <DataTable
+            exportName={`sales-${k.name}`}
+            rows={B.sales}
+            onRow={docRow((s) => `/sales?open=${encodeURIComponent(s.id)}`)}
+            columns={[
+              { key: 'id', label: 'Invoice', mobile: 'sub', render: (s) => <b className="text-brand">{s.id}</b> },
+              { key: 'd', label: 'Date', render: (s) => fmtDate(s.date) },
+              { key: 'n', label: 'Net value', num: true, mobile: 'amount', render: (s) => inr(c.saleNet(s)) },
+              { key: 'r', label: 'Received', num: true, render: (s) => inr(c.docPaid(s.id)) },
+              { key: 'due', label: 'Due', num: true, render: (s) => <span className={c.saleDue(s) ? 'text-neg' : 'text-muted'}>{inr(c.saleDue(s))}</span> },
+              ...(seesCost(user) ? [{ key: 'p', label: 'Profit', num: true, render: (s) => <Money v={c.saleProfit(s)} /> }] : []),
+              {
+                key: 'st',
+                label: 'Status',
+                mobile: 'badge',
+                render: (s) => (
+                  <span className="inline-flex gap-1">
+                    <SaleStatus s={s} />
+                    <PayStatus status={c.salePay(s)} />
+                  </span>
+                ),
+              },
+            ]}
+          />
+        )}
+        {tab === 'purchases' && (
+          <DataTable
+            exportName={`purchases-${k.name}`}
+            rows={B.bills}
+            onRow={docRow((b) => `/purchases?open=${encodeURIComponent(b.id)}`)}
+            columns={[
+              { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{b.id}</b> },
+              { key: 'd', label: 'Date', render: (b) => fmtDate(b.date) },
+              { key: 'i', label: 'Items', mobile: 'title', render: (b) => b.lines.map((u) => c.uname(c.U(u))).join(', ') },
+              { key: 'n', label: 'Net value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
+              { key: 'p', label: 'Paid', num: true, render: (b) => inr(c.pbPaid(b)) },
+              { key: 'due', label: 'We owe', num: true, render: (b) => inr(c.pbDue(b)) },
+            ]}
+          />
+        )}
+        {tab === 'returns' && (
+          <DataTable
+            rows={[...B.notes.filter((n) => n.units?.length).map((n) => ({ ...n, kindL: 'Sales return', against: n.invoice })), ...B.pret.map((r) => ({ ...r, kindL: 'Purchase return', against: r.pb }))]}
+            empty="No returns"
+            columns={[
+              { key: 'id', label: 'No', mobile: 'sub', render: (r) => <b>{r.id}</b> },
+              { key: 'k', label: 'Kind', mobile: 'title', render: (r) => r.kindL },
+              { key: 'd', label: 'Date', render: (r) => fmtDate(r.date) },
+              { key: 'a', label: 'Against', render: (r) => r.against },
+              { key: 'u', label: 'Units', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
+              { key: 'v', label: 'Value', num: true, mobile: 'amount', render: (r) => inr(r.amount) },
+            ]}
+          />
+        )}
+        {tab === 'notes' && (
+          <DataTable
+            rows={B.notes.filter((n) => !n.units?.length)}
+            empty="No credit or debit notes"
+            columns={[
+              { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <b>{n.id}</b> },
+              { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{n.kind === 'credit' ? 'Credit note' : 'Debit note'}</Badge> },
+              { key: 'd', label: 'Date', render: (n) => fmtDate(n.date) },
+              { key: 'i', label: 'Invoice', mobile: 'title', render: (n) => n.invoice },
+              { key: 'r', label: 'Reason', render: (n) => <span className="text-muted">{n.reason}</span> },
+              { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (n) => inr(n.amount) },
+            ]}
+          />
+        )}
+        {tab === 'money' && (
+          <DataTable
+            rows={B.rows.filter((r) => /Receipt|Paid|Refund/.test(r.type)).map((r, i) => ({ ...r, id: `${r.ref}-${i}` }))}
+            empty="No money in or out yet"
+            columns={[
+              { key: 'd', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
+              { key: 't', label: 'Type', mobile: 'title', render: (r) => r.type },
+              { key: 'ref', label: 'Ref', render: (r) => r.ref },
+              { key: 'm', label: 'Mode', render: (r) => r.mode || '' },
+              { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (r) => inr(r.debit || r.credit) },
+            ]}
+          />
+        )}
+      </Card>
+      {receive && <DealerReceiptForm dealer={id} onClose={() => setReceive(false)} />}
+    </>
+  );
+}

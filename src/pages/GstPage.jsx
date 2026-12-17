@@ -50,8 +50,9 @@ export function GstPage() {
     .map((t) => {
       let n = e.SL(t.invoice);
       let r = e.C(n.contact);
-      let i = n.tax === 'full' ? t.amount - t.amount / 1.18 : n.tax === 'margin' ? (t.amount * 18) / 118 : 0;
-      let a = t.kind === 'credit' ? -i : i;
+      // Margin scheme: a note can only move the margin (never below zero), so tax never goes negative.
+      let g = e.noteGst(t);
+      let a = g.tax;
       let o = e.isInterState(n.contact);
       return {
         id: t.id,
@@ -59,7 +60,7 @@ export function GstPage() {
         s: n,
         k: r,
         tax: a,
-        taxable: a / 0.18,
+        taxable: g.taxable,
         igst: o ? a : 0,
         cgst: o ? 0 : a / 2,
         value: t.kind === 'credit' ? -t.amount : t.amount,

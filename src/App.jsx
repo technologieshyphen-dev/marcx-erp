@@ -4,6 +4,12 @@ import { AppLayout } from './components/layout.jsx';
 import { Empty, cx } from './components/ui.jsx';
 import { can } from './lib/access.js';
 import { AlertsPage } from './pages/AlertsPage.jsx';
+import { ApprovalsPage } from './pages/ApprovalsPage.jsx';
+import { ExportsPage } from './pages/ExportsPage.jsx';
+import { PartnersPage } from './pages/PartnersPage.jsx';
+import { PartyPage } from './pages/PartyPage.jsx';
+import { PricesPage } from './pages/PricesPage.jsx';
+import { ReturnsPage } from './pages/ReturnsPage.jsx';
 import { AuditPage } from './pages/AuditPage.jsx';
 import { BankingPage } from './pages/BankingPage.jsx';
 import { ContactsPage } from './pages/ContactsPage.jsx';
@@ -86,6 +92,12 @@ const ROUTES = [
   ['/settings', 'settings', SettingsPage],
   ['/users', 'users', UsersPage],
   ['/audit', 'audit', AuditPage],
+  ['/approvals', 'approvals', ApprovalsPage],
+  ['/prices', 'prices', PricesPage],
+  ['/returns', 'returns', ReturnsPage],
+  ['/partners', 'partners', PartnersPage],
+  ['/exports', 'exports', ExportsPage],
+  ['/party/:id', 'contacts', PartyPage],
 ];
 function Splash() {
   return (

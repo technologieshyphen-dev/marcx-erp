@@ -73,10 +73,16 @@ test('create, update and delete reach the Drive files', async () => {
   assert.ok(contentOf('expenses.json').some((e) => e.id === 'EDRIVE'));
   await api.call('PATCH', '/records/expenses/EDRIVE', { amount: 16000 }, token);
   assert.equal(contentOf('expenses.json').find((e) => e.id === 'EDRIVE').amount, 16000);
-  await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'expenses', id: 'EDRIVE' }] }, token);
-  assert.ok(!contentOf('expenses.json').some((e) => e.id === 'EDRIVE'));
-  const r = await api.call('GET', '/data', undefined, token);
-  assert.equal(r.body.state.expenses.length, 0);
+  // money records are voided, never deleted
+  const del = await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'expenses', id: 'EDRIVE' }] }, token);
+  assert.equal(del.status, 403);
+  await api.call('PATCH', '/records/expenses/EDRIVE', { status: 'cancelled', cancelReason: 'test' }, token);
+  assert.equal(contentOf('expenses.json').find((e) => e.id === 'EDRIVE').status, 'cancelled');
+  // plain lists (leave days) can still be deleted
+  await api.call('POST', '/records/leaves', { id: 'LVX', staff: 'S1', date: '2026-12-06', days: 1 }, token);
+  assert.ok(contentOf('leaves.json').some((e) => e.id === 'LVX'));
+  await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'leaves', id: 'LVX' }] }, token);
+  assert.ok(!contentOf('leaves.json').some((e) => e.id === 'LVX'));
 });
 
 test('CSV exports and backups go to subfolders', async () => {
@@ -95,7 +101,7 @@ test('an Excel copy is kept in the Drive folder', async () => {
   assert.equal(f.mimeType, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   const before = f.modifiedTime;
   await new Promise((r) => setTimeout(r, 20));
-  await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'contacts', id: 'KX' }] }, token);
+  await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'contacts', id: 'KX', record: { id: 'KX', name: 'Excel Check 2', types: ['customer'] } }] }, token);
   for (let i = 0; i < 50 && fileNamed('MARCX ERP Data.xlsx').modifiedTime === before; i++) await new Promise((r) => setTimeout(r, 100));
   assert.notEqual(fileNamed('MARCX ERP Data.xlsx').modifiedTime, before, 'same file updated, not duplicated');
   assert.equal([...drive.files.values()].filter((x) => x.name === 'MARCX ERP Data.xlsx').length, 1);

@@ -12,6 +12,7 @@ import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
 import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
+import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -322,7 +323,7 @@ const routes = [
     }
     // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
     const twoStep =
-      state.settings?.twoStep && ['owner', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
+      state.settings?.twoStep && ['owner', 'admin', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
     if (twoStep) {
       if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
       const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
@@ -377,7 +378,7 @@ const routes = [
     const r = await repo();
     const meta = await r.meta();
     if (!meta || meta.settings?.loginList === false) return { people: [] };
-    const order = { owner: 0, accountant: 1, ops: 2, staff: 3, investor: 4 };
+    const order = { owner: 0, admin: 1, accountant: 2, ops: 3, billing: 4, staff: 5, investor: 6 };
     const people = (await r.users())
       .filter((u) => u.active)
       .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))
@@ -483,10 +484,11 @@ const routes = [
     const r = await repo();
     const user = await currentUser(req, r);
     if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can restore a backup');
-    const data = body?.format === 'MARCX_ERP_BACKUP' ? body.data : body?.data || body;
-    if (!data || data.version !== 5 || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active && u.pass)) {
-      throw httpError(400, 'Not a compatible MARCX v5 data snapshot (it needs an active owner with a password).');
+    let data = body?.format === 'MARCX_ERP_BACKUP' ? body.data : body?.data || body;
+    if (!data || ![5, DATA_VERSION].includes(data.version) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active && u.pass)) {
+      throw httpError(400, 'Not a compatible MARCX data snapshot (it needs an active owner with a password).');
     }
+    data = migrate(structuredClone(data));
     const { state: current } = await r.loadState();
     await r.storage.saveFile('backup', stamp('before-restore', 'json'), JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, createdAt: new Date().toISOString(), data: current }, null, 1), 'application/json');
     const meta = await r.writeState(data, user.name);
@@ -495,12 +497,34 @@ const routes = [
   ['GET', '/excel', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!['owner', 'accountant'].includes(user.role)) throw httpError(403, 'Only owners and the accountant can download all data');
+    if (!['owner', 'admin', 'accountant'].includes(user.role)) throw httpError(403, 'Only owners and the accountant can download all data');
     const { state, rev } = await r.loadState();
     const buffer = await buildWorkbook(state, { company: state.settings?.company, rev });
     return { file: { name: `MARCX-ERP-${new Date().toISOString().slice(0, 10)}.xlsx`, mime: XLSX, buffer } };
   }],
 
+  // Bill photos for expenses: saved to the Drive folder "Bills", shown back through the app (sign-in required).
+  ['POST', '/attachments', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role === 'investor') throw httpError(403, 'Not allowed');
+    const mime = String(body.mime || 'image/jpeg');
+    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime)) throw httpError(400, 'Only photos (JPG/PNG/WebP) or PDF');
+    const buf = Buffer.from(String(body.data || ''), 'base64');
+    if (!buf.length) throw httpError(400, 'Empty file');
+    if (buf.length > 4 * 1024 * 1024) throw httpError(413, 'Photo too large (max 4 MB)');
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
+    const name = `bill-${new Date().toISOString().slice(0, 10)}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const saved = await r.storage.saveFile('bill', name, buf, mime);
+    return { id: saved.id, name: saved.name, link: saved.link, mime };
+  }],
+  ['GET', '/attachments/:id', async ({ req, params }) => {
+    const r = await repo();
+    await currentUser(req, r);
+    const f = await r.storage.readBill(params.id);
+    if (!f) throw httpError(404, 'Not found');
+    return { inline: { buffer: f.buffer, mime: f.mimeType } };
+  }],
   ['POST', '/exports', async ({ req, body }) => {
     const r = await repo();
     await currentUser(req, r);
@@ -546,6 +570,12 @@ export async function handle(req, res) {
         res.setHeader('Content-Disposition', `attachment; filename="${out.file.name}"`);
         res.setHeader('Cache-Control', 'no-store');
         return res.end(out.file.buffer);
+      }
+      if (out && out.inline) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', out.inline.mime);
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        return res.end(out.inline.buffer);
       }
       if (out && out.redirect) {
         res.statusCode = 302;

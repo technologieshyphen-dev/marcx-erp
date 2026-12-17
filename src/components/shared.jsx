@@ -4,140 +4,34 @@ import { PAY_MODES } from '../lib/constants.js';
 import { MOBILE_RE, STATE_CODES, TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { useStore } from '../store.jsx';
 import { Badge, Button, DataTable, DefList, Field, Input, Logo, Money, Select, Sheet, cx } from './ui.jsx';
-export function InvestorStatementCard({ contract }) {
-  let { c, S } = useStore();
-  let r = c.byId(S.investors, contract.inv);
-  let i = c.statement(contract);
-  let a = `MARCX — Investor statement\n${r.name} · ${contract.type} · ${contract.share}% of profit\nCapital ${inr(contract.amount)}\nCapital withdrawn ${inr(i.wCap)}\nLoss borne ${inr(i.loss)}\nProfit earned ${inr(i.earned)}\nProfit paid ${inr(i.wPro)}\nBalance owed ${inr(i.bal)}\nMoney still in stock ${inr(i.inStock)}`;
-  return (
-    <div className="print-area flex flex-col gap-4">
-      <Logo paper size="sm" className="hidden print:block" />
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="brand">{contract.type}</Badge>
-        <Badge tone="accent">{contract.share}% of actual profit</Badge>
-        <Badge>
-          {'Since '}
-          {fmtDate(contract.date)}
-        </Badge>
-        <Badge>
-          {'Pay-out '}
-          {fmtDate(contract.due)}
-        </Badge>
-      </div>
-      <DefList
-        rows={[
-          ['Capital invested', inr(contract.amount)],
-          ['− Capital withdrawn', inr(i.wCap)],
-          ['− Loss borne', <span className="text-neg">{inr(i.loss)}</span>],
-          ['+ Profit earned (your share)', <span className="text-pos">{inr(i.earned)}</span>],
-          ['− Profit paid', inr(i.wPro)],
-          ['= Balance owed to you', inr(i.bal), true],
-          ['Your money still in stock (paid value)', inr(i.inStock)],
-        ]}
-      />
-      <div>
-        <h3 className="mb-2 text-[13.5px] font-bold">Funded sales</h3>
-        <DataTable
-          dense
-          rows={i.lines}
-          rowKey={(e) => e.s.id + e.l.unit + e.note}
-          empty="No funded item sold yet — profit counts only when a funded item is sold (R3)."
-          columns={[
-            {
-              key: 'inv',
-              label: 'Invoice',
-              mobile: 'title',
-              render: (e) => (
-                <span>
-                  {e.s.id}{' '}
-                  <span className="text-muted">
-                    {'· '}
-                    {fmtDate(e.s.date)}
-                  </span>
-                </span>
-              ),
-            },
-            {
-              key: 'item',
-              label: 'Item',
-              mobile: 'sub',
-              render: (e) => c.uname(c.U(e.l.unit)),
-            },
-            {
-              key: 'p',
-              label: 'Sale profit',
-              num: true,
-              render: (e) => <Money v={e.fp} />,
-            },
-            {
-              key: 'share',
-              label: 'Your share',
-              num: true,
-              mobile: 'amount',
-              render: (e) => <Money v={e.inv} />,
-            },
-            {
-              key: 'note',
-              label: 'Rule',
-              render: (e) => <span className="text-[12px] text-muted">{e.note}</span>,
-            },
-          ]}
-        />
-      </div>
-      <div className="flex flex-wrap gap-2 print:hidden">
-        <Button variant="secondary" size="sm" icon={PrinterIcon} onClick={() => window.print()}>
-          Print / PDF
-        </Button>
-        {r.phone && (
-          <a href={waLink(r.phone, a)} target="_blank" rel="noreferrer">
-            <Button variant="ok" size="sm" icon={Share2Icon}>
-              Share on WhatsApp
-            </Button>
-          </a>
-        )}
-      </div>
-    </div>
-  );
-}
+/** Balance check summary: what the business has − what it owes = capital + retained profit. */
 export function PositionCard({ compact }) {
   let { c } = useStore();
-  let n = c.position();
+  let b = c.balanceCheck();
+  let ok = Math.abs(b.difference) <= 1;
   return (
     <div className="flex flex-col gap-3">
-      <div
-        className={cx(
-          'rounded-2xl p-4 text-white',
-          n.pl < 0
-            ? 'bg-gradient-to-br from-neg to-[#7a0f1c]'
-            : 'bg-gradient-to-br from-brand to-[rgb(var(--nav))]'
-        )}
-      >
-        <div className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-80">
-          Profit / Loss = B − A
-        </div>
-        <div className="num mt-1 font-display text-[28px] font-extrabold leading-none">{inr(n.pl)}</div>
-        <div className="mt-2 text-[12px] opacity-85">
-          {n.pl < 0 ? 'Company has less than investors put in' : 'Company has more than investors put in'}
-        </div>
+      <div className={cx('rounded-2xl p-4 text-white', ok ? 'bg-gradient-to-br from-brand to-[rgb(var(--nav))]' : 'bg-gradient-to-br from-neg to-[#7a0f1c]')}>
+        <div className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-80">Net worth of the business</div>
+        <div className="num mt-1 font-display text-[28px] font-extrabold leading-none">{inr(b.netAssets)}</div>
+        <div className="mt-2 text-[12px] opacity-85">{ok ? 'Books tally: assets − liabilities = capital + retained profit' : `Books do not tally · difference ${inr(b.difference)}`}</div>
       </div>
       {!compact && (
         <DefList
           rows={[
-            ["(A) Investors' money", inr(n.A), true],
-            ['Capital in', inr(n.capIn)],
-            ['− Capital withdrawn', inr(n.capOut)],
-            ['(B) Company has', inr(n.B), true],
-            ['Cash + bank', inr(n.cash)],
-            ['+ Credit to come back', inr(n.credit)],
-            ['+ Stock room (paid)', inr(n.stock)],
-            ['+ Incoming, already paid', inr(n.transit)],
-            ['+ To receive from buyers', inr(n.recv)],
+            ['Cash + bank', inr(b.cash)],
+            ['Stock at cost', inr(b.stock)],
+            ['To receive from buyers', inr(b.receivables)],
+            ['Credit given (to come back)', inr(b.credit)],
+            ["Partners' capital", inr(b.partnersCap)],
+            ["Investors' capital", inr(b.investorsCap)],
+            ['Retained profit', inr(b.retained), true],
           ]}
         />
       )}
       <div className="flex items-center justify-between rounded-xl bg-warn-soft px-3.5 py-2.5 text-[12.5px]">
         <span className="font-semibold text-warn">Owed to sellers (pending, not a loss)</span>
-        <b className="num">{inr(n.payable)}</b>
+        <b className="num">{inr(b.payables)}</b>
       </div>
     </div>
   );

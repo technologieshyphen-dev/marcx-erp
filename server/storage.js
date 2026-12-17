@@ -97,9 +97,19 @@ class DriveStorage {
 
   /** Saves a standalone file (CSV export or JSON backup) into a subfolder. */
   async saveFile(kind, name, content, mimeType) {
-    const folder = await this.#subfolder(kind === 'backup' ? 'backups' : 'exports', kind === 'backup' ? 'Backups' : 'Exports');
+    const [role, label] = kind === 'backup' ? ['backups', 'Backups'] : kind === 'bill' ? ['bills', 'Bills'] : ['exports', 'Exports'];
+    const folder = await this.#subfolder(role, label);
     const file = await drive.createFile({ name, parent: folder.id, content, mimeType });
     return { id: file.id, name: file.name, link: file.webViewLink || '' };
+  }
+
+  /** Reads a bill photo back (only files inside the Bills folder). */
+  async readBill(id) {
+    const folder = await this.#subfolder('bills', 'Bills');
+    const found = await drive.listFiles(`'${folder.id}' in parents and name contains 'bill-'`);
+    const f = found.find((x) => x.id === id);
+    if (!f) return null;
+    return { buffer: await drive.downloadBuffer(id), mimeType: f.mimeType, name: f.name };
   }
 
   async binaryInfo(name) {
@@ -164,8 +174,16 @@ class FileStorage {
     await fs.writeFile(`${file}.tmp`, JSON.stringify(data, null, 1));
     await fs.rename(`${file}.tmp`, file);
   }
+  async readBill(id) {
+    const safe = String(id).replace(/[^\w.\- ]+/g, '_');
+    try {
+      return { buffer: await fs.readFile(path.join(this.dir, 'Bills', safe)), mimeType: safe.endsWith('.png') ? 'image/png' : safe.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg', name: safe };
+    } catch {
+      return null;
+    }
+  }
   async saveFile(kind, name, content) {
-    const dir = path.join(this.dir, kind === 'backup' ? 'Backups' : 'Exports');
+    const dir = path.join(this.dir, kind === 'backup' ? 'Backups' : kind === 'bill' ? 'Bills' : 'Exports');
     await fs.mkdir(dir, { recursive: true });
     const safe = name.replace(/[^\w.\- ]+/g, '_');
     await fs.writeFile(path.join(dir, safe), content);

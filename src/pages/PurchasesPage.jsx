@@ -6,8 +6,10 @@ import {
   PackageCheckIcon,
   PlusIcon,
   RotateCcwClockIcon,
+  RulerIcon,
   SearchIcon,
   TrashIcon,
+  Undo2Icon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -37,7 +39,10 @@ import {
   periodMatch,
 } from '../components/ui.jsx';
 import { can, isOwnOnly } from '../lib/access.js';
-import { cancelPurchase, createPurchase, receivePurchase, recordPayment } from '../lib/actions.js';
+import { cancelPurchase, createPurchase, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
+import { teamsOf } from '../lib/access.js';
+import { isApprover, requestChange } from '../lib/approvals.js';
+import { useChange } from '../lib/useChange.js';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
@@ -151,6 +156,28 @@ function PriceLookup() {
     </Panel>
   );
 }
+/** Shows the allowed buy range for this team; red above max, amber below min. */
+function RangeChip({ range, price, cond }) {
+  if (!range) return <Hint>No price range set for this item ({cond}) in your team.</Hint>;
+  let over = price > range.max;
+  let under = price > 0 && price < range.min;
+  return (
+    <div
+      className={cx(
+        'flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-[12.5px] ring-1',
+        over ? 'bg-neg-soft text-neg ring-neg/30' : under ? 'bg-warn-soft text-warn ring-warn/30' : 'bg-ok-soft text-ok ring-ok/25'
+      )}
+    >
+      <RulerIcon className="h-4 w-4" />
+      <b>
+        Allowed {inr(range.min)} – {inr(range.max)}
+      </b>
+      <span className="text-ink/70">{range.cond || 'any condition'}</span>
+      {over && <b>· Above max — reason + admin approval needed</b>}
+      {under && <b>· Below min — check the item</b>}
+    </div>
+  );
+}
 function PurchaseForm({ open, onClose, onSaved }) {
   let { S, c: i, act, user } = useStore();
   let s = user.role === 'staff' ? user.staffId : '';
@@ -160,7 +187,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
       phone: '',
     },
     staff: s || '',
-    fund: '',
+    rangeReason: '',
     goods: 'received',
     payNow: '',
     mode: 'Cash',
@@ -186,6 +213,12 @@ function PurchaseForm({ open, onClose, onSaved }) {
       ),
     }));
   let f = useMemo(() => c.lines.reduce((e, t) => e + (+t.price || 0), 0), [c.lines]);
+  let team = teamForStaff(S, c.staff) || (user.team ?? '');
+  let rangeOf = (ln) => (ln.item ? rangeFor(S, { item: ln.item, cond: ln.cond, team, staffId: c.staff }) : null);
+  let overAny = c.lines.some((ln) => {
+    let rg = rangeOf(ln);
+    return rg && +ln.price > rg.max;
+  });
   let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase());
   return (
     <Modal
@@ -208,7 +241,22 @@ function PurchaseForm({ open, onClose, onSaved }) {
               let e = '';
               if (
                 act(
-                  (t) => (e = createPurchase(t, c, user.id)),
+                  (t) => {
+                    e = createPurchase(t, { ...c, byAdmin: isApprover(user) }, user.id);
+                    let pb = t.purchases.find((x) => x.id === e);
+                    if (pb.range?.status === 'pending') {
+                      requestChange(
+                        t,
+                        {
+                          action: 'priceOverRange',
+                          args: { id: e, reason: pb.range.reason },
+                          ref: e,
+                          summary: pb.range.over.map((x) => `${x.sku} ${inr(x.price)} > max ${inr(x.max)}`).join(' · '),
+                        },
+                        user
+                      );
+                    }
+                  },
                   {
                     action: 'Created purchase bill',
                     detail: `${c.lines.length} item(s) · ${inr(f)}`,
@@ -266,16 +314,8 @@ function PurchaseForm({ open, onClose, onSaved }) {
                 options={[['', 'Choose staff…'], ...S.staff.map((e) => [e.id, e.name])]}
               />
             </Field>
-            <Field label="Funded by" hint="Whose money pays for this">
-              <Select
-                value={c.fund}
-                onChange={(e) =>
-                  u({
-                    fund: e.target.value,
-                  })
-                }
-                options={[['', 'Company'], ...S.contracts.map((e) => [e.id, i.contractLabel(e.id)])]}
-              />
+            <Field label="Team" hint="Its price list is checked below">
+              <Input readOnly value={teamsOf(S.settings).find((t) => t.id === team)?.name || 'No team — no price check'} />
             </Field>
           </div>
         </section>
@@ -445,6 +485,11 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     </Field>
                     {e.item && (
                       <div className="col-span-2 md:col-span-6">
+                        <RangeChip range={rangeOf(e)} price={+e.price} cond={e.cond} />
+                      </div>
+                    )}
+                    {e.item && (
+                      <div className="col-span-2 md:col-span-6">
                         <PriceHistory itemId={e.item} />
                       </div>
                     )}
@@ -521,6 +566,11 @@ function PurchaseForm({ open, onClose, onSaved }) {
                 placeholder="Optional"
               />
             </Field>
+            {overAny && (
+              <Field label="Why above the price range?" required className="sm:col-span-2" hint="Hawas or Rifan approves it; it shows in the bought-above-range report">
+                <Input value={c.rangeReason} onChange={(e) => u({ rangeReason: e.target.value })} placeholder="Customer would not sell lower; box + bill included" />
+              </Field>
+            )}
           </div>
         </section>
       </div>
@@ -529,6 +579,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
 }
 function PurchaseDetail({ id, onClose }) {
   let { c: n, S, act, user } = useStore();
+  let change = useChange();
   let o = useNavigate();
   let [s, c] = useState(false);
   let [l, u] = useState(false);
@@ -560,6 +611,11 @@ function PurchaseDetail({ id, onClose }) {
             <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
               Cancel bill
             </Button>
+            {d.lines.some((x) => ['in_stock', 'damaged', 'incoming'].includes(n.U(x)?.status)) && (
+              <Button variant="secondary" icon={Undo2Icon} onClick={() => o(`/returns?f=purchases&new=purchase&pb=${encodeURIComponent(d.id)}`)}>
+                Purchase return
+              </Button>
+            )}
             <Button
               variant="secondary"
               icon={FileTextIcon}
@@ -616,7 +672,20 @@ function PurchaseDetail({ id, onClose }) {
               'Accounting period',
               `${n.pName(n.pOf(d))} (${fmtDate(n.pRange(n.pOf(d)).start)} – ${fmtDate(n.pRange(n.pOf(d)).end)})`,
             ],
-            ['Funded by', n.contractLabel(d.fund)],
+            ['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—'],
+            ...(d.range?.over?.length
+              ? [
+                  [
+                    'Price range',
+                    <Badge tone={d.range.status === 'approved' ? 'ok' : 'warn'}>
+                      Above max · {d.range.status === 'approved' ? 'approved' : 'waiting for approval'}
+                    </Badge>,
+                  ],
+                  ['Reason', d.range.reason],
+                ]
+              : d.range?.below?.length
+                ? [['Price range', <Badge tone="warn">Below min</Badge>]]
+                : []),
             ['Goods received on', d.receivedOn ? fmtDate(d.receivedOn) : '— not yet'],
             ['Seller ID (KYC)', m.idno || '—'],
           ]}
@@ -735,23 +804,14 @@ function PurchaseDetail({ id, onClose }) {
         okText="Cancel bill"
         tone="danger"
         hint="Records are never deleted — the bill stays in the book marked cancelled."
-        onOk={(e) =>
-          act(
-            (t) => cancelPurchase(t, d.id, e),
-            {
-              action: 'Cancelled purchase bill',
-              ref: d.id,
-              detail: e,
-            },
-            'Bill cancelled'
-          ) && u(false)
-        }
+        onOk={(e) => change('cancelPurchase', { id: d.id, reason: e }, { ref: d.id, okMessage: 'Bill cancelled' }) && u(false)}
       />
     </Modal>
   );
 }
 export function PurchasesPage() {
   let { c: e, S: t, user, month } = useStore();
+  let teamName = (id) => teamsOf(t.settings).find((x) => x.id === id)?.name || '';
   let [i, a] = useFilterParam('all');
   let [o, s] = useState('');
   let [c, l] = useState('');
@@ -857,7 +917,7 @@ export function PurchasesPage() {
                     'Phone',
                     'Items',
                     'Staff',
-                    'Funded by',
+                    'Team',
                     'Total',
                     'Paid',
                     'Balance',
@@ -870,7 +930,7 @@ export function PurchasesPage() {
                     e.C(t.contact).phone,
                     t.lines.map((t) => e.uname(e.U(t))).join(' | '),
                     e.staffName(t.staff),
-                    e.contractLabel(t.fund),
+                    teamName(t.team),
                     t.total,
                     e.pbPaid(t),
                     e.pbDue(t),
@@ -969,9 +1029,18 @@ export function PurchasesPage() {
                 render: (t) => e.staffName(t.staff),
               },
               {
-                key: 'fund',
-                label: 'Funded by',
-                render: (t) => <span className="text-[12px]">{e.contractLabel(t.fund)}</span>,
+                key: 'team',
+                label: 'Team',
+                render: (t) => (
+                  <span className="text-[12px]">
+                    {teamName(t.team) || '—'}
+                    {t.range?.over?.length > 0 && (
+                      <Badge tone={t.range.status === 'approved' ? 'muted' : 'warn'} className="ml-1">
+                        Above range
+                      </Badge>
+                    )}
+                  </span>
+                ),
               },
               {
                 key: 'total',

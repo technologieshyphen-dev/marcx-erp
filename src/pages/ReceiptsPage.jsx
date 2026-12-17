@@ -32,7 +32,7 @@ import { PAY_MODES } from '../lib/constants.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { downloadCsv, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
-function DealerReceiptForm({ dealer, onClose }) {
+export function DealerReceiptForm({ dealer, onClose }) {
   let { S, c: r, act } = useStore();
   let a = S.contacts.filter((e) => e.types.includes('dealer') || e.types.includes('customer'));
   let [o, s] = useState({

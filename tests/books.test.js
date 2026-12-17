@@ -259,3 +259,14 @@ test('M2/M5: stock ageing buckets, fast movers, follow-ups', () => {
   assert.equal(s.followups[0].status, 'done');
   assert.ok(pb);
 });
+
+test('v8 upgrade: Rifan becomes Partner / Admin only while Hawas stays super admin', async () => {
+  const { migrate } = await import('../src/lib/migrate.js');
+  const a = migrate({ version: 7, settings: {}, users: [{ id: 'U1', name: 'Hawaz', role: 'owner', active: true }, { id: 'U2', name: 'Rifan', username: 'rifan', role: 'owner', active: true }, { id: 'U3', name: 'Nimisha', role: 'staff', active: true }], audit: [] });
+  assert.deepEqual(a.users.map((u) => u.role), ['owner', 'admin', 'staff']);
+  assert.equal(a.users[2].team, 'retail');
+  assert.equal(a.version, 8);
+  // Rifan alone as owner is never demoted
+  const b = migrate({ version: 7, settings: {}, users: [{ id: 'U2', name: 'Rifan', role: 'owner', active: true }], audit: [] });
+  assert.equal(b.users[0].role, 'owner');
+});

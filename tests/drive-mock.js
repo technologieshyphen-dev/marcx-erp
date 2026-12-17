@@ -30,7 +30,8 @@ export async function startDriveMock() {
     const url = new URL(req.url, 'http://x');
     const chunks = [];
     for await (const c of req) chunks.push(c);
-    const raw = Buffer.concat(chunks).toString('utf8');
+    const rawBuf = Buffer.concat(chunks);
+    const raw = rawBuf.toString('utf8');
     calls.push(`${req.method} ${url.pathname}`);
     const json = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -72,10 +73,17 @@ export async function startDriveMock() {
       return json(200, pub(f));
     }
     if (url.pathname === '/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'multipart') {
+      // binary-safe: latin1 maps every byte to one character and back
       const boundary = req.headers['content-type'].match(/boundary=(.+)$/)[1];
-      const parts = raw.split(`--${boundary}`).slice(1, -1).map((p) => p.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, ''));
-      const meta = JSON.parse(parts[0]);
-      const f = { id: `f${++seq}`, ...meta, parents: meta.parents || [], content: parts[1], modifiedTime: new Date().toISOString() };
+      const parts = rawBuf
+        .toString('latin1')
+        .split(`--${boundary}`)
+        .slice(1, -1)
+        .map((p) => p.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, ''));
+      const meta = JSON.parse(Buffer.from(parts[0], 'latin1').toString('utf8'));
+      const bytes = Buffer.from(parts[1], 'latin1');
+      const text = /json|text|csv/.test(meta.mimeType || '');
+      const f = { id: `f${++seq}`, ...meta, parents: meta.parents || [], content: text ? bytes.toString('utf8') : bytes, modifiedTime: new Date().toISOString() };
       files.set(f.id, f);
       return json(200, pub(f));
     }
@@ -83,7 +91,7 @@ export async function startDriveMock() {
     if (m && req.method === 'PATCH') {
       const f = files.get(m[1]);
       if (!f) return json(404, { error: { message: 'File not found' } });
-      f.content = raw;
+      f.content = /json|text|csv/.test(String(req.headers['content-type'])) ? raw : rawBuf;
       f.modifiedTime = new Date().toISOString();
       return json(200, pub(f));
     }

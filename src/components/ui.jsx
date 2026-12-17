@@ -13,6 +13,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import { Fragment, cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { downloadRows, tableRows } from '../lib/xlsx.js';
 import { TODAY, daysBetween, inr } from '../lib/format.js';
 import { periodDays, periodLabelLong, periodName, periodShort, periodSpan } from '../lib/periods.js';
@@ -352,6 +353,8 @@ export function DataTable({
   let d = columns.find((e) => e.mobile === 'amount');
   let f = columns.find((e) => e.mobile === 'badge');
   let p = columns.filter((e) => !e.mobile && e.label);
+  // Unlabelled columns are row actions (buttons): on phones they sit under the row, not inside it.
+  let acts = columns.filter((e) => e.mobile === 'actions' || (!e.mobile && !e.label && e !== l));
   return (
     <>
       {exportName && <TableExport name={exportName} tableRef={tableRef} />}
@@ -462,6 +465,13 @@ export function DataTable({
                 </dl>
               )}
             </button>
+            {acts.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 empty:hidden" onClick={(ev) => ev.stopPropagation()}>
+                {acts.map((t) => (
+                  <Fragment key={t.key}>{c(t, e)}</Fragment>
+                ))}
+              </div>
+            )}
             {expanded?.(e) && <div className="mt-2">{expanded(e)}</div>}
           </li>
         ))}
@@ -543,23 +553,30 @@ export function Steps({ steps, at, reached }) {
     </ol>
   );
 }
+// Open dialogs form a stack: Escape closes only the top one; the page scrolls again when the last closes.
+const openDialogs = [];
 function useEscape(e, t) {
   useEffect(() => {
     if (!e) {
       return;
     }
-    let n = (e) => e.key === 'Escape' && t();
+    let me = { close: t };
+    openDialogs.push(me);
+    let n = (ev) => ev.key === 'Escape' && openDialogs[openDialogs.length - 1] === me && me.close();
     window.addEventListener('keydown', n);
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', n);
-      document.body.style.overflow = '';
+      openDialogs.splice(openDialogs.indexOf(me), 1);
+      if (!openDialogs.length) document.body.style.overflow = '';
     };
   }, [e, t]);
 }
+/** Dialogs are drawn on <body> so a sheet opened from inside another dialog still covers the whole screen. */
+const toBody = (node) => (typeof document === 'undefined' ? node : createPortal(node, document.body));
 export function Modal({ open, onClose, title, sub, children, footer, wide, badge }) {
   useEscape(open, onClose);
-  return open ? (
+  return open ? toBody(
     <div
       className="fixed inset-0 z-50"
       role="dialog"
@@ -601,20 +618,20 @@ export function Modal({ open, onClose, title, sub, children, footer, wide, badge
 }
 export function Sheet({ open, onClose, title, children, footer }) {
   useEscape(open, onClose);
-  return open ? (
+  return open ? toBody(
     <div
       className="fixed inset-0 z-[60] grid place-items-end p-0 sm:place-items-center sm:p-4"
       role="dialog"
       aria-modal="true"
     >
       <div className="absolute inset-0 animate-fade-in bg-[#070b1d]/55" onClick={onClose} />
-      <div className="relative w-full animate-fade-up rounded-t-3xl bg-surface shadow-lift sm:max-w-md sm:rounded-3xl">
-        <header className="flex items-center justify-between gap-3 px-5 pt-5">
+      <div className="relative flex max-h-[92dvh] w-full animate-fade-up flex-col rounded-t-3xl bg-surface shadow-lift sm:max-w-md sm:rounded-3xl">
+        <header className="flex shrink-0 items-center justify-between gap-3 px-5 pt-5">
           <h2 className="text-[16px] font-bold">{title}</h2>
           <Button variant="ghost" size="icon-sm" icon={XIcon} onClick={onClose} aria-label="Close" />
         </header>
-        <div className="px-5 py-4">{children}</div>
-        {footer && <footer className="pb-safe flex justify-end gap-2 px-5 pt-1">{footer}</footer>}
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer && <footer className="pb-safe flex shrink-0 flex-wrap justify-end gap-2 border-t border-line px-5 pt-3">{footer}</footer>}
       </div>
     </div>
   ) : null;

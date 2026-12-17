@@ -84,7 +84,7 @@ test('MCP: initialize, list tools, read and draft', async () => {
   assert.equal(srch.body.result.structuredContent.items.length, 1);
   const ex = await call('export_report', { report: 'sales' });
   assert.equal(ex.body.result.isError, false, ex.body.result.content[0].text);
-  assert.equal(s0.version, 7);
+  assert.equal(s0.version, 8);
 });
 
 test('MCP v3: units_without_bill and attach_purchase_document', async () => {

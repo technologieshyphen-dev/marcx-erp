@@ -423,7 +423,7 @@ export function StoreProvider({ children }) {
   const restoreBackup = useCallback(
     async (pack) => {
       const data = pack?.format === 'MARCX_ERP_BACKUP' ? pack.data : pack;
-      if (!data || !(data.version >= 5 && data.version <= 7) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active)) {
+      if (!data || !(data.version >= 5 && data.version <= 8) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active)) {
         throw new Error('Not a compatible MARCX data snapshot.');
       }
       if (modeRef.current === 'server') {

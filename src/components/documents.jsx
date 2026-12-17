@@ -16,16 +16,39 @@ export function BillBadge({ unit, short }) {
   return <Badge tone={BILL_TONE[st]}>{short ? { received: 'Bill ✓', pending: 'Bill pending', none: 'No bill' }[st] : BILL_STATUS[st]}</Badge>;
 }
 
-/** Small preview that loads the photo only when it is on screen. */
+// Photos just uploaded from this phone are shown at once (the server learns about them at the next sync).
+const localPreviews = new Map();
+/** Opens a document: the just-uploaded copy if we have it, otherwise from the server (retrying while it syncs). */
+async function openUrl(fileId, tries = 1) {
+  if (localPreviews.has(fileId)) return localPreviews.get(fileId);
+  for (let i = 0; ; i++) {
+    try {
+      return await docUrl(fileId);
+    } catch (e) {
+      if (i >= tries - 1) throw e;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
+
+/** Small preview of a photo. */
 function Thumb({ doc }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
     let url = '';
+    let alive = true;
     if (doc.mime?.startsWith('image/'))
-      docUrl(doc.fileId)
-        .then((u) => setSrc((url = u)))
+      openUrl(doc.fileId, 4)
+        .then((u) => {
+          if (!alive) return;
+          if (!localPreviews.has(doc.fileId)) url = u;
+          setSrc(u);
+        })
         .catch(() => {});
-    return () => url && URL.revokeObjectURL(url);
+    return () => {
+      alive = false;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [doc.fileId, doc.mime]);
   return (
     <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-surface2 ring-1 ring-line">
@@ -47,7 +70,12 @@ export function AddDocSheet({ pb, unit, onClose, defaultType = 'bill' }) {
     setBusy(true);
     try {
       const up = [];
-      for (const file of files) up.push(await api.uploadDoc({ pb, ...(await prepareBill(file)) }));
+      for (const file of files) {
+        const prepared = await prepareBill(file);
+        const saved = await api.uploadDoc({ pb, ...prepared });
+        localPreviews.set(saved.id, `data:${prepared.mime};base64,${prepared.data}`);
+        up.push(saved);
+      }
       const ok = act(
         (s) => up.forEach((file) => addDocument(s, { pb, unit: f.unit, type: f.type, file, note: f.note, original: f.original, warrantyTill: f.warrantyTill }, user)),
         { action: 'Added purchase document', ref: pb, detail: `${DOC_TYPES[f.type]} · ${up.map((x) => x.name).join(', ')}${f.unit ? ` · ${c.U(f.unit)?.serial}` : ''}` },
@@ -133,9 +161,15 @@ export function DocsPanel({ pb, unit, compact }) {
   const units = (unit ? [unit] : purchase?.lines || []).map((u) => c.U(u)).filter(Boolean);
   const canAdd = !!purchase?.contact || ['owner', 'admin', 'accountant', 'ops'].includes(user.role);
   const open = async (d) => {
+    const w = window.open('', '_blank');
     try {
-      window.open(await docUrl(d.fileId), '_blank');
+      const url = await openUrl(d.fileId, 3);
+      if (w) {
+        if (url.startsWith('data:')) w.document.write(`<title>${DOC_TYPES[d.type]}</title><img src="${url}" style="max-width:100%">`);
+        else w.location.href = url;
+      }
     } catch (e) {
+      w?.close();
       toast(e.message, 'neg');
     }
   };

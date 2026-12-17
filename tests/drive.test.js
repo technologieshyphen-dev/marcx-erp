@@ -109,7 +109,9 @@ test('an Excel copy is kept in the Drive folder', async () => {
 
 test('seller bill photos go to the Drive folder "Documents" and come back only through the app', async () => {
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'purchases', id: 'PBD', record: { id: 'PBD', date: '2026-12-10', contact: 'K', lines: [], total: 1, staff: 'S1', status: 'received' } }] }, token);
-  const up = await api.call('POST', '/documents', { pb: 'PBD', mime: 'image/png', data: Buffer.from('fake-png').toString('base64') }, token);
+  // every byte value, so any text conversion on the way would show
+  const original = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 37) % 256));
+  const up = await api.call('POST', '/documents', { pb: 'PBD', mime: 'image/png', data: original.toString('base64') }, token);
   assert.equal(up.status, 200, JSON.stringify(up.body));
   const docsFolder = [...drive.files.values()].find((f) => f.name === 'Documents');
   assert.ok(docsFolder, 'Documents sub-folder created');
@@ -117,5 +119,7 @@ test('seller bill photos go to the Drive folder "Documents" and come back only t
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'docs', id: 'DD1', record: { id: 'DD1', pb: 'PBD', type: 'bill', fileId: up.body.id, status: 'ok' } }] }, token);
   const res = await fetch(`${api.base}/documents/${up.body.id}`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(res.status, 200);
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(original), 'the photo comes back byte for byte');
+  assert.equal(res.headers.get('content-type'), 'image/png');
   assert.equal((await fetch(`${api.base}/documents/${up.body.id}`)).status, 401);
 });

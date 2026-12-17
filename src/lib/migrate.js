@@ -4,7 +4,7 @@
 import { DEFAULT_TEAMS } from './access.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './periods.js';
 
-export const DATA_VERSION = 7;
+export const DATA_VERSION = 8;
 
 export const DEFAULT_PARTNERS = [
   { id: 'P-RIFAN', name: 'Rifan', share: 40 },
@@ -16,6 +16,7 @@ const first = (s) => String(s || '').trim().toLowerCase().split(/[\s(]/)[0];
 
 export function migrate(state) {
   if (!state || (state.version || 0) >= DATA_VERSION) return state;
+  if ((state.version || 0) >= 7) return migrateV8(state);
   if ((state.version || 0) >= 6) return migrateV7(state);
   const s = state;
   const rules = s.settings?.periodRules || DEFAULT_PERIOD_RULES;
@@ -96,6 +97,31 @@ function migrateV7(s) {
   if (!s.settings.locations?.length) s.settings.locations = ['Office', 'Godown', 'In transit to Chennai', 'With dealer (on approval)', 'Damaged / Repair'];
   if (!s.settings.stockDays || s.settings.stockDays > 15) s.settings.stockDays = 15;
   if (s.settings.billRequiredAbove == null) s.settings.billRequiredAbove = 0;
+  s.version = 7;
+  return migrateV8(s);
+}
+
+//  v7 → v8: roles as agreed — Hawas super admin (owner), Rifan partner / admin. Only when another active
+//           owner remains, so nobody is ever left without a super admin. Staff logins get a team.
+function migrateV8(s) {
+  const first = (x) => String(x || '').trim().toLowerCase().split(/[\s(]/)[0];
+  const isRifan = (u) => first(u.name) === 'rifan' || first(u.username) === 'rifan';
+  const owners = (s.users || []).filter((u) => u.role === 'owner' && u.active !== false);
+  const rifan = owners.filter(isRifan);
+  if (rifan.length && owners.length > rifan.length) {
+    rifan.forEach((u) => (u.role = 'admin'));
+    (s.audit ||= []).unshift({
+      id: `L-v8-${Date.now().toString(36)}`,
+      at: new Date().toISOString(),
+      user: 'System (upgrade)',
+      action: 'Changed role',
+      ref: rifan.map((u) => u.name).join(', '),
+      detail: 'Owner → Partner / Admin (as agreed: Hawas super admin, Rifan partner / admin)',
+    });
+  }
+  (s.users || []).forEach((u) => {
+    if (u.role === 'staff' && !u.team) u.team = 'retail';
+  });
   s.version = DATA_VERSION;
   return s;
 }

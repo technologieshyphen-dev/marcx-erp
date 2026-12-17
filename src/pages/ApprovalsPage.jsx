@@ -44,6 +44,26 @@ export function ChangeDiff({ before, after }) {
   );
 }
 
+/** What a draft made through Claude will post. */
+function DraftView({ r }) {
+  const a = r.args?.args || {};
+  const rows = Object.entries(a).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length));
+  return (
+    <div className="text-[12.5px]">
+      <b className="block text-[13px]">Draft from Claude · {r.args?.draft}</b>
+      <p className="text-muted">{r.summary}</p>
+      <dl className="mt-2 grid grid-cols-[140px_1fr] gap-x-3 gap-y-1">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-muted">{k}</dt>
+            <dd className="break-words font-mono text-[11.5px]">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 export function ApprovalsPage() {
   const { S, user, act } = useStore();
   const admin = isApprover(user);
@@ -93,19 +113,24 @@ export function ApprovalsPage() {
             expanded={(r) =>
               open === r.id && (
                 <div className="grid gap-3 rounded-xl bg-surface2 p-3 md:grid-cols-[1fr_auto]">
-                  <ChangeDiff before={r.before} after={r.after} />
+                  {r.action === 'confirmDraft' ? <DraftView r={r} /> : <ChangeDiff before={r.before} after={r.after} />}
                   <div className="flex flex-wrap items-start gap-2 md:flex-col">
-                    {r.status === 'pending' && admin && (
+                    {r.status === 'pending' && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
                       <>
                         <Button variant="ok" icon={CheckIcon} onClick={(e) => (e.stopPropagation(), decide(r, true))}>
-                          Approve
+                          {r.action === 'confirmDraft' ? 'Confirm & post' : 'Approve'}
                         </Button>
-                        <Button variant="secondary" icon={XIcon} className="text-neg" onClick={(e) => (e.stopPropagation(), setRejecting(r))}>
-                          Reject
+                        <Button
+                          variant="secondary"
+                          icon={XIcon}
+                          className="text-neg"
+                          onClick={(e) => (e.stopPropagation(), r.action === 'confirmDraft' && r.by === user.id ? decide(r, false, 'Discarded') : setRejecting(r))}
+                        >
+                          {r.action === 'confirmDraft' ? 'Discard' : 'Reject'}
                         </Button>
                       </>
                     )}
-                    {r.status === 'pending' && r.by === user.id && (
+                    {r.status === 'pending' && r.by === user.id && r.action !== 'confirmDraft' && (
                       <Button
                         variant="ghost"
                         icon={Undo2Icon}

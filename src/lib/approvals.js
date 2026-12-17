@@ -63,9 +63,12 @@ export function requestChange(state, { action, args, ref, summary }, user) {
 
 /** Approve (runs the action now) or reject a pending request. Only admins. */
 export function decideChange(state, { id, approve, comment }, user) {
-  assert(isApprover(user), 'Only Hawas (super admin) or an admin can approve');
   const r = byId(state.changes, id);
   assert(r && r.status === 'pending', 'This request is not pending any more');
+  // A draft made through Claude is confirmed (or discarded) by the person who made it, or an admin.
+  const ownDraft = r.action === 'confirmDraft' && r.by === user?.id;
+  assert(isApprover(user) || ownDraft, 'Only Hawas (super admin) or an admin can approve');
+  if (!approve && ownDraft && !comment) comment = 'Discarded';
   if (approve) REQUESTS[r.action].run(state, { ...r.args, approvedBy: user.name });
   else assert(String(comment || '').trim().length >= 2, 'Write why it is rejected');
   Object.assign(r, {

@@ -205,6 +205,7 @@ function authorizeChange(user, op, existing) {
     return;
   }
   if (existing?.by === user.id && existing.status === 'pending' && rec.status === 'withdrawn') return;
+  if (existing?.by === user.id && existing.status === 'pending' && existing.action === 'confirmDraft' && ['approved', 'rejected'].includes(rec.status)) return;
   throw httpError(403, 'Only Hawas or Rifan can approve or reject a request');
 }
 

@@ -13,6 +13,7 @@ import { getStorage, resetStorage } from './storage.js';
 import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
+import { mcpRoutes } from './mcp.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -25,10 +26,12 @@ function send(res, status, body) {
 }
 
 async function readBody(req) {
+  const form = String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded');
+  const parse = (raw) => (form ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw));
   if (req.body !== undefined && req.body !== null && !(req.body instanceof Uint8Array)) {
-    return typeof req.body === 'string' ? (req.body ? JSON.parse(req.body) : {}) : req.body;
+    return typeof req.body === 'string' ? (req.body ? parse(req.body) : {}) : req.body;
   }
-  if (req.body instanceof Uint8Array) return req.body.length ? JSON.parse(Buffer.from(req.body).toString('utf8')) : {};
+  if (req.body instanceof Uint8Array) return req.body.length ? parse(Buffer.from(req.body).toString('utf8')) : {};
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -39,7 +42,7 @@ async function readBody(req) {
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
+    return parse(raw);
   } catch {
     throw httpError(400, 'Body must be JSON');
   }
@@ -71,7 +74,7 @@ async function currentUser(req, r) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   const session = verifyToken(token);
-  if (!session) throw httpError(401, 'Your session has ended. Please sign in again.');
+  if (!session || (session.typ && session.typ !== 'access')) throw httpError(401, 'Your session has ended. Please sign in again.');
   const user = (await r.users()).find((u) => u.id === session.uid);
   if (!user || !user.active) throw httpError(401, 'This login is switched off.');
   return user;
@@ -114,6 +117,49 @@ async function useChallenge(r, id, code, purpose) {
   delete auth.challenges[id];
   await r.storage.write('auth', auth);
   return ch;
+}
+
+/**
+ * Password check shared by the app sign-in and the Claude (OAuth) sign-in: lockout after 5 wrong
+ * passwords, e-mailed code for owners / admins / accountant when two-step is on.
+ * Returns { user, state, rev } or { twoStep, challenge, sentTo, role }.
+ */
+async function checkLogin(r, login, password) {
+  const { state, rev } = await r.loadState();
+  const needle = String(login || '').trim().toLowerCase();
+  const user = (state.users || []).find((u) =>
+    [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
+  );
+  if (!user) throw httpError(401, 'No user with that username, email or mobile');
+  if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
+  // Too many wrong passwords lock the login for a while (stops password guessing).
+  const auth = (await r.storage.read('auth')) || { challenges: {} };
+  const fail = auth.fails?.[user.id];
+  if (fail?.until > Date.now()) {
+    const mins = Math.ceil((fail.until - Date.now()) / 60_000);
+    throw httpError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or ask an owner to reset your password.`);
+  }
+  if (!safeEqual(hashPassword(String(password || '')), user.pass)) {
+    auth.fails = auth.fails || {};
+    const count = (fail && fail.until <= Date.now() && fail.count >= LOCK_AFTER ? 0 : fail?.count || 0) + 1;
+    auth.fails[user.id] = { count, until: count >= LOCK_AFTER ? Date.now() + LOCK_MS : 0 };
+    await r.storage.write('auth', auth);
+    const left = LOCK_AFTER - count;
+    throw httpError(401, left > 0 ? `Wrong password (${left} tr${left === 1 ? 'y' : 'ies'} left)` : 'Too many wrong passwords. This login is locked for 15 minutes.');
+  }
+  if (fail) {
+    delete auth.fails[user.id];
+    await r.storage.write('auth', auth);
+  }
+  // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
+  const twoStep = state.settings?.twoStep && ['owner', 'admin', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
+  if (twoStep) {
+    if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
+    const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
+    await sendMail({ to: user.email, ...codeMail(code, { company: state.settings.company }) });
+    return { twoStep: true, challenge: id, sentTo: maskEmail(user.email), role: user.role };
+  }
+  return { user, state, rev };
 }
 
 function session(user, state, rev) {
@@ -194,7 +240,14 @@ const routes = [
         const storage = await getStorage();
         const info = await storage.info();
         out.folder = { name: info.folderName, link: info.folderLink };
-        out.needsSetup = !(await storage.read('meta'));
+        const meta = await storage.read('meta');
+        out.needsSetup = !meta;
+        if (meta && (meta.version || 0) < DATA_VERSION) {
+          // One-time upgrade of the stored book (a backup copy is saved first).
+          await new Repo(storage).loadState();
+          out.upgraded = true;
+        }
+        out.dataVersion = meta ? Math.max(meta.version || 0, out.upgraded ? DATA_VERSION : 0) : null;
         if (!out.needsSetup) {
           const xl = await storage.binaryInfo(EXCEL_NAME).catch(() => null);
           out.excel = xl || { creating: true };
@@ -295,42 +348,9 @@ const routes = [
 
   ['POST', '/auth/login', async ({ body }) => {
     const r = await repo();
-    const { state, rev } = await r.loadState();
-    const needle = String(body.login || '').trim().toLowerCase();
-    const user = (state.users || []).find((u) =>
-      [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
-    );
-    if (!user) throw httpError(401, 'No user with that username, email or mobile');
-    if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
-    // Too many wrong passwords lock the login for a while (stops password guessing).
-    const auth = (await r.storage.read('auth')) || { challenges: {} };
-    const fail = auth.fails?.[user.id];
-    if (fail?.until > Date.now()) {
-      const mins = Math.ceil((fail.until - Date.now()) / 60_000);
-      throw httpError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or ask an owner to reset your password.`);
-    }
-    if (!safeEqual(hashPassword(String(body.password || '')), user.pass)) {
-      auth.fails = auth.fails || {};
-      const count = (fail && fail.until <= Date.now() && fail.count >= LOCK_AFTER ? 0 : fail?.count || 0) + 1;
-      auth.fails[user.id] = { count, until: count >= LOCK_AFTER ? Date.now() + LOCK_MS : 0 };
-      await r.storage.write('auth', auth);
-      const left = LOCK_AFTER - count;
-      throw httpError(401, left > 0 ? `Wrong password (${left} tr${left === 1 ? 'y' : 'ies'} left)` : 'Too many wrong passwords. This login is locked for 15 minutes.');
-    }
-    if (fail) {
-      delete auth.fails[user.id];
-      await r.storage.write('auth', auth);
-    }
-    // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
-    const twoStep =
-      state.settings?.twoStep && ['owner', 'admin', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
-    if (twoStep) {
-      if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
-      const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
-      await sendMail({ to: user.email, ...codeMail(code, { company: state.settings.company }) });
-      return { twoStep: true, challenge: id, sentTo: maskEmail(user.email), role: user.role };
-    }
-    return session(user, state, rev);
+    const out = await checkLogin(r, body.login, body.password);
+    if (out.twoStep) return out;
+    return session(out.user, out.state, out.rev);
   }],
 
   // Owner account recovery with the site's SETUP_KEY (only the site admin can read it in Vercel).
@@ -536,6 +556,16 @@ const routes = [
   }],
 ];
 
+routes.push(
+  ...mcpRoutes({
+    repo,
+    checkLogin,
+    useChallenge,
+    currentUserFromToken: async (req) => currentUser(req, await repo()),
+    httpError,
+  })
+);
+
 const compiled = routes.map(([method, pattern, fn]) => {
   const keys = [];
   const re = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)'))}/?$`);
@@ -583,7 +613,19 @@ export async function handle(req, res) {
         res.setHeader('Cache-Control', 'no-store');
         return res.end();
       }
-      if (out && out.status && out.body) return send(res, out.status, out.body);
+      if (out && out.html) {
+        res.statusCode = out.status || 200;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Frame-Options', 'DENY');
+        return res.end(out.html);
+      }
+      if (out && out.headers) for (const [k, v] of Object.entries(out.headers)) res.setHeader(k, v);
+      if (out && out.status === 202 && out.body === null) {
+        res.statusCode = 202;
+        return res.end();
+      }
+      if (out && out.status && 'body' in out) return send(res, out.status, out.body);
       return send(res, 200, out);
     }
     throw httpError(matchedPath ? 405 : 404, matchedPath ? 'Method not allowed' : `No API route ${path}`);

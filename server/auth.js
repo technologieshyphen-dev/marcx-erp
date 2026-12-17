@@ -37,3 +37,15 @@ export function safeEqual(a, b) {
   const y = Buffer.from(String(b || ''));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
+
+/** Signed short data (OAuth codes, client ids, refresh tokens). typ keeps them from being used as sessions. */
+export function signData(data, ttlMs) {
+  const payload = Buffer.from(JSON.stringify({ ...data, iat: Date.now(), exp: Date.now() + ttlMs })).toString('base64url');
+  return `${payload}.${sign(payload)}`;
+}
+export const readData = verifyToken;
+
+/** Session token for a Claude connection (typ access, shorter life). */
+export function issueAccessToken(user, extra = {}, ttlMs = 3600_000) {
+  return signData({ uid: user.id, role: user.role, typ: 'access', ...extra }, ttlMs);
+}

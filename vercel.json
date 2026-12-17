@@ -4,11 +4,26 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.js": { "maxDuration": 30 }
+    "api/index.js": {
+      "maxDuration": 30
+    }
   },
   "rewrites": [
-    { "source": "/api", "destination": "/api/index?__path=" },
-    { "source": "/api/:path*", "destination": "/api/index?__path=:path*" },
-    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+    {
+      "source": "/.well-known/:path*",
+      "destination": "/api/index?__path=.well-known/:path*"
+    },
+    {
+      "source": "/api",
+      "destination": "/api/index?__path="
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__path=:path*"
+    },
+    {
+      "source": "/((?!api/|assets/|\\.well-known/).*)",
+      "destination": "/index.html"
+    }
   ]
 }

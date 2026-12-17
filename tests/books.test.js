@@ -178,3 +178,15 @@ test('F: an advance is used on the next invoice automatically', () => {
   assert.equal(c.ledger(k).advance, 0);
   assert.equal(c.balanceCheck().difference, 0);
 });
+
+test('J: a draft made via Claude posts only when its maker confirms it', async () => {
+  const { decideChange: decide } = await import('../src/lib/approvals.js');
+  const s = book();
+  const args = { draft: 'createPurchase', by: 'USR2', reason: 'Entered via Claude — confirm to post', args: { date: day(1), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'MCP1', cond: 'Used', price: 25800 }], payNow: 0 } };
+  requestChange(s, { action: 'confirmDraft', args, ref: 'Shibin' }, staffUser);
+  assert.equal(s.purchases.length, 0);
+  assert.throws(() => decide(s, { id: s.changes[0].id, approve: true }, { id: 'OTHER', role: 'staff', active: true }), /approve/);
+  decide(s, { id: s.changes[0].id, approve: true }, staffUser);
+  assert.equal(s.purchases.length, 1);
+  assert.equal(s.units.find((u) => u.serial === 'MCP1').status, 'in_stock');
+});

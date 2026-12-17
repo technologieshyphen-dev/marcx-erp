@@ -167,6 +167,21 @@ export function SettingsPage() {
               {l('expenseLimit', 'Expense approval above ₹', '0 = no approval needed', 'number')}
             </div>
           </Card>
+          <Card title="Claude (AI) connection" icon={ShieldCheckIcon}>
+            <div className="flex flex-col gap-2 text-[13px]">
+              <p>
+                Work by chat: “add purchase: Daikin 1 ton 3 star from Shibin Kannur ₹25,800 cash”, “Hbbb pending?”, “export this month&apos;s sales”.
+              </p>
+              <ol className="list-decimal pl-5 text-muted">
+                <li>In Claude: Settings → Connectors → Add custom connector.</li>
+                <li>
+                  Paste this URL: <b className="select-all font-mono text-ink">{window.location.origin}/api/mcp</b>
+                </li>
+                <li>Sign in with your MARCX login. Claude can do only what your role can do.</li>
+              </ol>
+              <Hint>Everything Claude enters waits as a draft (Approvals → Confirm & post) or a proforma. The audit log marks it “via Claude”.</Hint>
+            </div>
+          </Card>
           <Card title="Security" icon={ShieldCheckIcon}>
             <div className="flex flex-col gap-3">
               {mailOff && (

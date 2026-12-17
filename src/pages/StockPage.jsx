@@ -1,5 +1,6 @@
 import {
   BoxesIcon,
+  MapPinIcon,
   DownloadIcon,
   LaptopIcon,
   PackageCheckIcon,
@@ -32,7 +33,9 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { can, seesCost } from '../lib/access.js';
-import { markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
+import { locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
+import { BillBadge, DocsPanel } from '../components/documents.jsx';
+import { ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList } from '../components/unitExtras.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { fmtDate, inr } from '../lib/format.js';
@@ -82,12 +85,17 @@ function SendToDealerDialog({ unit, onClose }) {
   );
 }
 function UnitDetail({ id, onClose, onSend }) {
-  let { c: r, act, user } = useStore();
+  let { c: r, S: st, act, user } = useStore();
   let o = useNavigate();
   let s = r.U(id);
   let c = r.P(s.pb);
   let l = s.sale ? r.SL(s.sale) : null;
   let u = can(user, 'stock', 'full');
+  let [tab, setTab] = useState('details');
+  let [qc, setQc] = useState(false);
+  let [move, setMove] = useState(false);
+  let canWork = u || can(user, 'purchases', 'own');
+  let ob = r.originalBill(s);
   return (
     <Modal
       open
@@ -149,12 +157,61 @@ function UnitDetail({ id, onClose, onSend }) {
         )
       }
     >
+      <Tabs
+        value={tab}
+        onChange={setTab}
+        items={[
+          ['details', 'Details'],
+          ['docs', 'Documents', r.docsOf(s.pb, s.id).length],
+          ['qc', 'Checklist'],
+          ['repair', 'Repairs', (st.jobs || []).filter((j) => j.unit === s.id && j.status !== 'cancelled').length],
+          ['moves', 'Location'],
+        ]}
+      />
+      {tab === 'docs' && <DocsPanel pb={s.pb} unit={s.id} compact />}
+      {tab === 'qc' && (
+        <div className="flex flex-col gap-3">
+          <ChecklistSummary unit={s} />
+          {canWork && (
+            <Button size="sm" variant="secondary" className="self-start" onClick={() => setQc(true)}>
+              {s.qc ? 'Edit checklist' : 'Fill checklist'}
+            </Button>
+          )}
+        </div>
+      )}
+      {tab === 'repair' && <JobsList unit={s} />}
+      {tab === 'moves' && (
+        <div className="flex flex-col gap-3">
+          <p className="text-[13px]">
+            Now at <b>{locationOf(s, st.settings)}</b>
+          </p>
+          <MovesList unit={s} />
+          {canWork && ['in_stock', 'damaged', 'incoming'].includes(s.status) && (
+            <Button size="sm" variant="secondary" icon={MapPinIcon} className="self-start" onClick={() => setMove(true)}>
+              Move
+            </Button>
+          )}
+        </div>
+      )}
+      {qc && <ChecklistSheet unit={s} onClose={() => setQc(false)} />}
+      {move && <MoveSheet unitIds={[s.id]} onClose={() => setMove(false)} />}
+      {tab === 'details' && (
+      <>
       <DefList
         rows={[
           ['Category · HSN', `${s.cat} · ${s.hsn}`],
           ['Condition', s.cond],
-          ['Agreed price', inr(s.price)],
-          ['Paid to seller', inr(r.unitPaid(s))],
+          ...(seesCost(user)
+            ? [
+                ['Agreed price', inr(s.price)],
+                ['Paid to seller', inr(r.unitPaid(s))],
+                ...(r.repairCost(s.id) ? [['Repair cost added', inr(r.repairCost(s.id))]] : []),
+              ]
+            : []),
+          ['Location', locationOf(s, st.settings)],
+          ['Original bill', <BillBadge unit={s} />],
+          ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
+          ...(s.warrantyTill ? [['Warranty till', fmtDate(s.warrantyTill)]] : []),
           ['SKU', s.sku || '—'],
           ['Bought in period', r.pName(r.pOf(r.P(s.pb)))],
           ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
@@ -181,7 +238,10 @@ function UnitDetail({ id, onClose, onSend }) {
             Open sale invoice
           </Button>
         )}
+        <LabelButton units={[s]} />
       </div>
+      </>
+      )}
     </Modal>
   );
 }
@@ -194,7 +254,9 @@ export function StockPage() {
   let [d, f] = useState('');
   let [p, m] = useState('');
   let [h, g] = useState(null);
-  let [_, y] = useState('');
+  let [_, y] = useState(() => new URLSearchParams(window.location.search).get('unit') || '');
+  let [loc, setLoc] = useState('');
+  let [moving, setMoving] = useState(null);
   let b = can(user, 'stock', 'full');
   let x = {
     in_stock: t.units.filter((e) => e.status === 'in_stock'),
@@ -203,11 +265,13 @@ export function StockPage() {
     sold: t.units.filter((e) => e.status === 'sold'),
     damaged: t.units.filter((e) => e.status === 'damaged'),
     returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned' || e.status === 'sent_back'),
+    repair: t.units.filter((u) => (t.jobs || []).some((j) => j.unit === u.id && ['Pending', 'At shop'].includes(j.status))),
+    nobill: e.stockUnits().filter((u) => e.billStatusOf(u) !== 'received'),
   };
   let S = (x[a] || [])
     .filter((n) => {
       let r = e.P(n.pb);
-      if ((l && n.cat !== l) || (d && n.cond !== d)) {
+      if ((l && n.cat !== l) || (d && n.cond !== d) || (loc && locationOf(n, t.settings) !== loc)) {
         return false;
       }
       if (p && a !== 'sold') {
@@ -226,6 +290,7 @@ export function StockPage() {
         e.C(r.contact).name,
         e.staffName(r.staff),
         e.C(n.dealer).name,
+        ...e.docsOf(n.pb, n.id).flatMap((d) => [d.original?.billNo, d.original?.shop]),
       ]);
     })
     .sort((t, n) => e.unitAge(n) - e.unitAge(t));
@@ -331,7 +396,7 @@ export function StockPage() {
       </div>
       <Card>
         <div className="flex flex-col gap-3">
-          <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto]">
+          <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto_auto]">
             <SearchInput value={s} onChange={c} placeholder="Search model, IMEI, seller, staff, stock no…" />
             <Select
               value={l}
@@ -352,6 +417,7 @@ export function StockPage() {
                 ['old', `> ${t.settings.stockDays} days (old)`],
               ]}
             />
+            <Select value={loc} onChange={(e) => setLoc(e.target.value)} options={[['', 'All locations'], ...locationsOf(t.settings)]} />
           </div>
           <Tabs
             value={a}
@@ -362,9 +428,16 @@ export function StockPage() {
               ['incoming', 'Incoming · paid, not received', x.incoming.length],
               ['sold', 'Sold', x.sold.length],
               ['damaged', 'Damaged', x.damaged.length, 'neg'],
+              ['repair', 'In repair', x.repair.length],
+              ['nobill', 'No original bill', x.nobill.length, 'neg'],
               ['returned', 'Returned', x.returned.length],
             ]}
           />
+          {S.length > 0 && (
+            <div className="flex justify-end">
+              <LabelButton units={S.slice(0, 60)}>{`Print labels (${Math.min(S.length, 60)})`}</LabelButton>
+            </div>
+          )}
           <DataTable
             rows={S}
             exportName="stock"
@@ -403,6 +476,16 @@ export function StockPage() {
                 key: 'cond',
                 label: 'Condition',
                 render: (e) => e.cond,
+              },
+              {
+                key: 'loc',
+                label: 'Location · bill',
+                render: (n) => (
+                  <div className="flex flex-col items-start gap-1">
+                    <span className="text-[12px]">{locationOf(n, t.settings)}</span>
+                    <BillBadge unit={n} short />
+                  </div>
+                ),
               },
               {
                 key: 'from',
@@ -489,6 +572,9 @@ export function StockPage() {
                           Dealer
                         </Button>
                       )}
+                      {['in_stock', 'damaged'].includes(e.status) && (
+                        <Button size="sm" variant="ghost" icon={MapPinIcon} aria-label="Move" onClick={() => setMoving(e.id)} />
+                      )}
                       {e.status === 'damaged' && (
                         <Button
                           size="sm"
@@ -548,7 +634,8 @@ export function StockPage() {
         </div>
       </Card>
       {h && <SendToDealerDialog unit={h} onClose={() => g(null)} />}
-      {_ && (
+      {moving && <MoveSheet unitIds={[moving]} onClose={() => setMoving(null)} />}
+      {_ && e.U(_) && (
         <UnitDetail
           id={_}
           onClose={() => y('')}

@@ -24,7 +24,7 @@ export async function startDriveMock() {
     if (rest.replace(/\band\b/g, '').trim()) throw new Error('unsupported query part: ' + rest);
     return ok;
   };
-  const pub = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
+  const pub = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

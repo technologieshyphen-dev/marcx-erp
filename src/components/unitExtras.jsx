@@ -1,0 +1,291 @@
+// v3 · M1 checklist, M3 locations, M4 repair job cards, M7 labels — pieces used on the unit page.
+import { BanIcon, MapPinIcon, PrinterIcon, WrenchIcon } from 'lucide-react';
+import { useState } from 'react';
+import { JOB_STATUS, QC_ITEMS, locationOf, locationsOf, moveUnits, saveChecklist, saveJob } from '../lib/actions.js';
+import { seesCost } from '../lib/access.js';
+import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { useChange } from '../lib/useChange.js';
+import { useStore } from '../store.jsx';
+import { Badge, Button, DataTable, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, cx } from './ui.jsx';
+
+/** Read-only summary of the quality checklist (shown on the sale side too). */
+export function ChecklistSummary({ unit }) {
+  const q = unit?.qc;
+  if (!q) return <Hint>No quality checklist yet.</Hint>;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+      {QC_ITEMS.map(([k, label]) =>
+        q[k] == null ? null : (
+          <Badge key={k} tone={q[k] ? 'ok' : 'neg'}>
+            {q[k] ? '✓' : '✗'} {label}
+          </Badge>
+        )
+      )}
+      {q.damage && <Badge tone="warn">Damage: {q.damage}</Badge>}
+      <span className="text-[11.5px] text-muted">
+        {q.by} · {fmtDate(q.at?.slice(0, 10))}
+      </span>
+    </div>
+  );
+}
+
+export function ChecklistSheet({ unit, onClose }) {
+  const { act, user } = useStore();
+  const [checks, setChecks] = useState(() => Object.fromEntries(QC_ITEMS.map(([k]) => [k, unit.qc?.[k] ?? null])));
+  const [damage, setDamage] = useState(unit.qc?.damage || '');
+  const [note, setNote] = useState(unit.qc?.note || '');
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Quality check · ${unit.serial}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => act((s) => saveChecklist(s, { unit: unit.id, checks, damage, note }, user), { action: 'Saved quality checklist', ref: unit.serial }, 'Checklist saved') && onClose()}>Save checklist</Button>
+        </>
+      }
+    >
+      <div className="grid gap-2">
+        {QC_ITEMS.map(([k, label]) => (
+          <div key={k} className="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2">
+            <span className="text-[13.5px] font-semibold">{label}</span>
+            <Segmented
+              className="w-48"
+              value={checks[k] === true ? 'y' : checks[k] === false ? 'n' : '-'}
+              onChange={(v) => setChecks({ ...checks, [k]: v === 'y' ? true : v === 'n' ? false : null })}
+              options={[
+                ['y', 'Yes'],
+                ['n', 'No'],
+                ['-', 'N/A'],
+              ]}
+            />
+          </div>
+        ))}
+        <Field label="Visible damage">
+          <Input value={damage} onChange={(e) => setDamage(e.target.value)} placeholder="Scratch on the left side" />
+        </Field>
+        <Field label="Note">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        <Hint>Add condition photos with “Add file → Product photo / condition”.</Hint>
+      </div>
+    </Sheet>
+  );
+}
+
+export function MoveSheet({ unitIds, onClose }) {
+  const { c, S, act, user } = useStore();
+  const locs = locationsOf(S.settings).filter((l, i) => i !== 3);
+  const [to, setTo] = useState(locs[1] || locs[0]);
+  const [date, setDate] = useState(TODAY);
+  const [note, setNote] = useState('');
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Move ${unitIds.length} unit${unitIds.length === 1 ? '' : 's'}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            icon={MapPinIcon}
+            onClick={() =>
+              act((s) => moveUnits(s, { units: unitIds, to, date, note }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`) && onClose()
+            }
+          >
+            Move
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <p className="text-[12.5px] text-muted">{unitIds.map((u) => `${c.U(u)?.serial} (now ${locationOf(c.U(u), S.settings)})`).join(' · ')}</p>
+        <Field label="To">
+          <Select value={to} onChange={(e) => setTo(e.target.value)} options={locs} />
+        </Field>
+        <Field label="Date">
+          <Input type="date" value={date} max={TODAY} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+        <Field label="Note">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Lorry KL-13 / Shibin" />
+        </Field>
+        <Hint>“With dealer” is set by Send to dealer; “Damaged / Repair” by a job card or a damaged return.</Hint>
+      </div>
+    </Sheet>
+  );
+}
+
+export function JobSheet({ unit, job, onClose }) {
+  const { act, user, S } = useStore();
+  const [f, setF] = useState(() => job || { unit: unit.id, problem: '', shop: '', estimate: '', status: 'Pending', note: '', date: TODAY, cost: '', mode: 'Cash', backTo: locationsOf(S.settings)[0] });
+  const set = (o) => setF((x) => ({ ...x, ...o }));
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={job ? `Job card ${job.id}` : `New repair job · ${unit.serial}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button icon={WrenchIcon} onClick={() => act((s) => saveJob(s, f, user), { action: job ? 'Updated job card' : 'Opened job card', ref: unit.serial, detail: `${f.problem} · ${f.status}${f.status === 'Done' ? ` · ${inr(+f.cost || 0)}` : ''}` }, 'Job card saved') && onClose()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <Field label="Problem">
+          <Input value={f.problem} onChange={(e) => set({ problem: e.target.value })} placeholder="Not cooling / gas leak" />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Technician / shop">
+            <Input value={f.shop} onChange={(e) => set({ shop: e.target.value })} />
+          </Field>
+          <Field label="Estimate">
+            <Input type="number" value={f.estimate ?? ''} onChange={(e) => set({ estimate: e.target.value })} />
+          </Field>
+        </div>
+        <Field label="Status">
+          <Segmented value={f.status} onChange={(v) => set({ status: v })} options={JOB_STATUS.map((s) => [s, s])} />
+        </Field>
+        {f.status === 'Done' && (
+          <div className="grid grid-cols-2 gap-3 rounded-xl bg-surface2 p-3">
+            <Field label="Final repair cost">
+              <Input type="number" value={f.cost} onChange={(e) => set({ cost: e.target.value })} />
+            </Field>
+            <Field label="Paid by">
+              <Select value={f.mode} onChange={(e) => set({ mode: e.target.value })} options={['Cash', 'Bank', 'UPI']} />
+            </Field>
+            <Field label="Unit goes back to" className="col-span-2">
+              <Select value={f.backTo} onChange={(e) => set({ backTo: e.target.value })} options={locationsOf(S.settings).filter((_, i) => i < 3)} />
+            </Field>
+            <Hint className="col-span-2">The cost adds to this unit&apos;s cost (profit stays right) and goes out of Cash & Bank. A finished job card is locked.</Hint>
+          </div>
+        )}
+        <Field label="Note">
+          <Input value={f.note} onChange={(e) => set({ note: e.target.value })} />
+        </Field>
+      </div>
+    </Sheet>
+  );
+}
+
+export function JobsList({ unit }) {
+  const { S, user } = useStore();
+  const change = useChange();
+  const [open, setOpen] = useState(null);
+  const [voiding, setVoiding] = useState(null);
+  const jobs = (S.jobs || []).filter((j) => j.unit === unit.id);
+  const cost = seesCost(user);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex justify-end">
+        {['in_stock', 'damaged', 'at_dealer'].includes(unit.status) && (
+          <Button size="sm" icon={WrenchIcon} onClick={() => setOpen({})}>
+            New job card
+          </Button>
+        )}
+      </div>
+      <DataTable
+        dense
+        rows={jobs}
+        empty="No repairs"
+        onRow={(j) => !['Done', 'cancelled'].includes(j.status) && setOpen(j)}
+        hide={cost ? [] : ['cost']}
+        columns={[
+          { key: 'id', label: 'Job', mobile: 'sub', render: (j) => <b>{j.id}</b> },
+          { key: 'd', label: 'Date', render: (j) => fmtDate(j.date) },
+          { key: 'p', label: 'Problem', mobile: 'title', render: (j) => `${j.problem}${j.shop ? ` · ${j.shop}` : ''}` },
+          { key: 'cost', label: 'Cost', num: true, render: (j) => (j.status === 'Done' ? inr(j.cost) : j.estimate ? `est. ${inr(j.estimate)}` : '') },
+          { key: 's', label: 'Status', mobile: 'badge', render: (j) => <Badge tone={j.status === 'Done' ? 'ok' : j.status === 'cancelled' ? 'muted' : 'warn'}>{j.status}</Badge> },
+          {
+            key: 'x',
+            label: '',
+            render: (j) =>
+              j.status !== 'cancelled' && (
+                <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label="Void" onClick={(e) => (e.stopPropagation(), setVoiding(j))} />
+              ),
+          },
+        ]}
+      />
+      {open && <JobSheet unit={unit} job={open.id ? open : null} onClose={() => setOpen(null)} />}
+      <PromptDialog
+        open={!!voiding}
+        onClose={() => setVoiding(null)}
+        title={`Void ${voiding?.id}?`}
+        label="Reason"
+        okText="Void"
+        tone="danger"
+        onOk={(reason) => change('voidJob', { id: voiding.id, reason }, { ref: voiding.id, okMessage: 'Job card voided' }) && setVoiding(null)}
+      />
+    </div>
+  );
+}
+
+/** Small stick-on labels with a QR code that opens the unit on a phone. */
+export async function printLabels(c, units) {
+  const QR = (await import('qrcode')).default;
+  const origin = window.location.origin;
+  const items = await Promise.all(
+    units.map(async (u) => ({
+      u,
+      qr: await QR.toDataURL(`${origin}/stock?unit=${encodeURIComponent(u.id)}`, { margin: 0, width: 160, errorCorrectionLevel: 'M' }),
+    }))
+  );
+  const w = window.open('', '_blank', 'width=800,height=700');
+  if (!w) return;
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]);
+  w.document.write(`<!doctype html><html><head><title>Labels</title><style>
+    @page{size:auto;margin:6mm}body{font:10px system-ui,sans-serif;margin:0}
+    .grid{display:flex;flex-wrap:wrap;gap:3mm}.l{width:62mm;height:29mm;border:1px dashed #999;border-radius:2mm;padding:2mm;box-sizing:border-box;display:flex;gap:2mm;page-break-inside:avoid}
+    img{width:24mm;height:24mm}b{font-size:11px;display:block}.m{font-family:monospace;font-size:10.5px}</style></head><body><div class="grid">
+    ${items
+      .map(
+        ({ u, qr }) =>
+          `<div class="l"><img src="${qr}"><div><b>${esc(c.uname(u))}</b><div class="m">${esc(u.serial)}</div><div>SKU ${esc(u.sku || '—')}</div><div>${esc(u.id)} · ${esc(u.pb)}</div><div>${esc(u.cond || '')}</div></div></div>`
+      )
+      .join('')}</div></body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 400);
+}
+
+export function LabelButton({ units, size = 'sm', children = 'Print label' }) {
+  const { c } = useStore();
+  return (
+    <Button size={size} variant="secondary" icon={PrinterIcon} onClick={() => printLabels(c, units)}>
+      {children}
+    </Button>
+  );
+}
+
+export function MovesList({ unit }) {
+  const moves = unit.moves || [];
+  if (!moves.length) return <Hint>Not moved yet.</Hint>;
+  return (
+    <ul className="flex flex-col gap-1 text-[12.5px]">
+      {moves
+        .slice()
+        .reverse()
+        .map((m, i) => (
+          <li key={i} className={cx('flex flex-wrap gap-2', i === 0 && 'font-semibold')}>
+            <span className="text-muted">{fmtDate(m.at)}</span>
+            <span>
+              {m.from} → {m.to}
+            </span>
+            <span className="text-muted">
+              {m.by}
+              {m.note ? ` · ${m.note}` : ''}
+            </span>
+          </li>
+        ))}
+    </ul>
+  );
+}

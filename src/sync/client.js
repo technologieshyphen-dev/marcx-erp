@@ -84,6 +84,8 @@ export const api = {
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
   googleConnect: (payload) => request('POST', '/google/connect', { body: payload }),
   uploadBill: (payload) => request('POST', '/attachments', { body: payload, timeout: 90000 }),
+  uploadDoc: (payload) => request('POST', '/documents', { body: payload, timeout: 90000 }),
+  shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };
 
@@ -117,11 +119,24 @@ export async function prepareBill(file) {
     return { mime: 'application/pdf', data: b64, name: file.name };
   }
   const img = await createImageBitmap(file);
-  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(img.width * scale);
-  canvas.height = Math.round(img.height * scale);
-  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-  return { mime: 'image/jpeg', data: dataUrl.split(',')[1], name: file.name };
+  // Aim for about 1 MB or less: shrink further if a photo is still big.
+  let out = '';
+  for (const [side, q] of [[1600, 0.82], [1400, 0.72], [1200, 0.62], [1000, 0.55]]) {
+    const scale = Math.min(1, side / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    out = canvas.toDataURL('image/jpeg', q).split(',')[1];
+    if (out.length * 0.75 <= 1024 * 1024) break;
+  }
+  return { mime: 'image/jpeg', data: out, name: file.name };
+}
+
+/** Opens a purchase document (photo / PDF) with the sign-in token; returns an object URL. */
+export async function docUrl(fileId) {
+  const token = tokenStore.get();
+  const res = await fetch(`/api/documents/${encodeURIComponent(fileId)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error(res.status === 404 ? 'File not found or not yours to see' : 'Could not open the file');
+  return URL.createObjectURL(await res.blob());
 }

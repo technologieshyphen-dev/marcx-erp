@@ -168,7 +168,7 @@ export function attachCapital(e, api) {
     const cash = acc.Cash || 0;
     const bank = acc.Bank || 0;
     const owned = (e.units || []).filter((u) => ['in_stock', 'at_dealer', 'damaged'].includes(u.status));
-    const stock = sum(owned, (u) => +u.price || 0);
+    const stock = sum(owned, (u) => (+u.price || 0) + api.repairCost(u.id));
     let paidNotReceived = 0;
     let payables = 0;
     let sellerOwes = 0;

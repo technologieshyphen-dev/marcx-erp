@@ -16,14 +16,17 @@ export function SearchPage() {
       'Stock units',
       BoxesIcon,
       S.units
-        .filter((e) => textMatch(t, [e.id, e.serial, c.uname(e), c.C(c.P(e.pb).contact).name]))
-        .map((e) => ({
-          k: e.id,
-          t: c.uname(e),
-          s: `${e.id} · ${e.serial}`,
-          r: <UnitStatus u={e} />,
-          go: `/stock?f=${e.status === 'returned' ? 'sold' : e.status}`,
-        })),
+        .filter((e) => textMatch(t, [e.id, e.serial, c.uname(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
+        .map((e) => {
+          let ob = c.originalBill(e);
+          return {
+            k: e.id,
+            t: c.uname(e),
+            s: `${e.id} · ${e.serial}${ob && (ob.billNo || ob.shop) ? ` · original bill ${[ob.shop, ob.billNo].filter(Boolean).join(' #')}` : ''}`,
+            r: <UnitStatus u={e} />,
+            go: `/stock?unit=${encodeURIComponent(e.id)}`,
+          };
+        }),
     ],
     can(user, 'contacts') && [
       'Contacts',

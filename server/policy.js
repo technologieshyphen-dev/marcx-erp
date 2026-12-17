@@ -14,7 +14,7 @@ const PRIVATE = ['investors', 'capital', 'closings', 'contracts', 'withdrawals',
 const PAYROLL = ['salPay', 'advances', 'leaves', 'letters'];
 
 /** Team of a purchase = team of the staff member who bought it. */
-function teamOfPurchase(state, pb) {
+export function teamOfPurchase(state, pb) {
   const st = (state.staff || []).find((s) => s.id === pb?.staff);
   return st?.team || (st?.office ? 'wholesale' : '');
 }
@@ -23,6 +23,25 @@ function publicUsers(state, user) {
   return (state.users || []).map((u) =>
     u.id === user.id ? u : { id: u.id, name: u.name, username: u.username, role: u.role, active: u.active, team: u.team || '' }
   );
+}
+
+const SHAREABLE = ['bill', 'warranty', 'photo', 'box'];
+
+/** Can this login see this purchase (and so its documents)? Staff: own team only. Billing: no purchases. */
+export function canSeePurchase(state, user, pbId) {
+  if (!user || user.role === 'investor' || user.role === 'billing') return false;
+  if (isAdmin(user) || ['accountant', 'ops'].includes(user.role)) return true;
+  const pb = (state.purchases || []).find((p) => p.id === pbId);
+  const team = user.team || (state.staff || []).find((s) => s.id === user.staffId)?.team || '';
+  return !!pb && !!team && teamOfPurchase(state, pb) === team;
+}
+
+/** Documents this login may open: purchase viewers see all of that purchase; billing only shareable ones. */
+export function visibleDocs(state, user) {
+  const docs = (state.docs || []).filter((d) => d.status !== 'removed');
+  if (!user || user.role === 'investor') return [];
+  if (user.role === 'billing') return docs.filter((d) => SHAREABLE.includes(d.type));
+  return docs.filter((d) => canSeePurchase(state, user, d.pb));
 }
 
 /** The copy of the book this user is allowed to load. Pure: never changes `state`. */
@@ -58,6 +77,9 @@ export function redactFor(state, user) {
 
   // staff and billing
   for (const c of [...PRIVATE, 'expenses']) out[c] = [];
+  out.docs = visibleDocs(state, user);
+  out.jobs = (state.jobs || []).map((j) => ({ ...j, cost: null, estimate: null }));
+  out.followups = (state.followups || []).filter((f) => f.by === user.id || f.assignee === user.id);
   out.users = publicUsers(state, user);
   out.audit = [];
   out.settings = strip(state.settings || {}, ['profitSplits', 'opening', 'openingMode', 'bank', 'minCash']);
@@ -105,9 +127,9 @@ export function redactFor(state, user) {
 /** Collections each non-admin role may write to (audit / own user / change requests always allowed). */
 const WRITABLE = {
   accountant: null, // all collections (money rules below still apply)
-  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits'],
-  staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves'],
-  billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts'],
+  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits', 'docs', 'jobs', 'followups'],
+  staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves', 'docs', 'jobs', 'followups'],
+  billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'followups'],
 };
 
 /** Fields an existing money record keeps unless an admin changes it. */
@@ -118,8 +140,8 @@ const LOCKED_FIELDS = {
   expenses: ['amount', 'date', 'cat', 'mode'],
 };
 /** Collections whose records nobody but an admin may change after they are created. */
-const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals'];
-const NO_DELETE = ['sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
+const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs'];
+const NO_DELETE = ['docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
 
 /** Restores fields a trimmed copy did not carry, so a staff / billing save never wipes them. */
 export function mergeHidden(collection, existing, incoming, user) {
@@ -127,6 +149,7 @@ export function mergeHidden(collection, existing, incoming, user) {
   const out = { ...existing, ...incoming };
   for (const k of LOCKED_FIELDS[collection] || []) if (k in existing) out[k] = existing[k];
   if (collection === 'items' && existing.buy != null) out.buy = existing.buy;
+  if (collection === 'jobs') for (const k of ['cost', 'estimate']) if (incoming[k] == null && existing[k] != null) out[k] = existing[k];
   if (collection === 'staff') for (const k of ['history', 'openingAdvance', 'phone', 'joined', 'left']) if (k in existing) out[k] = existing[k];
   if (collection === 'contacts' && existing.idno && !incoming.idno) out.idno = existing.idno;
   if (collection === 'sales') {
@@ -181,6 +204,7 @@ export function authorizeOp(user, op, existing) {
     if ((rec.status || 'ok') !== (existing.status || 'ok')) throw httpError(403, 'Only an admin can approve or void an expense');
   }
   if (c === 'credits' && !same(rec.amount, existing.amount)) throw httpError(403, 'Only an admin can change a credit amount');
+  if (c === 'jobs' && ['Done', 'cancelled'].includes(existing.status)) throw httpError(403, `Job card ${existing.id} is finished — only an admin can change it`);
 }
 
 function authorizeUser(user, op, existing) {

@@ -43,6 +43,8 @@ import { cancelPurchase, createPurchase, rangeFor, receivePurchase, recordPaymen
 import { teamsOf } from '../lib/access.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
+import { DocsPanel } from '../components/documents.jsx';
+import { ChecklistSheet } from '../components/unitExtras.jsx';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
@@ -580,6 +582,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
 function PurchaseDetail({ id, onClose }) {
   let { c: n, S, act, user } = useStore();
   let change = useChange();
+  let [qcUnit, setQcUnit] = useState(null);
   let o = useNavigate();
   let [s, c] = useState(false);
   let [l, u] = useState(false);
@@ -738,6 +741,18 @@ function PurchaseDetail({ id, onClose }) {
               },
             ]}
           />
+        </div>
+        <div>
+          <h3 className="mb-2 text-[13.5px] font-bold">Documents · seller&apos;s original bill, warranty, photos</h3>
+          <DocsPanel pb={d.id} />
+          <div className="mt-2 flex flex-wrap gap-2">
+            {d.lines.map((uid) => (
+              <Button key={uid} size="sm" variant="ghost" onClick={() => setQcUnit(n.U(uid))}>
+                {n.U(uid)?.qc ? '✓ Checklist' : 'Checklist'} · {n.U(uid)?.serial}
+              </Button>
+            ))}
+          </div>
+          {qcUnit && <ChecklistSheet unit={qcUnit} onClose={() => setQcUnit(null)} />}
         </div>
         <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Payments made</h3>

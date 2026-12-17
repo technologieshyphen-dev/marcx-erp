@@ -6,7 +6,7 @@ import { migrate } from './migrate.js';
 export const COLLECTIONS = [
   'users', 'contacts', 'investors', 'contracts', 'withdrawals', 'staff', 'items', 'units', 'purchases', 'sales', 'pay',
   'notes', 'proformas', 'receipts', 'expenses', 'credits', 'leaves', 'advances', 'salPay', 'letters', 'audit',
-  'capital', 'closings', 'changes', 'priceList', 'purchaseReturns',
+  'capital', 'closings', 'changes', 'priceList', 'purchaseReturns', 'docs', 'jobs', 'followups',
 ];
 
 export const DEFAULT_COMPANY = {

@@ -56,7 +56,13 @@ export function createEngine(e) {
     let t = d(e.pb);
     return t && t.total ? (x(t) * e.price) / t.total : 0;
   };
-  let C = (t) => (t ? (e.settings.costBasis === 'paid' && S(t) > 0 ? S(t) : t.price) : 0);
+  // Repair job cards that are done add their cost to the unit, so profit stays right.
+  let repairMap = {};
+  (e.jobs || []).forEach((j) => {
+    if (j.status === 'Done' && +j.cost > 0) repairMap[j.unit] = (repairMap[j.unit] || 0) + +j.cost;
+  });
+  let repairCost = (id) => repairMap[id] || 0;
+  let C = (t) => (t ? (e.settings.costBasis === 'paid' && S(t) > 0 ? S(t) : t.price || 0) + repairCost(t.id) : 0);
   let w = (t) => (e.notes || []).filter((e) => e.invoice === t && e.status !== 'cancelled');
   let T = (e) =>
     y(
@@ -334,6 +340,9 @@ export function createEngine(e) {
           x.mode || 'Bank'
         );
       });
+    (e.jobs || [])
+      .filter((j) => j.status === 'Done' && +j.cost > 0)
+      .forEach((j) => i(j.doneOn || j.date, `Repair · ${j.id} · ${u(j.unit)?.serial || ''}${j.shop ? ` · ${j.shop}` : ''}`, 0, +j.cost, 'Stock', j.id, j.mode || 'Cash'));
     // Sale expenses (delivery, packing) and commission written on an invoice are paid out.
     ie().forEach((s) => {
       if (+s.exp > 0) i(s.date, `Sale expenses · ${s.id}`, 0, +s.exp, 'Sale', s.id, s.expMode || 'Cash');
@@ -725,6 +734,35 @@ export function createEngine(e) {
           go: '/stock',
         })
       );
+    let noBill = De().filter((x) => billStatusOf(x) === 'pending');
+    if (noBill.length) {
+      t.push({
+        lvl: 'warn',
+        t: `${noBill.length} unit${noBill.length === 1 ? '' : 's'} without the original bill`,
+        d: `Collect from the sellers: ${noBill
+          .slice(0, 4)
+          .map((x) => x.serial)
+          .join(', ')}${noBill.length > 4 ? ' …' : ''}`,
+        go: '/bills',
+      });
+    }
+    let dueF = (e.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
+    if (dueF.length) {
+      t.push({
+        lvl: 'warn',
+        t: `${dueF.length} follow-up${dueF.length === 1 ? '' : 's'} due`,
+        d: dueF
+          .slice(0, 3)
+          .map((f) => `${l(f.party).name} · ${f.note}`)
+          .join(' · '),
+        go: '/followups',
+      });
+    }
+    (e.jobs || [])
+      .filter((j) => ['Pending', 'At shop'].includes(j.status) && daysBetween(j.date, TODAY) > 7)
+      .forEach((j) =>
+        t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, TODAY)} days · ${j.id}`, d: `${m(u(j.unit) || {})} · ${j.shop || j.status}`, go: '/stock?f=repair' })
+      );
     if (Ce() < e_settings.minCash) {
       t.push({
         lvl: 'warn',
@@ -809,6 +847,61 @@ export function createEngine(e) {
         : null,
     };
   }
+  // ---- v3: documents, bill status, locations, ageing ----
+  let docsOf = (pb, unit) =>
+    (e.docs || []).filter((d) => d.status !== 'removed' && d.pb === pb && (unit === undefined || !d.unit || d.unit === unit));
+  let billStatusOf = (unit) => {
+    if (!unit) return 'pending';
+    if (docsOf(unit.pb, unit.id).some((d) => d.type === 'bill')) return 'received';
+    return unit.billStatus === 'none' ? 'none' : 'pending';
+  };
+  let originalBill = (unit) => docsOf(unit.pb, unit.id).find((d) => d.type === 'bill')?.original || null;
+  let AGE_BUCKETS = [
+    ['0–7 days', 0, 7],
+    ['8–15 days', 8, 15],
+    ['16–30 days', 16, 30],
+    ['30+ days', 31, Infinity],
+  ];
+  let stockAgeing = () => {
+    let list = e.units.filter((x) => ['in_stock', 'at_dealer', 'damaged'].includes(x.status));
+    return AGE_BUCKETS.map(([label, lo, hi]) => {
+      let units = list.filter((x) => {
+        let a = ke(x);
+        return a >= lo && a <= hi;
+      });
+      return { label, lo, hi, units, count: units.length, value: y(units, C) };
+    });
+  };
+  /** Which models sell fastest (and at what margin) over the last `days`. */
+  let fastMovers = (days = 90) => {
+    let from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+    let rows = {};
+    ie()
+      .filter((s) => s.date >= from)
+      .forEach((s) =>
+        s.lines
+          .filter((l) => !D(s, l))
+          .forEach((l) => {
+            let x = u(l.unit);
+            if (!x) return;
+            let key = x.sku || `${x.brand} ${x.model}`;
+            let r = (rows[key] ||= { key, name: `${x.brand} ${x.model}`, cat: x.cat, sold: 0, revenue: 0, profit: 0, days: 0 });
+            let pb = d(x.pb);
+            r.sold += 1;
+            r.revenue += l.price;
+            r.profit += re(s, l);
+            r.days += pb ? Math.max(0, daysBetween(pb.receivedOn || pb.date, s.date)) : 0;
+          })
+      );
+    let stock = {};
+    De().forEach((x) => {
+      let key = x.sku || `${x.brand} ${x.model}`;
+      stock[key] = (stock[key] || 0) + 1;
+    });
+    return Object.values(rows)
+      .map((r) => ({ ...r, avgDays: r.sold ? r.days / r.sold : 0, marginPct: r.revenue ? (r.profit / r.revenue) * 100 : 0, inStock: stock[r.key] || 0 }))
+      .sort((a, b) => b.sold - a.sold || a.avgDays - b.avgDays);
+  };
   let api = {
     RULES: t,
     pOf: n,
@@ -832,6 +925,12 @@ export function createEngine(e) {
     pbPaid: x,
     unitPaid: S,
     unitCost: C,
+    repairCost,
+    docsOf,
+    billStatusOf,
+    originalBill,
+    stockAgeing,
+    fastMovers,
     saleTotal: O,
     saleNet: k,
     saleCost: A,

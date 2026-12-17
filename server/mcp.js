@@ -12,7 +12,7 @@ import { TODAY } from '../src/lib/format.js';
 import { partyBook } from '../src/lib/party.js';
 import { diffState } from '../src/sync/diff.js';
 import { issueAccessToken, readData, signData } from './auth.js';
-import { redactFor } from './policy.js';
+import { canSeePurchase, redactFor } from './policy.js';
 
 const VERSION = '2.0.0';
 const PROTOCOL = '2025-06-18';
@@ -619,5 +619,106 @@ const TOOLS = [
     },
   },
 ];
+
+TOOLS.push(
+  {
+    name: 'attach_purchase_document',
+    title: "Attach the seller's bill / a photo to a purchase",
+    description:
+      "Adds a file to a purchase (or one unit): the customer's original purchase bill, warranty card, product photo, box sticker or seller ID. Give an https link to the image/PDF or the file as base64. Adding never needs approval (it is logged).",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        purchase: { type: 'string', description: 'Purchase bill no (PB/…) — or give serial instead' },
+        serial: { type: 'string', description: 'Serial / IMEI of the unit' },
+        type: { type: 'string', enum: ['bill', 'warranty', 'seller_id', 'photo', 'box', 'other'] },
+        file_url: { type: 'string', description: 'https link to a JPG / PNG / WebP / PDF (max 4 MB)' },
+        file_base64: { type: 'string' },
+        mime: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] },
+        original_shop: { type: 'string' },
+        original_bill_no: { type: 'string' },
+        original_bill_date: { type: 'string', description: 'YYYY-MM-DD' },
+        original_price: { type: 'number' },
+        warranty_till: { type: 'string', description: 'YYYY-MM-DD' },
+      },
+      required: ['type'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    allowed: (u) => can(u, 'bills', 'own') || can(u, 'purchases', 'own'),
+    async run(a, user, ctx) {
+      const { r, state } = await load(user, ctx);
+      let unit = null;
+      let pbId = a.purchase;
+      if (a.serial) {
+        unit = state.units.find((u) => u.serial.toUpperCase() === String(a.serial).trim().toUpperCase());
+        need(unit, `No unit with serial ${a.serial}`);
+        pbId = unit.pb;
+      }
+      need(pbId, 'Give the purchase bill no or the serial');
+      need(canSeePurchase(state, user, pbId), 'You cannot add files to this purchase');
+      let buf;
+      let mime = a.mime || '';
+      if (a.file_url) {
+        need(/^https:\/\//.test(a.file_url), 'Only https links');
+        const res = await fetch(a.file_url, { redirect: 'follow', signal: AbortSignal.timeout(20000) });
+        need(res.ok, `Could not download the file (${res.status})`);
+        mime = mime || String(res.headers.get('content-type') || '').split(';')[0];
+        buf = Buffer.from(await res.arrayBuffer());
+      } else {
+        need(a.file_base64, 'Give file_url or file_base64');
+        buf = Buffer.from(String(a.file_base64).replace(/^data:[^,]+,/, ''), 'base64');
+      }
+      need(/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime), 'Only JPG, PNG, WebP or PDF');
+      need(buf.length && buf.length <= 4 * 1024 * 1024, 'File is empty or larger than 4 MB');
+      const live = (state.docs || []).filter((d) => d.pb === pbId && d.status !== 'removed').length;
+      need(live < 10, 'This purchase already has 10 files');
+      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
+      const saved = await r.storage.saveFile('doc', `doc-${String(pbId).replace(/[^\w-]+/g, '-')}-${crypto.randomBytes(4).toString('hex')}.${ext}`, buf, mime);
+      const id = await write(
+        user,
+        ctx,
+        (s) =>
+          A.addDocument(
+            s,
+            {
+              pb: pbId,
+              unit: unit?.id || '',
+              type: a.type,
+              file: { id: saved.id, name: saved.name, mime },
+              original: { shop: a.original_shop, billNo: a.original_bill_no, billDate: a.original_bill_date, price: a.original_price, warrantyTill: a.warranty_till },
+              warrantyTill: a.warranty_till,
+              note: 'Attached via Claude',
+            },
+            user
+          ),
+        { action: 'Added purchase document', ref: pbId, detail: `${A.DOC_TYPES[a.type]}${unit ? ` · ${unit.serial}` : ''}` }
+      );
+      return { document: id, purchase: pbId, unit: unit?.serial || null, type: A.DOC_TYPES[a.type] };
+    },
+  },
+  {
+    name: 'units_without_bill',
+    title: "Units without the seller's original bill",
+    description: 'Units we still own whose original purchase bill has not been collected yet (or the seller has none), with seller phone for a reminder.',
+    inputSchema: { type: 'object', properties: { include_no_bill: { type: 'boolean', description: 'Also list units where the seller has no bill' } } },
+    annotations: { readOnlyHint: true },
+    allowed: (u) => can(u, 'bills') || can(u, 'stock'),
+    async run({ include_no_bill }, user, ctx) {
+      const { view: S, c } = await load(user, ctx);
+      const rows = c
+        .stockUnits()
+        .filter((u) => {
+          const st = c.billStatusOf(u);
+          return st === 'pending' || (include_no_bill && st === 'none');
+        })
+        .filter((u) => S.purchases.find((p) => p.id === u.pb)?.contact)
+        .map((u) => {
+          const pb = c.P(u.pb);
+          return { serial: u.serial, item: c.uname(u), status: c.billStatusOf(u), purchase: pb.id, bought_on: pb.date, days: c.unitAge(u), seller: c.C(pb.contact).name, seller_phone: c.C(pb.contact).phone, bought_by: c.staffName(pb.staff) };
+        });
+      return { count: rows.length, units: rows.slice(0, MAX_ROWS) };
+    },
+  }
+);
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);

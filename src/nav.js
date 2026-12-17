@@ -3,6 +3,8 @@ import {
   BadgeIndianRupeeIcon,
   BellIcon,
   BoxesIcon,
+  BellRingIcon,
+  FileCheckIcon,
   ClipboardCheckIcon,
   FileSpreadsheetIcon,
   HandshakeIcon,
@@ -86,6 +88,13 @@ export const NAV = [
         label: 'Dealer receipts',
         hint: 'Ledger',
         icon: HandCoinsIcon,
+      },
+      {
+        to: '/bills',
+        area: 'bills',
+        label: 'Seller bills',
+        hint: 'Docs',
+        icon: FileCheckIcon,
       },
       {
         to: '/returns',
@@ -194,6 +203,12 @@ export const NAV = [
   {
     group: 'Other',
     items: [
+      {
+        to: '/followups',
+        area: 'followups',
+        label: 'Follow-ups',
+        icon: BellRingIcon,
+      },
       {
         to: '/approvals',
         area: 'approvals',

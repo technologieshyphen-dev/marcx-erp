@@ -14,6 +14,8 @@ import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
+import { canSeePurchase, visibleDocs } from './policy.js';
+import { readData, signData } from './auth.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -505,7 +507,7 @@ const routes = [
     const user = await currentUser(req, r);
     if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner can restore a backup');
     let data = body?.format === 'MARCX_ERP_BACKUP' ? body.data : body?.data || body;
-    if (!data || ![5, DATA_VERSION].includes(data.version) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active && u.pass)) {
+    if (!data || !(data.version >= 5 && data.version <= DATA_VERSION) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active && u.pass)) {
       throw httpError(400, 'Not a compatible MARCX data snapshot (it needs an active owner with a password).');
     }
     data = migrate(structuredClone(data));
@@ -544,6 +546,83 @@ const routes = [
     const f = await r.storage.readBill(params.id);
     if (!f) throw httpError(404, 'Not found');
     return { inline: { buffer: f.buffer, mime: f.mimeType } };
+  }],
+  // v3 · L: seller's bill & documents on purchases. Upload → Drive "Documents"; open only if you can see the purchase.
+  ['POST', '/documents', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    if (!canSeePurchase(state, user, body.pb)) throw httpError(403, 'You cannot add files to this purchase');
+    const live = (state.docs || []).filter((d) => d.pb === body.pb && d.status !== 'removed').length;
+    if (live >= 10) throw httpError(400, 'A purchase can keep 10 files — remove one first');
+    const mime = String(body.mime || 'image/jpeg');
+    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime)) throw httpError(400, 'Only photos (JPG/PNG/WebP) or PDF');
+    const buf = Buffer.from(String(body.data || ''), 'base64');
+    if (!buf.length) throw httpError(400, 'Empty file');
+    if (buf.length > 4 * 1024 * 1024) throw httpError(413, 'File too large (max 4 MB; photos are shrunk before upload)');
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
+    const name = `doc-${String(body.pb).replace(/[^\w-]+/g, '-')}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const saved = await r.storage.saveFile('doc', name, buf, mime);
+    return { id: saved.id, name: saved.name, mime, size: buf.length };
+  }],
+  ['GET', '/documents/:id', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    const doc = visibleDocs(state, user).find((d) => d.fileId === params.id);
+    if (!doc) throw httpError(404, 'Not found');
+    const f = await r.storage.readFile('doc', doc.fileId);
+    if (!f) throw httpError(404, 'File missing from Drive');
+    return { inline: { buffer: f.buffer, mime: f.mimeType || doc.mime } };
+  }],
+  // View-only, expiring link for a dealer: bill / warranty / product photos only — never the seller's ID.
+  ['POST', '/documents/share', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    const mine = visibleDocs(state, user);
+    const ids = (body.docs || []).map(String);
+    const docs = ids.map((id) => mine.find((d) => d.id === id)).filter(Boolean);
+    if (!docs.length || docs.length !== ids.length) throw httpError(403, 'Some files are not yours to share');
+    if (docs.some((d) => !['bill', 'warranty', 'photo', 'box'].includes(d.type))) throw httpError(403, "Seller ID and other private files are never shared");
+    const days = Math.min(Math.max(+body.days || 7, 1), 30);
+    const token = signData({ typ: 'share', d: docs.map((d) => d.id), by: user.id }, days * 864e5);
+    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0];
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0];
+    return { url: `${proto}://${host}/api/share/${token}`, expires: new Date(Date.now() + days * 864e5).toISOString() };
+  }],
+  ['GET', '/share/:token', async ({ params }) => {
+    const t = readData(params.token);
+    const page = (body) => ({ html: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Documents</title><style>body{margin:0;background:#f3f5fb;font:15px system-ui,sans-serif;color:#141a33}main{max-width:760px;margin:auto;padding:20px}h1{font-size:19px}figure{background:#fff;border-radius:16px;padding:12px;margin:0 0 14px;box-shadow:0 8px 30px -18px #1e3a8a66}img{width:100%;border-radius:10px;-webkit-user-drag:none}figcaption{font-size:13px;color:#596180;margin-top:8px}a{color:#1e3a8a;font-weight:700}</style></head><body><main>${body}</main></body></html>` });
+    if (!t || t.typ !== 'share') return { ...page('<h1>This link has expired</h1><p>Ask the shop to send a new one.</p>'), status: 410 };
+    const r = await repo();
+    const { state } = await r.loadState();
+    const docs = t.d.map((id) => (state.docs || []).find((d) => d.id === id && d.status !== 'removed')).filter((d) => d && ['bill', 'warranty', 'photo', 'box'].includes(d.type));
+    const unitName = (d) => {
+      const u = (state.units || []).find((x) => x.id === d.unit) || (state.units || []).find((x) => (state.purchases || []).find((p) => p.id === d.pb)?.lines?.[0] === x.id);
+      return u ? `${u.brand} ${u.model} · ${u.serial}` : '';
+    };
+    const label = { bill: 'Original purchase bill', warranty: 'Warranty card', photo: 'Product photo', box: 'Box / serial sticker' };
+    const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    const figs = docs
+      .map((d) => {
+        const src = `/api/share/${params.token}/f/${encodeURIComponent(d.id)}`;
+        const cap = `${label[d.type]}${unitName(d) ? ` · ${esc(unitName(d))}` : ''}${d.original?.shop ? ` · ${esc(d.original.shop)}` : ''}${d.original?.billNo ? ` · bill ${esc(d.original.billNo)}` : ''}${d.original?.billDate ? ` · ${esc(d.original.billDate)}` : ''}${d.original?.warrantyTill ? ` · warranty till ${esc(d.original.warrantyTill)}` : ''}`;
+        return d.mime === 'application/pdf' ? `<figure><a href="${src}" target="_blank">Open PDF</a><figcaption>${cap}</figcaption></figure>` : `<figure><img src="${src}" alt=""><figcaption>${cap}</figcaption></figure>`;
+      })
+      .join('');
+    return page(`<h1>${esc(state.settings?.brand || state.settings?.company || 'Documents')}</h1><p>View-only documents. This link expires on ${new Date(t.exp).toLocaleDateString('en-IN')}.</p>${figs || '<p>No files.</p>'}`);
+  }],
+  ['GET', '/share/:token/f/:doc', async ({ params }) => {
+    const t = readData(params.token);
+    if (!t || t.typ !== 'share' || !t.d.includes(params.doc)) throw httpError(410, 'Link expired');
+    const r = await repo();
+    const { state } = await r.loadState();
+    const d = (state.docs || []).find((x) => x.id === params.doc && x.status !== 'removed');
+    if (!d || !['bill', 'warranty', 'photo', 'box'].includes(d.type)) throw httpError(404, 'Not found');
+    const f = await r.storage.readFile('doc', d.fileId);
+    if (!f) throw httpError(404, 'File missing');
+    return { inline: { buffer: f.buffer, mime: f.mimeType || d.mime } };
   }],
   ['POST', '/exports', async ({ req, body }) => {
     const r = await repo();

@@ -5,6 +5,8 @@ import { Empty, cx } from './components/ui.jsx';
 import { can } from './lib/access.js';
 import { AlertsPage } from './pages/AlertsPage.jsx';
 import { ApprovalsPage } from './pages/ApprovalsPage.jsx';
+import { BillsPage } from './pages/BillsPage.jsx';
+import { FollowupsPage } from './pages/FollowupsPage.jsx';
 import { ExportsPage } from './pages/ExportsPage.jsx';
 import { PartnersPage } from './pages/PartnersPage.jsx';
 import { PartyPage } from './pages/PartyPage.jsx';
@@ -98,6 +100,8 @@ const ROUTES = [
   ['/partners', 'partners', PartnersPage],
   ['/exports', 'exports', ExportsPage],
   ['/party/:id', 'contacts', PartyPage],
+  ['/bills', 'bills', BillsPage],
+  ['/followups', 'followups', FollowupsPage],
 ];
 function Splash() {
   return (

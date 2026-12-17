@@ -44,7 +44,7 @@ test('setup creates an empty company with the owner (no e-mail → two-step off)
   // the three partners and their 40/30/30 split come with every new book
   assert.deepEqual(s.investors.filter((i) => i.kind === 'partner').map((i) => i.name), ['Rifan', 'Momi (Muhammed)', 'Hawaz']);
   assert.deepEqual(Object.values(s.settings.profitSplits[0].shares), [40, 30, 30]);
-  assert.equal(s.version, 6);
+  assert.equal(s.version, 7);
   assert.equal(s.settings.company, 'INMARKX DIGI HUB PRIVATE LIMITED');
   assert.equal(s.settings.twoStep, false);
   assert.equal(s.settings.opening, 0);

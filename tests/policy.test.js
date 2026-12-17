@@ -98,3 +98,38 @@ test('admin (Rifan) cannot create or change owner / admin logins; office sees no
   assert.equal(full.settings.brandCodes.Daikin, 'DAI');
   assert.ok(full.settings.profitSplits.length);
 });
+
+test('L: documents — upload, open, team rules, share link never includes seller ID', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64').toString('base64');
+  // owner uploads two files to the wholesale bill PB1 and one to the retail bill PB2
+  const up = async (t, pb) => (await api.call('POST', '/documents', { pb, mime: 'image/png', data: png }, t)).body;
+  const f1 = await up(owner.token, 'PB1');
+  const f2 = await up(owner.token, 'PB1');
+  const f3 = await up(owner.token, 'PB2');
+  assert.ok(f1.id && f3.id);
+  const doc = (id, pb, type, fileId) => ({ op: 'create', collection: 'docs', id, record: { id, pb, unit: '', type, fileId, status: 'ok', at: new Date().toISOString(), by: 'x' } });
+  assert.equal((await sync(owner.token, [doc('D1', 'PB1', 'bill', f1.id), doc('D2', 'PB1', 'seller_id', f2.id), doc('D3', 'PB2', 'bill', f3.id)])).status, 200);
+  // staff (retail) cannot upload to a wholesale bill, can to their own team's bill
+  assert.equal((await api.call('POST', '/documents', { pb: 'PB1', mime: 'image/png', data: png }, tok.RAVI)).status, 403);
+  assert.equal((await api.call('POST', '/documents', { pb: 'PB2', mime: 'image/png', data: png }, tok.RAVI)).status, 200);
+  const staffState = (await api.call('GET', '/data', undefined, tok.RAVI)).body.state;
+  assert.deepEqual(staffState.docs.map((d) => d.id), ['D3']);
+  const open = (t, fileId) => fetch(`${api.base}/documents/${encodeURIComponent(fileId)}`, { headers: { Authorization: `Bearer ${t}` } });
+  assert.equal((await open(tok.RAVI, f1.id)).status, 404);
+  assert.equal((await open(tok.RAVI, f3.id)).status, 200);
+  // billing sees only shareable types
+  const billState = (await api.call('GET', '/data', undefined, tok.BILL)).body.state;
+  assert.ok(!billState.docs.some((d) => d.type === 'seller_id'));
+  // staff cannot remove (update) a document — that needs an admin
+  assert.equal((await sync(tok.RAVI, [{ op: 'update', collection: 'docs', id: 'D3', record: { id: 'D3', pb: 'PB2', type: 'bill', fileId: f3.id, status: 'removed' } }])).status, 403);
+  // share link: seller ID refused, bill works and opens without sign-in
+  assert.equal((await api.call('POST', '/documents/share', { docs: ['D1', 'D2'] }, owner.token)).status, 403);
+  const share = await api.call('POST', '/documents/share', { docs: ['D1'], days: 3 }, owner.token);
+  assert.equal(share.status, 200);
+  const path = new URL(share.body.url).pathname.replace(/^\/api/, '');
+  const page = await fetch(`${api.base}${path}`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Original purchase bill/);
+  assert.equal((await fetch(`${api.base}${path}/f/D1`)).status, 200);
+  assert.equal((await fetch(`${api.base}${path}/f/D2`)).status, 410);
+});

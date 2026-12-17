@@ -41,6 +41,7 @@ import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, daysBetween, fmtDate, inr, inrShort } from '../lib/format.js';
 import { monthShort, periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { pendingChanges } from '../lib/approvals.js';
 const greeting = () => {
   let e = new Date().getHours();
   return e < 12 ? 'Good morning' : e < 17 ? 'Good afternoon' : 'Good evening';
@@ -60,6 +61,43 @@ function ChartTooltip({ active, payload, label }) {
           <span className="text-muted">{e.name}</span>
           <b className={e.value < 0 ? 'text-neg' : ''}>{inr(e.value)}</b>
         </div>
+      ))}
+    </div>
+  );
+}
+/** v3 · M8: what needs the owner today — overdue dealers, missing bills, old stock, approvals, low cash. */
+function AttentionStrip() {
+  let { c, S, user } = useStore();
+  let nav = useNavigate();
+  let overdue = c.sales().filter((s) => c.saleDue(s) > 0 && c.overdueDays(s) > 0);
+  let noBill = c.stockUnits().filter((u) => c.billStatusOf(u) === 'pending');
+  let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > 15);
+  let pend = pendingChanges(S, user);
+  let cash = c.closing();
+  let low = cash < (+S.settings.minCash || 0);
+  let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
+  let items = [
+    overdue.length && { t: 'Dealer payment overdue', v: inr(overdue.reduce((a, s) => a + c.saleDue(s), 0)), s: `${new Set(overdue.map((s) => s.contact)).size} dealer(s) · ${overdue.length} invoice(s)`, go: '/receipts', tone: 'neg' },
+    pend.length && { t: 'Pending approvals', v: pend.length, s: 'Edits / voids waiting', go: '/approvals', tone: 'warn' },
+    noBill.length && { t: 'Units without bill', v: noBill.length, s: 'Collect from sellers', go: '/bills', tone: 'warn' },
+    old.length && { t: 'Older than 15 days', v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
+    due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
+    low && { t: 'Low cash', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
+  ].filter(Boolean);
+  if (!items.length) return null;
+  return (
+    <div className="mb-4 flex gap-2 overflow-x-auto pb-1">
+      {items.map((x) => (
+        <button
+          key={x.t}
+          type="button"
+          onClick={() => nav(x.go)}
+          className={cx('min-w-[160px] shrink-0 rounded-2xl border px-3.5 py-2.5 text-left transition hover:-translate-y-0.5', x.tone === 'neg' ? 'border-neg/30 bg-neg-soft' : 'border-warn/30 bg-warn-soft')}
+        >
+          <span className={cx('block text-[11px] font-bold uppercase tracking-wide', x.tone === 'neg' ? 'text-neg' : 'text-warn')}>{x.t}</span>
+          <b className="num block font-display text-[19px] leading-tight">{x.v}</b>
+          <span className="block text-[11.5px] text-muted">{x.s}</span>
+        </button>
       ))}
     </div>
   );
@@ -161,6 +199,7 @@ function OwnerHome() {
         }
       />
       <PeriodChip />
+      <AttentionStrip />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Stat
           label="In stock now"

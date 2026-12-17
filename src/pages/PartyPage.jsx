@@ -1,4 +1,6 @@
-import { ArrowLeftIcon, HandCoinsIcon, PhoneIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { ArrowLeftIcon, BellPlusIcon, HandCoinsIcon, PhoneIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { DocsPanel } from '../components/documents.jsx';
+import { FollowupForm, FollowupsTable } from './FollowupsPage.jsx';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
@@ -20,9 +22,12 @@ export function PartyPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(TODAY);
   const [receive, setReceive] = useState(false);
+  const [follow, setFollow] = useState(false);
   const k = S.contacts.find((x) => x.id === id);
   if (!k) return <Empty text="Contact not found" />;
   const B = partyBook(c, S, id, from, to);
+  const partyDocs = (S.docs || []).filter((d) => d.status !== 'removed' && B.bills.some((b) => b.id === d.pb));
+  const partyFollow = (S.followups || []).filter((f) => f.party === id).sort((a, b) => a.due.localeCompare(b.due));
   const both = B.sales.length > 0 && B.bills.length > 0;
   const statementText = `${S.settings.brand} — Statement · ${k.name}\n${from ? `From ${fmtDate(from)} ` : ''}to ${fmtDate(to)}\n${B.rows
     .slice(-12)
@@ -93,8 +98,36 @@ export function PartyPage() {
             ['returns', 'Returns', B.notes.filter((n) => n.units?.length).length + B.pret.length],
             ['notes', 'Credit / debit notes', B.notes.filter((n) => !n.units?.length).length],
             ['money', 'Receipts / payments', B.rows.filter((r) => /Receipt|Paid|Refund/.test(r.type)).length],
+            ['docs', 'Documents', partyDocs.length],
+            ['follow', 'Follow-ups', partyFollow.filter((f) => f.status === 'open').length],
           ]}
         />
+        {tab === 'docs' && (
+          <div className="flex flex-col gap-4">
+            {B.bills.length ? (
+              B.bills.map((b) => (
+                <div key={b.id}>
+                  <h4 className="mb-1.5 text-[13px] font-bold">
+                    {b.id} · {fmtDate(b.date)} · {b.lines.map((u) => c.uname(c.U(u))).join(', ')}
+                  </h4>
+                  <DocsPanel pb={b.id} />
+                </div>
+              ))
+            ) : (
+              <p className="text-[13px] text-muted">Documents are kept on purchases from this party — none yet.</p>
+            )}
+          </div>
+        )}
+        {tab === 'follow' && (
+          <>
+            <div className="mb-2 flex justify-end">
+              <Button size="sm" icon={BellPlusIcon} onClick={() => setFollow(true)}>
+                Follow-up
+              </Button>
+            </div>
+            <FollowupsTable rows={partyFollow} />
+          </>
+        )}
         {tab === 'statement' && (
           <>
             <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -215,6 +248,7 @@ export function PartyPage() {
         )}
       </Card>
       {receive && <DealerReceiptForm dealer={id} onClose={() => setReceive(false)} />}
+      {follow && <FollowupForm party={id} kind={B.theyOwe > 0 ? 'payment' : 'bill'} onClose={() => setFollow(false)} />}
     </>
   );
 }

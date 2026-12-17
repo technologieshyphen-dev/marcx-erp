@@ -415,6 +415,14 @@ export function createSale(e, t, n) {
   if (t.useAdvance !== false) {
     applyAdvance(e, i);
   }
+  // Settings: "bill required before the unit can be sold" above a value — an admin may override.
+  let needBill = +e.settings.billRequiredAbove || 0;
+  if (needBill > 0) {
+    let missing = byId(e.sales, i)
+      .lines.map((l) => byId(e.units, l.unit))
+      .filter((u) => u && +u.price >= needBill && !(e.docs || []).some((d) => d.status !== 'removed' && d.type === 'bill' && d.pb === u.pb && (!d.unit || d.unit === u.id)));
+    assert(!missing.length || (t.billOverride && t.byAdmin), `Original bill not attached for ${missing.map((u) => u.serial).join(', ')} — attach it, or an admin can override`);
+  }
   return i;
 }
 export function shipSale(e, t, n = TODAY) {
@@ -801,7 +809,11 @@ export function saveSettings(e, t) {
   if (t.gstin) {
     assert(GSTIN_RE.test(String(t.gstin).toUpperCase()), 'Company GSTIN format looks wrong (15 characters)');
   }
-  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit'];
+  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit', 'billRequiredAbove'];
+  if (Array.isArray(t.locations)) {
+    t.locations = [...new Set(t.locations.map((x) => String(x).trim()).filter(Boolean))];
+    assert(t.locations.length >= 5, 'Keep at least 5 stock locations (the 4th is “with dealer”, the 5th “damaged / repair”)');
+  }
   let r = {
     ...t,
     gstin: String(t.gstin || '').toUpperCase(),
@@ -1532,4 +1544,242 @@ export function markRepaired(e, id) {
   assert(u && u.status === 'damaged', 'This unit is not marked damaged');
   u.status = 'in_stock';
   u.repairedOn = TODAY;
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3 · L. Seller's original bill & documents on purchases / units
+// ---------------------------------------------------------------------------------------------
+export const DOC_TYPES = {
+  bill: 'Original purchase bill',
+  warranty: 'Warranty card',
+  seller_id: 'Seller ID (Aadhaar / other)',
+  photo: 'Product photo / condition',
+  box: 'Box / serial sticker',
+  other: 'Other',
+};
+/** Only these may ever leave the company (shared with a dealer). Seller ID never. */
+export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo', 'box'];
+export const MAX_DOCS_PER_PURCHASE = 10;
+export const BILL_STATUS = { received: 'Bill received', pending: 'Bill pending', none: 'No bill (seller does not have)' };
+
+const liveDocs = (e, pb) => (e.docs || []).filter((d) => d.pb === pb && d.status !== 'removed');
+
+/** Adds a file to a purchase (or one unit of it). Only adds — never changes money, so no approval. */
+export function addDocument(e, t, user) {
+  let pb = byId(e.purchases, t.pb);
+  assert(pb, 'Purchase not found');
+  assert(DOC_TYPES[t.type], 'Choose the document type');
+  assert(t.file?.id, 'Upload the file first');
+  if (t.unit) assert(pb.lines.includes(t.unit), 'That unit is not on this purchase');
+  assert(liveDocs(e, pb.id).length < MAX_DOCS_PER_PURCHASE, `A purchase can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
+  let o = t.type === 'bill' ? t.original || {} : {};
+  let original =
+    t.type === 'bill'
+      ? {
+          shop: String(o.shop || '').trim(),
+          billNo: String(o.billNo || '').trim(),
+          billDate: o.billDate || '',
+          price: +o.price || 0,
+          warrantyTill: o.warrantyTill || '',
+        }
+      : null;
+  let id = newId('D');
+  (e.docs ||= []).push({
+    id,
+    pb: pb.id,
+    unit: t.unit || '',
+    type: t.type,
+    fileId: t.file.id,
+    name: t.file.name || '',
+    mime: t.file.mime || '',
+    note: String(t.note || '').trim(),
+    original,
+    at: new Date().toISOString(),
+    by: user?.id || '',
+    byName: user?.name || '',
+    status: 'ok',
+  });
+  let units = (t.unit ? [t.unit] : pb.lines).map((u) => byId(e.units, u)).filter(Boolean);
+  if (t.type === 'bill') units.forEach((u) => (u.billStatus = 'received'));
+  let till = original?.warrantyTill || (t.type === 'warranty' ? t.warrantyTill : '');
+  if (till) units.forEach((u) => (u.warrantyTill = till));
+  return id;
+}
+
+/** Removing a file needs an admin (approval flow). The file stays in Drive; the entry is marked removed. */
+export function removeDocument(e, t) {
+  let d = byId(e.docs, t.id);
+  assert(d && d.status !== 'removed', 'Document not found');
+  reasonOk(t.reason);
+  Object.assign(d, { status: 'removed', removedReason: String(t.reason).trim(), removedAt: new Date().toISOString() });
+  let pb = byId(e.purchases, d.pb);
+  if (d.type === 'bill' && pb) {
+    (d.unit ? [d.unit] : pb.lines).forEach((uid) => {
+      let still = (e.docs || []).some((x) => x.status !== 'removed' && x.type === 'bill' && x.pb === d.pb && (!x.unit || x.unit === uid));
+      let u = byId(e.units, uid);
+      if (u && !still) u.billStatus = 'pending';
+    });
+  }
+  return d.id;
+}
+
+/** Bill received / pending / none (seller does not have one) for units. */
+export function setBillStatus(e, { units, status, note }) {
+  assert(BILL_STATUS[status], 'Choose a bill status');
+  (units || []).forEach((id) => {
+    let u = byId(e.units, id);
+    assert(u, 'Unit not found');
+    if (status === 'received') {
+      assert(
+        (e.docs || []).some((d) => d.status !== 'removed' && d.type === 'bill' && d.pb === u.pb && (!d.unit || d.unit === u.id)),
+        `Attach the bill photo for ${u.serial} first`
+      );
+    }
+    u.billStatus = status;
+    if (note != null) u.billNote = String(note).trim();
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3 · M1. Purchase checklist (quality check)
+// ---------------------------------------------------------------------------------------------
+export const QC_ITEMS = [
+  ['working', 'Working'],
+  ['cooling', 'Cooling / picture OK'],
+  ['remote', 'Remote'],
+  ['stand', 'Stand / bracket'],
+  ['box', 'Box'],
+];
+export function saveChecklist(e, { unit, checks, damage, note }, user) {
+  let u = byId(e.units, unit);
+  assert(u, 'Unit not found');
+  u.qc = {
+    ...Object.fromEntries(QC_ITEMS.map(([k]) => [k, checks?.[k] === true ? true : checks?.[k] === false ? false : null])),
+    damage: String(damage || '').trim(),
+    note: String(note || '').trim(),
+    at: new Date().toISOString(),
+    by: user?.name || '',
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3 · M3. Stock locations and transfers
+// ---------------------------------------------------------------------------------------------
+export const DEFAULT_LOCATIONS = ['Office', 'Godown', 'In transit to Chennai', 'With dealer (on approval)', 'Damaged / Repair'];
+export const locationsOf = (s) => (s?.locations?.length ? s.locations : DEFAULT_LOCATIONS);
+/** Where a unit is: its own location, or what its status implies. */
+export const locationOf = (u, s) =>
+  u.status === 'at_dealer' ? locationsOf(s)[3] : u.status === 'damaged' ? locationsOf(s)[4] : u.location || locationsOf(s)[0];
+
+export function moveUnits(e, { units, to, date, note }, user) {
+  assert(locationsOf(e.settings).includes(to), 'Choose a location');
+  assert(units?.length, 'Choose the unit(s) to move');
+  units.forEach((id) => {
+    let u = byId(e.units, id);
+    assert(u && ['in_stock', 'damaged', 'incoming'].includes(u.status), `${u?.serial || id} is not in our stock`);
+    let from = locationOf(u, e.settings);
+    assert(from !== to, `${u.serial} is already at ${to}`);
+    u.location = to;
+    u.moves = [...(u.moves || []), { at: date || TODAY, from, to, by: user?.name || '', note: String(note || '').trim() }];
+  });
+}
+export function saveLocations(e, list) {
+  let clean = [...new Set((list || []).map((x) => String(x).trim()).filter(Boolean))];
+  assert(clean.length >= 2, 'Keep at least two locations');
+  e.settings.locations = clean;
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3 · M4. Repair / service job card — repair cost adds to the unit's cost
+// ---------------------------------------------------------------------------------------------
+export const JOB_STATUS = ['Pending', 'At shop', 'Done'];
+export function saveJob(e, t, user) {
+  let u = byId(e.units, t.unit);
+  assert(u, 'Choose the unit');
+  assert(String(t.problem || '').trim(), 'Write the problem');
+  assert(JOB_STATUS.includes(t.status || 'Pending'), 'Choose the status');
+  if (t.id) {
+    let j = byId(e.jobs, t.id);
+    assert(j, 'Job card not found');
+    assert(j.status !== 'Done' && j.status !== 'cancelled', 'A finished job card is locked — void it with approval');
+    Object.assign(j, { problem: t.problem.trim(), shop: String(t.shop || '').trim(), estimate: +t.estimate || 0, status: t.status || j.status, note: String(t.note || '').trim() });
+    if (j.status === 'Done') finishJob(e, j, t, u);
+    return j.id;
+  }
+  let id = nextDocNo(e, 'JC', t.date || TODAY);
+  let j = {
+    id,
+    unit: u.id,
+    date: t.date || TODAY,
+    problem: t.problem.trim(),
+    shop: String(t.shop || '').trim(),
+    estimate: +t.estimate || 0,
+    status: t.status || 'Pending',
+    cost: 0,
+    mode: '',
+    note: String(t.note || '').trim(),
+    by: user?.name || '',
+  };
+  (e.jobs ||= []).push(j);
+  if (['in_stock', 'damaged'].includes(u.status) && locationOf(u, e.settings) !== locationsOf(e.settings)[4]) {
+    u.location = locationsOf(e.settings)[4];
+    u.moves = [...(u.moves || []), { at: j.date, from: locationOf({ ...u, location: '' }, e.settings), to: u.location, by: user?.name || '', note: `Job card ${id}` }];
+  }
+  if (j.status === 'Done') finishJob(e, j, t, u);
+  return id;
+}
+function finishJob(e, j, t, u) {
+  let cost = +t.cost || 0;
+  assert(cost >= 0, 'Cost cannot be negative');
+  if (cost > 0) assert(['Cash', 'Bank', 'UPI'].includes(t.mode), 'How was the repair paid? (Cash / Bank / UPI)');
+  Object.assign(j, { status: 'Done', cost, mode: cost > 0 ? t.mode : '', doneOn: t.doneOn || TODAY });
+  if (u.status === 'damaged') u.status = 'in_stock';
+  if (locationOf(u, e.settings) === locationsOf(e.settings)[4]) {
+    u.location = t.backTo && locationsOf(e.settings).includes(t.backTo) ? t.backTo : locationsOf(e.settings)[0];
+    u.moves = [...(u.moves || []), { at: j.doneOn, from: locationsOf(e.settings)[4], to: u.location, by: j.by, note: `Repaired · ${j.id}` }];
+  }
+}
+export function voidJob(e, t) {
+  let j = byId(e.jobs, t.id);
+  assert(j && j.status !== 'cancelled', 'Job card not found');
+  reasonOk(t.reason);
+  Object.assign(j, { status: 'cancelled', cancelReason: String(t.reason).trim() });
+  return j.id;
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3 · M5. Follow-ups (call seller for bill, remind dealer for payment …)
+// ---------------------------------------------------------------------------------------------
+export const FOLLOWUP_KINDS = { bill: 'Collect original bill', payment: 'Payment reminder', other: 'Other' };
+export function addFollowup(e, t, user) {
+  assert(byId(e.contacts, t.party), 'Choose the party');
+  assert(FOLLOWUP_KINDS[t.kind], 'Choose what to follow up');
+  assert(t.due, 'Choose the due date');
+  let id = newId('F');
+  (e.followups ||= []).push({
+    id,
+    party: t.party,
+    kind: t.kind,
+    unit: t.unit || '',
+    doc: t.doc || '',
+    note: String(t.note || '').trim() || FOLLOWUP_KINDS[t.kind],
+    due: t.due,
+    assignee: t.assignee || user?.id || '',
+    by: user?.id || '',
+    byName: user?.name || '',
+    at: new Date().toISOString(),
+    status: 'open',
+  });
+  return id;
+}
+export function closeFollowup(e, { id, result }, user) {
+  let f = byId(e.followups, id);
+  assert(f && f.status === 'open', 'Follow-up not found');
+  Object.assign(f, { status: 'done', result: String(result || '').trim(), doneAt: new Date().toISOString(), doneBy: user?.name || '' });
+}
+export function snoozeFollowup(e, { id, due }) {
+  let f = byId(e.followups, id);
+  assert(f && f.status === 'open', 'Follow-up not found');
+  assert(due, 'Choose the new date');
+  f.due = due;
 }

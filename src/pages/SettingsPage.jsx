@@ -165,6 +165,14 @@ export function SettingsPage() {
               {l('shipDays', 'Shipped, not delivered > days', '', 'number')}
               {l('sellerDays', 'Seller unpaid after receipt > days', '', 'number')}
               {l('expenseLimit', 'Expense approval above ₹', '0 = no approval needed', 'number')}
+              {l('billRequiredAbove', 'Original bill required to sell above ₹', '0 = off · soft rule, an admin can override', 'number')}
+              <Field label="Stock locations" hint="One per line · 4th = with dealer, 5th = damaged / repair">
+                <textarea
+                  className="field min-h-[110px] py-2"
+                  value={(i.locations || ['Office', 'Godown', 'In transit to Chennai', 'With dealer (on approval)', 'Damaged / Repair']).join('\n')}
+                  onChange={(e) => c({ locations: e.target.value.split('\n') })}
+                />
+              </Field>
             </div>
           </Card>
           <Card title="Claude (AI) connection" icon={ShieldCheckIcon}>

@@ -84,5 +84,27 @@ test('MCP: initialize, list tools, read and draft', async () => {
   assert.equal(srch.body.result.structuredContent.items.length, 1);
   const ex = await call('export_report', { report: 'sales' });
   assert.equal(ex.body.result.isError, false, ex.body.result.content[0].text);
-  assert.equal(s0.version, 6);
+  assert.equal(s0.version, 7);
+});
+
+test('MCP v3: units_without_bill and attach_purchase_document', async () => {
+  const call = (name, args) => rpc('tools/call', { name, arguments: args });
+  // post the drafted purchase first (owner confirms the draft in the app)
+  const st = (await api.call('GET', '/data', undefined, token)).body.state;
+  assert.ok(st.changes.length);
+  await api.call('POST', '/sync', {
+    ops: [
+      { op: 'create', collection: 'purchases', id: 'PBX', record: { id: 'PBX', date: '2026-12-10', contact: 'KX', lines: ['UX'], total: 9000, staff: 'S1', status: 'received' } },
+      { op: 'create', collection: 'units', id: 'UX', record: { id: 'UX', pb: 'PBX', serial: 'SN-X1', brand: 'LG', model: 'T1', price: 9000, status: 'in_stock' } },
+      { op: 'create', collection: 'contacts', id: 'KX', record: { id: 'KX', name: 'Seller X', phone: '9847000222', types: ['seller'] } },
+    ],
+  }, token);
+  const list = await call('units_without_bill', {});
+  assert.equal(list.body.result.isError, false, list.body.result.content[0].text);
+  assert.ok(list.body.result.structuredContent.units.some((u) => u.serial === 'SN-X1'));
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const at = await call('attach_purchase_document', { serial: 'SN-X1', type: 'bill', file_base64: png, mime: 'image/png', original_shop: 'Flipkart', original_bill_no: 'FK-1' });
+  assert.equal(at.body.result.isError, false, at.body.result.content[0].text);
+  const after = await call('units_without_bill', {});
+  assert.ok(!after.body.result.structuredContent.units.some((u) => u.serial === 'SN-X1'));
 });

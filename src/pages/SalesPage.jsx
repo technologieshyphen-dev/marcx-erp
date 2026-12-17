@@ -47,7 +47,8 @@ import {
   cx,
   periodMatch,
 } from '../components/ui.jsx';
-import { can, seesCost } from '../lib/access.js';
+import { can, isAdmin, seesCost } from '../lib/access.js';
+import { BillBadge, ShareDocsSheet } from '../components/documents.jsx';
 import {
   cancelSale,
   convertProforma,
@@ -69,6 +70,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let taxOnly = user.role === 'billing';
   let costs = seesCost(user);
   let [ask, setAsk] = useState(false);
+  let [billOk, setBillOk] = useState(false);
+  let needBill = +a.settings.billRequiredAbove || 0;
   let [l, u] = useState(() => {
     let e = preset && c.U(preset);
     let t =
@@ -138,7 +141,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let S = l.buyer.state && l.buyer.state !== a.settings.state;
   let doSave = (tax) => {
     let e = '';
-    let data = { ...l, tax, lines: g };
+    let data = { ...l, tax, lines: g, byAdmin: isAdmin(user), billOverride: isAdmin(user) && billOk };
     let ok =
       l.kind === 'proforma'
         ? act((t) => (e = createProforma(t, data)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(_)}` }, 'Proforma saved — convert it to an invoice when confirmed')
@@ -179,6 +182,18 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           <Button variant="ok" onClick={() => (l.kind === 'invoice' ? setAsk(true) : doSave(l.tax))}>
             {l.kind === 'proforma' ? 'Save proforma' : 'Save invoice'}
           </Button>
+          {needBill > 0 &&
+            g.some((x) => {
+              let u = c.U(x.unit);
+              return u && +u.price >= needBill && c.billStatusOf(u) !== 'received';
+            }) &&
+            (isAdmin(user) ? (
+              <label className="mr-auto flex items-center gap-2 text-[12.5px] font-semibold text-warn">
+                <input type="checkbox" checked={billOk} onChange={(e) => setBillOk(e.target.checked)} /> Sell without the original bill (admin override)
+              </label>
+            ) : (
+              <span className="mr-auto text-[12.5px] font-semibold text-warn">Original bill missing — attach it or ask an admin</span>
+            ))}
           {ask && <TaxConfirm tax={l.tax} taxOnly={taxOnly} total={_} onClose={() => setAsk(false)} onPick={(tax) => (p({ tax }), doSave(tax))} />}
         </>
       }
@@ -293,8 +308,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {e.sku}
                         {' · '}
                         {e.serial}
-                        {' · cost '}
-                        {inr(c.unitCost(e))}
+                        {costs && ` · cost ${inr(c.unitCost(e))}`}
                         {' · '}
                         {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
                         {'d '}
@@ -304,6 +318,11 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                             {c.C(e.dealer).name}
                           </b>
                         )}
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1">
+                        <BillBadge unit={e} short />
+                        {e.warrantyTill && <Badge tone={e.warrantyTill >= TODAY ? 'ok' : 'muted'}>Warranty {fmtDate(e.warrantyTill)}</Badge>}
+                        {e.qc && <Badge tone={e.qc.working === false ? 'neg' : 'ok'}>Checked{e.qc.damage ? ' · damage noted' : ''}</Badge>}
                       </span>
                     </span>
                   </button>
@@ -410,6 +429,7 @@ function SaleDetail({ id, onClose }) {
   let change = useChange();
   let [voiding, setVoiding] = useState(null);
   let [retype, setRetype] = useState(false);
+  let [sharing, setSharing] = useState(false);
   let o = useNavigate();
   let [s, c] = useState(false);
   let [l, u] = useState(false);
@@ -500,6 +520,9 @@ function SaleDetail({ id, onClose }) {
               onClick={() => o(`/docs?open=${encodeURIComponent(`INV:${h.id}`)}`)}
             >
               Invoice
+            </Button>
+            <Button variant="secondary" icon={Share2Icon} onClick={() => setSharing(true)}>
+              Share bill
             </Button>
             <Button variant="ghost" icon={ArrowLeftRightIcon} onClick={() => setRetype(true)} className="hidden sm:inline-flex">
               {h.tax === 'bos' ? 'Make tax invoice' : 'Make bill of supply'}
@@ -847,6 +870,7 @@ function SaleDetail({ id, onClose }) {
         hint={voiding?.units?.length ? 'The returned units go back to “sold” (only if they are still in stock). A refund paid on it is voided too.' : 'The note stays in the book marked void.'}
         onOk={(e) => change('voidNote', { id: voiding.id, reason: e }, { ref: voiding.id, okMessage: 'Voided' }) && setVoiding(null)}
       />
+      {sharing && <ShareDocsSheet unitIds={h.lines.map((x) => x.unit)} phone={n.C(h.contact).phone} title={`Share bills with ${n.C(h.contact).name}`} onClose={() => setSharing(false)} />}
       {retype && (
         <RetypeDialog
           s={h}

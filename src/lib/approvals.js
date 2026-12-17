@@ -28,6 +28,8 @@ export const REQUESTS = {
   priceOverRange: { label: 'Bought above the price range', run: (s, a) => A.acceptOverRange(s, a), target: (a) => ['purchases', a.id] },
   voidCapital: { label: 'Void partner / investor entry', run: (s, a) => A.voidCapital(s, a), target: (a) => ['capital', a.id] },
   reopenMonth: { label: 'Re-open a closed month', run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
+  removeDocument: { label: 'Remove a purchase document', run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
+  voidJob: { label: 'Void repair job card', run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
   confirmDraft: { label: 'Confirm entry made via Claude', run: (s, a) => A.runDraft(s, a), target: () => null },
 };
 

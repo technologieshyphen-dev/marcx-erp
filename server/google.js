@@ -130,6 +130,11 @@ export async function ensureFolder(name, { parent = '', role = '' } = {}) {
   return res.json();
 }
 
+export async function getFileMeta(id) {
+  const res = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,parents,size&supportsAllDrives=true`);
+  return res.json();
+}
+
 export async function downloadBuffer(id) {
   const res = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`);
   return Buffer.from(await res.arrayBuffer());

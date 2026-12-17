@@ -1,6 +1,7 @@
 import { DownloadIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
-import { can } from '../lib/access.js';
+import { useNavigate } from 'react-router';
+import { can, teamsOf } from '../lib/access.js';
 import {
   Button,
   Callout,
@@ -9,6 +10,7 @@ import {
   DefList,
   Hint,
   Money,
+  Segmented,
   PageHeader,
   Select,
   Stat,
@@ -222,6 +224,127 @@ function YearlyPL() {
         always equals the total of all transactions.
       </Hint>
     </Card>
+  );
+}
+/** v3 · M2: days in stock per unit and the money locked in old stock. */
+function StockAgeingReport() {
+  let { c, user } = useStore();
+  let nav = useNavigate();
+  let b = c.stockAgeing();
+  let cost = can(user, 'partners') || user.role === 'ops';
+  let old = b.flatMap((x) => (x.lo >= 16 ? x.units : [])).sort((p, q) => c.unitAge(q) - c.unitAge(p));
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {b.map((x, i) => (
+          <Card key={x.label}>
+            <div className={cx('text-[11.5px] font-bold uppercase tracking-wide', ['text-ok', 'text-ink', 'text-warn', 'text-neg'][i])}>{x.label}</div>
+            <div className="num font-display text-[24px] font-extrabold">{x.count}</div>
+            {cost && <div className="num text-[12.5px] text-muted">{inr(x.value)} locked</div>}
+          </Card>
+        ))}
+      </div>
+      <Card title="Older than 15 days" sub="Sell, send to a dealer, or reprice">
+        <DataTable
+          exportName="old-stock"
+          rows={old}
+          onRow={(u) => nav(`/stock?unit=${encodeURIComponent(u.id)}`)}
+          empty="Nothing older than 15 days"
+          hide={cost ? [] : ['v']}
+          columns={[
+            { key: 'u', label: 'Unit', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
+            { key: 's', label: 'Serial', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{u.serial}</span> },
+            { key: 'st', label: 'Where', render: (u) => (u.status === 'at_dealer' ? `At ${c.C(u.dealer).name}` : u.location || 'Office') },
+            { key: 'by', label: 'Bought by', render: (u) => c.staffName(c.P(u.pb)?.staff) },
+            { key: 'd', label: 'Days', num: true, mobile: 'badge', render: (u) => <b className="text-neg">{c.unitAge(u)}</b> },
+            { key: 'v', label: 'Cost', num: true, mobile: 'amount', render: (u) => inr(c.unitCost(u)) },
+          ]}
+        />
+      </Card>
+    </>
+  );
+}
+/** v3 · M2: which models sell fastest, and at what margin. */
+function FastMovers() {
+  let { c, user } = useStore();
+  let [days, setDays] = useState('90');
+  let rows = c.fastMovers(+days);
+  let cost = can(user, 'partners') || user.role === 'ops';
+  return (
+    <Card title="Fast-moving models" sub={`Sold in the last ${days} days`} actions={<Segmented value={days} onChange={setDays} options={[['30', '30 d'], ['90', '90 d'], ['365', '1 yr']]} />}>
+      <DataTable
+        exportName={`fast-movers-${days}d`}
+        rows={rows}
+        rowKey={(r) => r.key}
+        empty="No sales in this time"
+        hide={cost ? [] : ['p', 'm']}
+        columns={[
+          { key: 'n', label: 'Model', mobile: 'title', render: (r) => <b>{r.name}</b> },
+          { key: 'k', label: 'SKU', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.key}</span> },
+          { key: 's', label: 'Sold', num: true, mobile: 'badge', render: (r) => r.sold },
+          { key: 'd', label: 'Avg days to sell', num: true, render: (r) => r.avgDays.toFixed(1) },
+          { key: 'r', label: 'Sales', num: true, render: (r) => inr(r.revenue) },
+          { key: 'p', label: 'Profit', num: true, mobile: 'amount', render: (r) => <Money v={r.profit} /> },
+          { key: 'm', label: 'Margin', num: true, render: (r) => `${r.marginPct.toFixed(1)}%` },
+          { key: 'i', label: 'In stock now', num: true, render: (r) => r.inStock },
+        ]}
+      />
+    </Card>
+  );
+}
+/** v3 · M6: purchases and margin by staff and team, per period. */
+function StaffReport() {
+  let { c, S, month, user } = useStore();
+  let rows = c.staffPerf(month).filter((r) => r.bought || r.sold);
+  let team = (st) => teamsOf(S.settings).find((t) => t.id === (st.team || (st.office ? 'wholesale' : '')))?.name || '—';
+  let byTeam = {};
+  rows.forEach((r) => {
+    let k = team(r.st);
+    let t = (byTeam[k] ||= { k, bought: 0, boughtVal: 0, sold: 0, profit: 0 });
+    t.bought += r.bought;
+    t.boughtVal += r.boughtVal;
+    t.sold += r.sold;
+    t.profit += r.profit;
+  });
+  let cost = can(user, 'partners') || user.role === 'ops';
+  return (
+    <>
+      <Card title={`By staff · ${c.pName(month)}`} sub="Purchases count & value, items sold from their buying, margin">
+        <DataTable
+          exportName={`staff-${month}`}
+          rows={rows}
+          rowKey={(r) => r.st.id}
+          empty="No buying or selling this period"
+          hide={cost ? [] : ['p', 'm']}
+          columns={[
+            { key: 'n', label: 'Staff', mobile: 'title', render: (r) => <b>{r.st.name}</b> },
+            { key: 't', label: 'Team', mobile: 'sub', render: (r) => team(r.st) },
+            { key: 'b', label: 'Bought', num: true, render: (r) => r.bought },
+            { key: 'bv', label: 'Bought value', num: true, render: (r) => inr(r.boughtVal) },
+            { key: 's', label: 'Sold', num: true, render: (r) => r.sold },
+            { key: 'p', label: 'Profit on sold', num: true, mobile: 'amount', render: (r) => <Money v={r.profit} /> },
+            { key: 'm', label: 'Margin', num: true, render: (r) => `${r.marginPct.toFixed(1)}%` },
+            { key: 'd', label: 'Avg days to sell', num: true, render: (r) => r.daysToSell.toFixed(1) },
+            { key: 'u', label: 'Still unsold', num: true, render: (r) => r.unsold },
+          ]}
+        />
+      </Card>
+      <Card title="By team">
+        <DataTable
+          dense
+          rows={Object.values(byTeam)}
+          rowKey={(r) => r.k}
+          hide={cost ? [] : ['p']}
+          columns={[
+            { key: 'k', label: 'Team', mobile: 'title', render: (r) => <b>{r.k}</b> },
+            { key: 'b', label: 'Bought', num: true, render: (r) => r.bought },
+            { key: 'bv', label: 'Bought value', num: true, render: (r) => inr(r.boughtVal) },
+            { key: 's', label: 'Sold', num: true, render: (r) => r.sold },
+            { key: 'p', label: 'Profit', num: true, mobile: 'amount', render: (r) => <Money v={r.profit} /> },
+          ]}
+        />
+      </Card>
+    </>
   );
 }
 function BalancePosition() {
@@ -488,6 +611,9 @@ export function ReportsPage() {
           ...(full ? [['balance', 'Balance check']] : []),
           ['gst', 'GST tax cost'],
           ['ageing', 'Ageing & dealers'],
+          ['stock', 'Stock ageing'],
+          ['fast', 'Fast movers'],
+          ['staff', 'By staff & team'],
         ]}
       />
       <div className="print-area flex flex-col gap-5">
@@ -496,6 +622,9 @@ export function ReportsPage() {
         {e === 'gst' && <ProfitTrend />}
         {e === 'year' && <YearlyPL />}
         {e === 'ageing' && <Ageing />}
+        {e === 'stock' && <StockAgeingReport />}
+        {e === 'fast' && <FastMovers />}
+        {e === 'staff' && <StaffReport />}
       </div>
     </>
   );

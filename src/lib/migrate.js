@@ -4,7 +4,7 @@
 import { DEFAULT_TEAMS } from './access.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './periods.js';
 
-export const DATA_VERSION = 6;
+export const DATA_VERSION = 7;
 
 export const DEFAULT_PARTNERS = [
   { id: 'P-RIFAN', name: 'Rifan', share: 40 },
@@ -16,6 +16,7 @@ const first = (s) => String(s || '').trim().toLowerCase().split(/[\s(]/)[0];
 
 export function migrate(state) {
   if (!state || (state.version || 0) >= DATA_VERSION) return state;
+  if ((state.version || 0) >= 6) return migrateV7(state);
   const s = state;
   const rules = s.settings?.periodRules || DEFAULT_PERIOD_RULES;
   const startPeriod = periodOf(s.settings?.openingDate || new Date().toISOString().slice(0, 10), rules);
@@ -84,6 +85,17 @@ export function migrate(state) {
   (s.staff || []).forEach((st) => {
     if (!st.team) st.team = st.office ? 'wholesale' : (s.users || []).find((u) => u.staffId === st.id)?.team || '';
   });
+  s.version = 6;
+  return migrateV7(s);
+}
+
+//  v6 → v7: documents on purchases, repair job cards, follow-ups, stock locations, 15-day ageing alert.
+function migrateV7(s) {
+  for (const c of ['docs', 'jobs', 'followups']) s[c] = Array.isArray(s[c]) ? s[c] : [];
+  s.settings = { ...s.settings };
+  if (!s.settings.locations?.length) s.settings.locations = ['Office', 'Godown', 'In transit to Chennai', 'With dealer (on approval)', 'Damaged / Repair'];
+  if (!s.settings.stockDays || s.settings.stockDays > 15) s.settings.stockDays = 15;
+  if (s.settings.billRequiredAbove == null) s.settings.billRequiredAbove = 0;
   s.version = DATA_VERSION;
   return s;
 }

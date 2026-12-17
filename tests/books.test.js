@@ -190,3 +190,72 @@ test('J: a draft made via Claude posts only when its maker confirms it', async (
   assert.equal(s.purchases.length, 1);
   assert.equal(s.units.find((u) => u.serial === 'MCP1').status, 'in_stock');
 });
+
+test('L: documents on a purchase set bill status and warranty; removal needs approval; 10-file limit', () => {
+  const s = book();
+  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'DOC1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
+  const uid = s.purchases.find((p) => p.id === pb).lines[0];
+  let c = createEngine(s);
+  assert.equal(c.billStatusOf(c.U(uid)), 'pending');
+  const d = A.addDocument(s, { pb, unit: uid, type: 'bill', file: { id: 'F1', name: 'bill.jpg', mime: 'image/jpeg' }, original: { shop: 'Reliance Digital', billNo: 'RD-778', billDate: day(400), price: 38000, warrantyTill: '2027-06-30' } }, owner);
+  c = createEngine(s);
+  assert.equal(c.billStatusOf(c.U(uid)), 'received');
+  assert.equal(c.U(uid).warrantyTill, '2027-06-30');
+  assert.equal(c.originalBill(c.U(uid)).billNo, 'RD-778');
+  // removing goes through the approval flow and puts the status back to pending
+  const rid = requestChange(s, { action: 'removeDocument', args: { id: d, reason: 'Wrong photo' } }, staffUser);
+  decideChange(s, { id: rid, approve: true }, owner);
+  assert.equal(createEngine(s).billStatusOf(createEngine(s).U(uid)), 'pending');
+  A.setBillStatus(s, { units: [uid], status: 'none' });
+  assert.equal(createEngine(s).billStatusOf(createEngine(s).U(uid)), 'none');
+  for (let i = 0; i < 10; i++) A.addDocument(s, { pb, type: 'photo', file: { id: `P${i}`, name: 'p.jpg' } }, owner); // the removed bill does not count
+  assert.throws(() => A.addDocument(s, { pb, type: 'photo', file: { id: 'P10', name: 'p.jpg' } }, owner), /10 files/);
+});
+
+test('L: optional "bill required to sell" — blocked without the bill unless an admin overrides', () => {
+  const s = book();
+  s.settings.billRequiredAbove = 20000;
+  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'X', serial: 'BR1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
+  const unit = s.purchases.find((p) => p.id === pb).lines[0];
+  assert.throws(() => A.createSale(structuredClone(s), { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit, price: 30000 }] }, 'USR2'), /Original bill not attached/);
+  A.createSale(s, { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit, price: 30000 }], byAdmin: true, billOverride: true }, 'USR1');
+});
+
+test('M3/M4: locations, transfers and a repair job whose cost adds to the unit; books still tally', () => {
+  const s = book();
+  const pb = A.createPurchase(s, { date: day(5), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'TV', brand: 'Sony', model: '43', serial: 'TV1', cond: 'Used', price: 15000 }], payNow: 15000, mode: 'Cash' }, 'USR1');
+  const uid = s.purchases.find((p) => p.id === pb).lines[0];
+  A.moveUnits(s, { units: [uid], to: 'In transit to Chennai', date: day(4) }, owner);
+  assert.equal(A.locationOf(s.units.find((u) => u.id === uid), s.settings), 'In transit to Chennai');
+  const jc = A.saveJob(s, { unit: uid, problem: 'Panel lines', shop: 'Chennai TV care', status: 'At shop' }, owner);
+  assert.match(jc, /^JC\//);
+  assert.equal(A.locationOf(s.units.find((u) => u.id === uid), s.settings), 'Damaged / Repair');
+  A.saveJob(s, { id: jc, unit: uid, problem: 'Panel lines', status: 'Done', cost: 1200, mode: 'Cash', backTo: 'Godown' }, owner);
+  const c = createEngine(s);
+  assert.equal(c.unitCost(c.U(uid)), 16200);
+  assert.equal(A.locationOf(c.U(uid), s.settings), 'Godown');
+  assert.throws(() => A.saveJob(s, { id: jc, unit: uid, problem: 'x', status: 'Done', cost: 1 }, owner), /locked/);
+  const inv = A.createSale(s, { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit: uid, price: 20000 }] }, 'USR1');
+  const c2 = createEngine(s);
+  assert.equal(c2.saleProfit(c2.SL(inv)), 3800);
+  assert.equal(c2.balanceCheck().difference, 0);
+  A.saveChecklist(s, { unit: uid, checks: { working: true, remote: false }, damage: 'Scratch' }, owner);
+  assert.equal(s.units.find((u) => u.id === uid).qc.remote, false);
+});
+
+test('M2/M5: stock ageing buckets, fast movers, follow-ups', () => {
+  const s = book();
+  const pb = A.createPurchase(s, { date: day(20), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'Old', serial: 'OLD1', cond: 'Used', price: 10000 }], payNow: 0 }, 'USR1');
+  buyAndSell(s);
+  const c = createEngine(s);
+  const ageing = c.stockAgeing();
+  assert.equal(ageing.find((b) => b.label === '16–30 days').count, 1);
+  assert.equal(c.fastMovers(90)[0].sold, 1);
+  const k = s.contacts[0].id;
+  const f = A.addFollowup(s, { party: k, kind: 'bill', note: 'Get bill', due: day(0) }, owner);
+  assert.ok(createEngine(s).alerts().some((a) => /follow-up/.test(a.t)));
+  assert.ok(createEngine(s).alerts().some((a) => /without the original bill/.test(a.t)));
+  A.closeFollowup(s, { id: f, result: 'Received on WhatsApp' }, owner);
+  assert.equal(s.followups[0].status, 'done');
+  assert.ok(pb);
+});

@@ -7,6 +7,9 @@ import { config } from './config.js';
 import { resolveStorageMode } from './credentials.js';
 import * as drive from './google.js';
 
+/** Sub-folders of the Drive folder for files that are not data documents. */
+const FOLDERS = { backup: ['backups', 'Backups'], bill: ['bills', 'Bills'], doc: ['documents', 'Documents'], export: ['exports', 'Exports'] };
+
 const DOC_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
 export const assertDocName = (name) => {
   if (!DOC_RE.test(name)) throw Object.assign(new Error(`Invalid collection name "${name}"`), { status: 400 });
@@ -97,19 +100,23 @@ class DriveStorage {
 
   /** Saves a standalone file (CSV export or JSON backup) into a subfolder. */
   async saveFile(kind, name, content, mimeType) {
-    const [role, label] = kind === 'backup' ? ['backups', 'Backups'] : kind === 'bill' ? ['bills', 'Bills'] : ['exports', 'Exports'];
+    const [role, label] = FOLDERS[kind] || FOLDERS.export;
     const folder = await this.#subfolder(role, label);
     const file = await drive.createFile({ name, parent: folder.id, content, mimeType });
     return { id: file.id, name: file.name, link: file.webViewLink || '' };
   }
 
-  /** Reads a bill photo back (only files inside the Bills folder). */
-  async readBill(id) {
-    const folder = await this.#subfolder('bills', 'Bills');
-    const found = await drive.listFiles(`'${folder.id}' in parents and name contains 'bill-'`);
-    const f = found.find((x) => x.id === id);
-    if (!f) return null;
-    return { buffer: await drive.downloadBuffer(id), mimeType: f.mimeType, name: f.name };
+  /** Reads a file back, only if it sits in that kind's folder (Bills / Documents). */
+  async readFile(kind, id) {
+    const [role, label] = FOLDERS[kind] || [];
+    if (!role) return null;
+    const folder = await this.#subfolder(role, label);
+    const meta = await drive.getFileMeta(id).catch(() => null);
+    if (!meta || !(meta.parents || []).includes(folder.id)) return null;
+    return { buffer: await drive.downloadBuffer(id), mimeType: meta.mimeType, name: meta.name };
+  }
+  readBill(id) {
+    return this.readFile('bill', id);
   }
 
   async binaryInfo(name) {
@@ -174,16 +181,21 @@ class FileStorage {
     await fs.writeFile(`${file}.tmp`, JSON.stringify(data, null, 1));
     await fs.rename(`${file}.tmp`, file);
   }
-  async readBill(id) {
+  async readFile(kind, id) {
     const safe = String(id).replace(/[^\w.\- ]+/g, '_');
+    const label = (FOLDERS[kind] || [])[1];
+    if (!label) return null;
     try {
-      return { buffer: await fs.readFile(path.join(this.dir, 'Bills', safe)), mimeType: safe.endsWith('.png') ? 'image/png' : safe.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg', name: safe };
+      return { buffer: await fs.readFile(path.join(this.dir, label, safe)), mimeType: safe.endsWith('.png') ? 'image/png' : safe.endsWith('.pdf') ? 'application/pdf' : safe.endsWith('.webp') ? 'image/webp' : 'image/jpeg', name: safe };
     } catch {
       return null;
     }
   }
+  readBill(id) {
+    return this.readFile('bill', id);
+  }
   async saveFile(kind, name, content) {
-    const dir = path.join(this.dir, kind === 'backup' ? 'Backups' : kind === 'bill' ? 'Bills' : 'Exports');
+    const dir = path.join(this.dir, (FOLDERS[kind] || FOLDERS.export)[1]);
     await fs.mkdir(dir, { recursive: true });
     const safe = name.replace(/[^\w.\- ]+/g, '_');
     await fs.writeFile(path.join(dir, safe), content);

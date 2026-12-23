@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DATA_VERSION } from '../src/lib/migrate.js';
 import { startApi } from './helpers.js';
 
 let api;
@@ -44,7 +45,7 @@ test('setup creates an empty company with the owner (no e-mail → two-step off)
   // the three partners and their 40/30/30 split come with every new book
   assert.deepEqual(s.investors.filter((i) => i.kind === 'partner').map((i) => i.name), ['Rifan', 'Momi (Muhammed)', 'Hawaz']);
   assert.deepEqual(Object.values(s.settings.profitSplits[0].shares), [40, 30, 30]);
-  assert.equal(s.version, 8);
+  assert.equal(s.version, 9);
   assert.equal(s.settings.company, 'INMARKX DIGI HUB PRIVATE LIMITED');
   assert.equal(s.settings.twoStep, false);
   assert.equal(s.settings.opening, 0);
@@ -68,7 +69,7 @@ test('REST create / read / update / delete a contact', async () => {
   assert.equal((await api.call('GET', '/records/contacts/K1', undefined, t)).body.record.name, 'Test Buyer');
   const u = await api.call('PATCH', '/records/contacts/K1', { place: 'Kochi' }, t);
   assert.equal(u.body.record.place, 'Kochi');
-  const onDisk = JSON.parse(fs.readFileSync(path.join(api.dir, 'contacts.json'), 'utf8'));
+  const onDisk = JSON.parse(fs.readFileSync(path.join(api.dir, 'Live', 'contacts.json'), 'utf8'));
   assert.equal(onDisk[0].place, 'Kochi');
   // records are never deleted — not even by the owner
   assert.equal((await api.call('DELETE', '/records/contacts/K1', undefined, t)).status, 403);
@@ -80,7 +81,7 @@ test('sync: owner adds a staff login; hashes kept; counters merge; audit append-
   const before = (await api.call('GET', '/revision', undefined, t)).body.rev;
   const staffUser = { id: 'USR2', name: 'Nimisha', username: 'nimisha', role: 'staff', active: true, pass: 'a'.repeat(64) };
   const r = await api.call('POST', '/sync', {
-    baseRev: before,
+    v: DATA_VERSION, baseRev: before,
     ops: [
       { op: 'create', collection: 'users', id: 'USR2', record: staffUser },
       { op: 'create', collection: 'expenses', id: 'E1', record: { id: 'E1', date: '2026-12-06', cat: 'Office', amount: 500, mode: 'Cash' }, index: 0 },
@@ -92,7 +93,7 @@ test('sync: owner adds a staff login; hashes kept; counters merge; audit append-
   assert.equal(r.body.rev, before + 1);
   const { pass, ...noPass } = staffUser;
   await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: 'USR2', record: { ...noPass, phone: '9000000001' } }] }, t);
-  const users = JSON.parse(fs.readFileSync(path.join(api.dir, 'users.json'), 'utf8'));
+  const users = JSON.parse(fs.readFileSync(path.join(api.dir, 'Live', 'users.json'), 'utf8'));
   assert.equal(users.find((u) => u.id === 'USR2').pass, 'a'.repeat(64));
   assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'audit', id: 'LT' }] }, t)).status, 403);
   assert.equal((await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'auth', id: 'x', record: { id: 'x' } }] }, t)).status, 400);
@@ -156,7 +157,7 @@ test('an Excel copy of the books is kept up to date and can be downloaded', asyn
   const ExcelJS = (await import('exceljs')).default;
   const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'expenses', id: 'EXL1', record: { id: 'EXL1', date: '2026-12-06', cat: 'Rent', amount: 7777, mode: 'Bank' }, index: 0 }] }, t);
-  const file = path.join(api.dir, 'MARCX ERP Data.xlsx');
+  const file = path.join(api.dir, 'Live', 'MARCX ERP Data.xlsx');
   for (let i = 0; i < 40 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 500));
   const wb = new ExcelJS.Workbook();
@@ -183,9 +184,16 @@ test('two-step switched on without Gmail permission never locks the owner out', 
   const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
   const data = (await api.call('GET', '/data', undefined, t)).body;
   const rev = (await api.call('GET', '/revision', undefined, t)).body.rev;
-  const r = await api.call('POST', '/sync', { baseRev: rev, ops: [], meta: { settings: { ...data.state.settings, twoStep: true } } }, t);
+  const r = await api.call('POST', '/sync', { v: DATA_VERSION, baseRev: rev, ops: [], meta: { settings: { ...data.state.settings, twoStep: true } } }, t);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const login = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' });
   assert.equal(login.status, 200);
   assert.ok(login.body.token, 'password-only sign-in while e-mail cannot be sent');
+});
+
+test('a page left open since before an update cannot save with the old rules', async () => {
+  const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
+  const r = await api.call('POST', '/sync', { baseRev: 1, ops: [], meta: { theme: 'x' } }, t);
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /Reload this page/);
 });

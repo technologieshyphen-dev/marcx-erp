@@ -103,7 +103,15 @@ function DriveDialog({ open, onClose }) {
 
   const restore = (file) =>
     run("restore", async () => {
-      const pack = JSON.parse(await file.text());
+      let text;
+      if (/\.zip$/i.test(file.name)) {
+        const { default: JSZip } = await import("jszip");
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const entry = zip.file(/\.json$/i)[0];
+        if (!entry) throw new Error("This ZIP has no MARCX backup in it.");
+        text = await entry.async("string");
+      } else text = await file.text();
+      const pack = JSON.parse(text);
       if (
         !confirm(
           "Replace ALL current ERP records with this backup? A copy of the current data is kept first.",
@@ -243,7 +251,7 @@ function DriveDialog({ open, onClose }) {
         <input
           ref={fileRef}
           type="file"
-          accept="application/json,.json"
+          accept="application/json,.json,.zip"
           hidden
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -257,13 +265,13 @@ function DriveDialog({ open, onClose }) {
         <div className="mdrive-note">
           {mode === "server" ? (
             <p>
-              <b>MARCX ERP Data.xlsx</b> — an Excel copy with one sheet per
-              register (Sales, Purchases, Stock units, Contacts, Expenses…),
-              updated automatically after every change. The app itself works
-              from <b>meta.json</b> and one file per register (<b>sales.json</b>
-              , <b>purchases.json</b>…). CSV exports go to the <b>Exports</b>{" "}
-              sub-folder and backups to <b>Backups</b>. Changes made by other
-              users appear here automatically within half a minute.
+              <b>Live › MARCX ERP Data.xlsx</b> is the Excel copy, one sheet per
+              register, updated after every change. Bills, receipts and photos
+              are in <b>Periods</b>, one folder per month and one per bill.
+              Seller IDs are in <b>KYC (private)</b>. Every night a backup goes
+              to <b>Backups › Daily</b>. Please do not move or edit the files in{" "}
+              <b>Live</b>. Space used, backups and the restore test are in
+              Settings → Storage & backup.
             </p>
           ) : (
             <p>

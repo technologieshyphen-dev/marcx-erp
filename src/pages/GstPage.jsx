@@ -8,27 +8,58 @@ import {
   DataTable,
   Hint,
   PageHeader,
-  PeriodChip,
+  Select,
   Stat,
   Tabs,
 } from '../components/ui.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
-import { fmtDate, inr, inr2 } from '../lib/format.js';
+import { fmtDate, inr, inr2, stateCode } from '../lib/format.js';
 import { downloadCsv, useFilterParam } from '../lib/hooks.js';
-import { periodName, periodSpan } from '../lib/periods.js';
+import { TODAY } from '../lib/format.js';
+import { maskId } from '../lib/kyc.js';
+import { periodName } from '../lib/periods.js';
+import { useState } from 'react';
 import { useStore } from '../store.jsx';
 const hsnLabel = (e) => CATEGORIES.find((t) => t.hsn === e)?.label || e;
+const pad = (n) => String(n).padStart(2, '0');
+const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+/** GST periods follow the calendar (month or quarter), not the 6th → 5th accounting month. */
+function gstPeriods(cycle, first) {
+  let out = [];
+  let y = +TODAY.slice(0, 4);
+  let m = +TODAY.slice(5, 7);
+  if (cycle === 'quarterly') {
+    let q = Math.floor((m - 1) / 3);
+    for (let i = 0; i < 9; i++) {
+      let a = q * 3 + 1;
+      out.push({ key: `${y}-Q${q + 1}`, label: `${['Jan–Mar', 'Apr–Jun', 'Jul–Sep', 'Oct–Dec'][q]} ${y}`, start: `${y}-${pad(a)}-01`, end: `${y}-${pad(a + 2)}-${lastDay(y, a + 2)}` });
+      if (--q < 0) (q = 3), y--;
+    }
+  } else {
+    for (let i = 0; i < 24; i++) {
+      out.push({ key: `${y}-${pad(m)}`, label: periodName(`${y}-${pad(m)}`), start: `${y}-${pad(m)}-01`, end: `${y}-${pad(m)}-${lastDay(y, m)}` });
+      if (--m < 1) (m = 12), y--;
+    }
+  }
+  return out.filter((p, i) => i === 0 || !first || p.end >= first);
+}
 export function GstPage() {
-  let { c: e, S, month } = useStore();
+  let { c: e, S } = useStore();
+  let cycle = S.settings.gstCycle === 'quarterly' ? 'quarterly' : 'monthly';
+  let periods = gstPeriods(cycle, S.settings.openingDate);
+  let [key, setKey] = useState(periods[0].key);
+  let P = periods.find((x) => x.key === key) || periods[0];
+  let within = (r) => r.date >= P.start && r.date <= P.end;
   let [r, i] = useFilterParam('summary');
-  let a = e.sales().filter((t) => e.pOf(t) === month);
-  let o = a.filter((e) => e.tax !== 'bos');
+  let a = e.sales().filter(within).sort((x, y) => x.date.localeCompare(y.date) || x.id.localeCompare(y.id));
+  // Normal bills print no tax, but GST on their margin is reported like any margin-scheme sale — never as exempt.
+  let o = a;
   let s = a.filter((e) => e.tax === 'bos');
   let c = (t) => {
     let n = e.C(t.contact);
     let r = e.gstOf(t);
-    let i = e.isInterState(t.contact);
-    let a = t.tax === 'margin' ? (e.gstMargin(t).margin * 100) / 118 : e.gstFull(t).taxable;
+    let i = e.saleInter(t);
+    let a = t.tax === 'full' ? e.gstFull(t).taxable : (e.gstMargin(t).margin * 100) / 118;
     return {
       id: t.id,
       s: t,
@@ -40,20 +71,21 @@ export function GstPage() {
       cgst: i ? 0 : r / 2,
       sgst: i ? 0 : r / 2,
       inter: i,
+      pos: e.posOf(t),
       b2b: !!n.gstin,
     };
   };
   let l = o.map(c);
   let u = (e, t) => e.reduce((e, n) => e + (typeof t == 'function' ? t(n) : n[t]), 0);
   let d = (S.notes || [])
-    .filter((t) => t.status !== 'cancelled' && e.pOf(t) === month)
+    .filter((t) => t.status !== 'cancelled' && within(t) && e.SL(t.invoice) && e.SL(t.invoice).status !== 'cancelled')
     .map((t) => {
       let n = e.SL(t.invoice);
       let r = e.C(n.contact);
       // Margin scheme: a note can only move the margin (never below zero), so tax never goes negative.
       let g = e.noteGst(t);
       let a = g.tax;
-      let o = e.isInterState(n.contact);
+      let o = e.saleInter(n);
       return {
         id: t.id,
         n: t,
@@ -85,15 +117,28 @@ export function GstPage() {
     })
   );
   let p = Object.values(f).sort((e, t) => e.hsn.localeCompare(t.hsn));
-  let m = e.purchases().filter((t) => e.pOf(t) === month);
+  let m = e.purchases().filter(within);
   let h = u(s, (t) => e.saleTotal(t));
+  let normalTax = u(l.filter((x) => x.s.tax === 'bos'), 'tax');
   let g = u(
-    l.filter((e) => e.s.tax === 'margin'),
+    l.filter((e) => e.s.tax !== 'full'),
     (e) => e.value - e.taxable - e.tax
   );
   let _ = u(l, 'tax') + u(d, 'tax');
-  let v = e.pRange(month);
-  let y = `${month}_${v.start}_${v.end}`;
+  let y = `${P.key}_${P.start}_${P.end}`;
+  // Table 13: documents issued, by number series
+  let series = {};
+  let note = (id, cancelled) => {
+    let k = id.replace(/\/\d+$/, '');
+    let x = (series[k] ||= { id: k, from: id, to: id, total: 0, cancelled: 0 });
+    if (id < x.from) x.from = id;
+    if (id > x.to) x.to = id;
+    x.total++;
+    if (cancelled) x.cancelled++;
+  };
+  S.sales.filter(within).forEach((x) => note(x.id, x.status === 'cancelled'));
+  (S.notes || []).filter(within).forEach((x) => note(x.id, x.status === 'cancelled'));
+  let docsIssued = Object.values(series).sort((x, z) => x.id.localeCompare(z.id));
   let b = {
     gstr1: () =>
       downloadCsv(`gstr1-${y}`, [
@@ -112,12 +157,12 @@ export function GstPage() {
           'SGST',
         ],
         ...l.map((e) => [
-          e.b2b ? 'B2B' : 'B2C',
+          e.b2b ? 'B2B' : e.inter && e.value > 100000 ? 'B2CL' : 'B2CS',
           e.id,
           e.s.date,
           e.k.name,
-          e.k.gstin,
-          e.k.state,
+          e.b2b ? e.k.gstin : '',
+          `${stateCode(e.pos)}-${e.pos}`,
           TAX_LABELS[e.s.tax],
           e.value,
           e.taxable.toFixed(2),
@@ -140,19 +185,17 @@ export function GstPage() {
         ['HSN', 'Description', 'Qty', 'Value', 'Taxable', 'Tax'],
         ...p.map((e) => [e.hsn, hsnLabel(e.hsn), e.qty, e.value, e.taxable.toFixed(2), e.tax.toFixed(2)]),
         [],
-        ['Exempt / non-GST (bill of supply)', '', '', h],
+        ['Documents issued', 'From', 'To', 'Total', 'Cancelled'],
+        ...docsIssued.map((x) => [x.id, x.from, x.to, x.total, x.cancelled]),
+        [],
+        ['Nil-rated / exempt supplies', '', '', 0],
+        ['Of which Normal bills (GST on margin counted above)', s.length, '', h, normalTax.toFixed(2)],
       ]),
     sales: () =>
       downloadCsv(`sales-register-${y}`, [
         ['No', 'Date', 'Party', 'GSTIN', 'Type', 'Value', 'Taxable', 'Tax', 'Status'],
         ...a.map((t) => {
-          let n =
-            t.tax === 'bos'
-              ? {
-                  taxable: 0,
-                  tax: 0,
-                }
-              : c(t);
+          let n = c(t);
           return [
             t.id,
             t.date,
@@ -174,7 +217,7 @@ export function GstPage() {
           t.date,
           e.C(t.contact).name,
           e.C(t.contact).phone,
-          e.C(t.contact).idno,
+          maskId(e.C(t.contact).idno),
           t.lines.length,
           [...new Set(t.lines.map((t) => e.U(t).hsn))].join(' '),
           t.total,
@@ -185,10 +228,11 @@ export function GstPage() {
   return (
     <>
       <PageHeader
-        title={`GST workspace · ${periodName(month)}`}
-        sub={`For the accountant / CA. Accounting period ${periodSpan(month, e.RULES)} — check with your CA whether returns are filed by calendar month.`}
+        title={`GST workspace · ${P.label}`}
+        sub={`For the CA. Calendar ${cycle === 'quarterly' ? 'quarter' : 'month'} ${fmtDate(P.start)} – ${fmtDate(P.end)} (change monthly / quarterly in Settings). Profit and salary keep the 6th → 5th month.`}
         actions={
           <>
+            <Select aria-label="GST period" className="w-44" value={P.key} onChange={(x) => setKey(x.target.value)} options={periods.map((x) => [x.key, x.label])} />
             <Button variant="secondary" icon={DownloadIcon} onClick={b.gstr1}>
               GSTR-1 (CSV)
             </Button>
@@ -203,19 +247,18 @@ export function GstPage() {
           </>
         }
       />
-      <PeriodChip />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat
-          label="Tax invoices"
+          label="Bills with GST counted"
           value={l.length}
           sub={`${l.filter((e) => e.b2b).length} B2B · ${l.filter((e) => !e.b2b).length} B2C`}
         />
         <Stat label="Taxable value" value={inr(u(l, 'taxable'))} tone="ok" />
         <Stat label="Output tax (after notes)" value={inr(_)} tone="warn" />
         <Stat
-          label="Exempt / non-GST sales"
+          label="Normal bills"
           value={inr(h)}
-          sub={`${s.length} bill(s) of supply`}
+          sub={`${s.length} bill(s) · GST on margin ${inr(normalTax)}`}
           tone="muted"
         />
         <Stat
@@ -234,12 +277,13 @@ export function GstPage() {
           ['gstr1', 'GSTR-1 detail', l.length],
           ['cdn', 'Credit / debit notes', d.length],
           ['hsn', 'HSN summary', p.length],
+          ['docs', 'Documents issued', docsIssued.length],
           ['registers', 'Registers'],
         ]}
       />
       <div className="print-area flex flex-col gap-5">
         {r === 'summary' && (
-          <Card title="GSTR-3B · Table 3.1" sub="Margin-scheme invoices: taxable value = margin × 100 ÷ 118">
+          <Card title="GSTR-3B · Table 3.1" sub="Margin-scheme and Normal bills: taxable value = margin × 100 ÷ 118">
             <DataTable
               rows={[
                 {
@@ -252,13 +296,13 @@ export function GstPage() {
                 {
                   id: 'c',
                   l: '(c) Nil-rated / exempted',
-                  v: h,
+                  v: 0,
                   i: 0,
                   cs: 0,
                 },
                 {
                   id: 'e',
-                  l: '(e) Non-GST — purchase value part of margin-scheme sales',
+                  l: 'For information: purchase value inside margin-scheme and Normal bills (no tax, Rule 32(5))',
                   v: g,
                   i: 0,
                   cs: 0,
@@ -299,9 +343,9 @@ export function GstPage() {
               ]}
             />
             <Hint className="mt-3">
-              Inward supplies are from unregistered sellers of used goods — no input tax credit. Exempt and
-              non-GST totals are shown so the whole book reconciles: taxable + tax + exempt + non-GST = all
-              sales.
+              Purchases are from unregistered sellers of used goods — no GST and no input credit. Normal bills are
+              counted here with GST on their margin, not as exempt; your CA should confirm this treatment.
+              Taxable + tax + purchase value = all sales.
             </Hint>
           </Card>
         )}
@@ -346,7 +390,8 @@ export function GstPage() {
                   mobile: 'badge',
                   render: (e) => (
                     <Badge tone={e.b2b ? 'brand' : 'muted'}>
-                      {e.b2b ? 'B2B' : e.inter && e.value > 250000 /* 25e4 */ ? 'B2CL' : 'B2CS'}
+                      {e.b2b ? 'B2B' : e.inter && e.value > 100000 ? 'B2CL' : 'B2CS'}
+                      {e.s.tax === 'bos' ? ' · Normal' : ''}
                     </Badge>
                   ),
                 },
@@ -483,11 +528,26 @@ export function GstPage() {
             />
           </Card>
         )}
+        {r === 'docs' && (
+          <Card title="Documents issued (Table 13)" sub="Number series used in this period — also the cancelled numbers">
+            <DataTable
+              rows={docsIssued}
+              empty="No documents in this period"
+              columns={[
+                { key: 'id', label: 'Series', mobile: 'title', render: (x) => <b>{x.id}</b> },
+                { key: 'f', label: 'From', mobile: 'sub', render: (x) => x.from },
+                { key: 't', label: 'To', mobile: 'sub', render: (x) => x.to },
+                { key: 'n', label: 'Total', num: true, mobile: 'amount', render: (x) => x.total },
+                { key: 'c', label: 'Cancelled', num: true, render: (x) => x.cancelled },
+              ]}
+            />
+          </Card>
+        )}
         {r === 'registers' && (
           <div className="grid gap-5 lg:grid-cols-2">
             <Card
               title="Sales register"
-              sub={`${a.length} documents incl. bills of supply`}
+              sub={`${a.length} bills, Normal bills included`}
               actions={
                 <Button variant="secondary" size="sm" icon={DownloadIcon} onClick={b.sales}>
                   CSV
@@ -510,7 +570,7 @@ export function GstPage() {
                     mobile: 'badge',
                     render: (e) => (
                       <Badge tone={e.tax === 'bos' ? 'muted' : 'brand'}>
-                        {e.tax === 'bos' ? 'BOS' : e.tax === 'margin' ? 'Margin' : 'Full'}
+                        {e.tax === 'bos' ? 'Normal' : e.tax === 'margin' ? 'Margin' : 'Full'}
                       </Badge>
                     ),
                   },
@@ -562,7 +622,7 @@ export function GstPage() {
           </div>
         )}
         <Callout tone="info" title="One legal book — no hidden mode">
-          Every taxable and non-taxable sale is numbered in sequence and visible to the owner, the accountant
+          Every GST bill and Normal bill is numbered in sequence and visible to the owner, the accountant
           and any auditor. The tax filter at the top is only a labelled view; it never removes anything from
           totals or returns.
         </Callout>

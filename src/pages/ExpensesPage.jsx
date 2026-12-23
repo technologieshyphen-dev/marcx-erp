@@ -18,17 +18,20 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { can } from '../lib/access.js';
+import { can, canAsk } from '../lib/access.js';
 import { addExpense } from '../lib/actions.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
-import { api, billUrl, prepareBill } from '../sync/client.js';
+import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
+import { FileButtons } from '../components/capture.jsx';
 import { EXPENSE_CATS, PAY_MODES } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
-function ExpenseForm({ onClose }) {
+function ExpenseForm({ onClose, edit }) {
+  let change = useChange();
+  let [reason, setReason] = useState('');
   let { act, c, S, user, toast } = useStore();
   let [uploading, setUploading] = useState(false);
   let limit = +S.settings.expenseLimit || 0;
@@ -43,6 +46,7 @@ function ExpenseForm({ onClose }) {
     exclude: false,
     remarks: '',
     periodOverride: '',
+    ...(edit || {}),
   });
   let a = c.pDate(r.date);
   let o = [-1, 0, 1].map((e) => {
@@ -61,7 +65,7 @@ function ExpenseForm({ onClose }) {
     <Modal
       open
       onClose={onClose}
-      title="New expense"
+      title={edit ? 'Edit expense' : 'New expense'}
       sub="Posts to Cash & Bank and the accounting-period P&L"
       footer={
         <>
@@ -71,6 +75,10 @@ function ExpenseForm({ onClose }) {
           <Button
             disabled={uploading}
             onClick={() => {
+              if (edit) {
+                if (change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
+                return;
+              }
               let pending = false;
               act(
                 (e) => {
@@ -89,7 +97,7 @@ function ExpenseForm({ onClose }) {
               ) && (toast(pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), onClose());
             }}
           >
-            {uploading ? 'Uploading bill…' : 'Save expense'}
+            {uploading ? 'Uploading bill…' : edit ? 'Save change' : 'Save expense'}
           </Button>
         </>
       }
@@ -196,27 +204,38 @@ function ExpenseForm({ onClose }) {
           <Field label="Spent by (staff)">
             <Select value={r.spentBy} onChange={(e) => s({ spentBy: e.target.value })} options={[['', '—'], ...S.staff.map((x) => [x.id, x.name])]} />
           </Field>
-          <Field label="Bill / photo" hint={r.bill ? `Attached · ${r.bill.name}` : 'Photo or PDF — saved in the Drive folder “Bills”'}>
-            <Input
-              type="file"
-              accept="image/*,application/pdf"
-              capture="environment"
-              className="!py-2 text-[12px]"
-              onChange={async (e) => {
-                let f = e.target.files?.[0];
-                if (!f) return;
-                setUploading(true);
-                try {
-                  let up = await api.uploadBill(await prepareBill(f));
-                  s({ bill: { id: up.id, name: up.name, mime: up.mime, link: up.link } });
-                } catch (err) {
-                  toast(err.message, 'neg');
-                } finally {
-                  setUploading(false);
-                }
-              }}
-            />
-          </Field>
+          {!edit && (
+            <Field label="Bill / photo" hint={r.bill ? `Attached · ${r.bill.name}` : 'Photo or PDF — saved in this month’s Expenses folder in Google Drive'}>
+              <div>
+                <FileButtons
+                  compact
+                  multiple={false}
+                  busy={uploading}
+                  onFiles={async ([f]) => {
+                    setUploading(true);
+                    try {
+                      let up = await uploadFile({ target: { kind: 'expense', date: r.date }, file: await prepareFile(f) });
+                      s({ bill: { id: up.id, name: up.name, mime: up.mime, link: up.link } });
+                    } catch (err) {
+                      toast(err.message, 'neg');
+                    } finally {
+                      setUploading(false);
+                    }
+                  }}
+                />
+              </div>
+            </Field>
+          )}
+          {r.cat === 'GST payment' && (
+            <div className="rounded-xl bg-brand-soft px-3 py-2 text-[12.5px] sm:col-span-2">
+              GST paid to the government. It first settles the tax collected on full-price GST bills (now {inr(c.gstCollectedDue())}); only the rest, GST on the margin, counts as a cost.
+            </div>
+          )}
+          {edit && (
+            <Field label="Reason for the change" required className="sm:col-span-2" hint="Kept in the audit log">
+              <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+            </Field>
+          )}
           {limit > 0 && +r.amount > limit && !isApprover(user) && (
             <div className="sm:col-span-2 rounded-xl bg-warn-soft px-3 py-2 text-[12.5px] font-semibold text-warn">
               Above the {inr(limit)} limit — it counts in the books after Hawas or Rifan approves it.
@@ -244,11 +263,12 @@ export function ExpensesPage() {
   let [o, s] = useState('');
   let [c, l] = useState('');
   let [voiding, setVoiding] = useState(null);
+  let [editing, setEditing] = useState(null);
   let all = S.expenses.filter((e) => t.pOf(e) === month);
   let u = all.filter((e) => !e.status || e.status === 'ok');
   let openBill = async (b) => {
     try {
-      window.open(await billUrl(b.id), '_blank');
+      window.open(await fileUrl(b.id), '_blank');
     } catch (err) {
       toast(err.message, 'neg');
     }
@@ -376,7 +396,12 @@ export function ExpensesPage() {
                           View bill
                         </Button>
                       )}
-                      {can(user, 'expenses', 'full') && e.status !== 'cancelled' && (
+                      {canAsk(user, 'expenses') && e.status !== 'cancelled' && (
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(e)}>
+                          Edit
+                        </Button>
+                      )}
+                      {canAsk(user, 'expenses') && e.status !== 'cancelled' && (
                         <Button size="sm" variant="ghost" className="text-neg" onClick={() => setVoiding(e)}>
                           Void
                         </Button>
@@ -396,6 +421,7 @@ export function ExpensesPage() {
         </Card>
       </div>
       {isNew && <ExpenseForm onClose={() => setNew(false)} />}
+      {editing && <ExpenseForm edit={editing} onClose={() => setEditing(null)} />}
       <PromptDialog
         open={!!voiding}
         onClose={() => setVoiding(null)}

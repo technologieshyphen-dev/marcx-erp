@@ -4,6 +4,7 @@ import {
   FileTextIcon,
   IndianRupeeIcon,
   PackageCheckIcon,
+  PencilIcon,
   PlusIcon,
   RotateCcwClockIcon,
   RulerIcon,
@@ -25,6 +26,7 @@ import {
   Hint,
   Input,
   Modal,
+  MoreActions,
   Money,
   PageHeader,
   PeriodFilter,
@@ -39,11 +41,17 @@ import {
   periodMatch,
 } from '../components/ui.jsx';
 import { can, isOwnOnly } from '../lib/access.js';
-import { cancelPurchase, createPurchase, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
+import { DOC_TYPES, addDocument, alive, createPurchase, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
+import { isKycType, maskId, showPan } from '../lib/kyc.js';
+import { MOBILE_RE } from '../lib/format.js';
+import { StagedFiles } from '../components/capture.jsx';
+import { ScanButton } from '../components/scan.jsx';
+import { renameText } from '../sync/renumber.js';
+import { uploadFile } from '../sync/client.js';
 import { teamsOf } from '../lib/access.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
-import { DocsPanel } from '../components/documents.jsx';
+import { DocsPanel, KycBadge, localPreviews } from '../components/documents.jsx';
 import { ChecklistSheet } from '../components/unitExtras.jsx';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
@@ -181,7 +189,11 @@ function RangeChip({ range, price, cond }) {
   );
 }
 function PurchaseForm({ open, onClose, onSaved }) {
-  let { S, c: i, act, user } = useStore();
+  let { S, c: i, act, user, saveNow, toast } = useStore();
+  let [files, setFiles] = useState([]);
+  let [kycReason, setKycReason] = useState('');
+  let [busy, setBusy] = useState('');
+  let [left, setLeft] = useState(null); // files that could not be uploaded: { pb, files }
   let s = user.role === 'staff' ? user.staffId : '';
   let [c, l] = useState(() => ({
     date: TODAY,
@@ -221,7 +233,69 @@ function PurchaseForm({ open, onClose, onSaved }) {
     let rg = rangeOf(ln);
     return rg && +ln.price > rg.max;
   });
-  let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase());
+  let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase() && !['returned', 'sent_back'].includes(t.status));
+  let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : null;
+  let kyc = kycNeed(S, known?.id, f, files);
+  /** Files are sent after the bill is safely saved (and has its final number). */
+  let sendFiles = async (pb, list) => {
+    let done = 0;
+    let failed = [];
+    for (let x of list) {
+      setBusy(`Saving file ${done + failed.length + 1} of ${list.length}…`);
+      try {
+        let saved = await uploadFile({ target: isKycType(x.type) ? { kind: 'kyc', pb } : { kind: 'purchase', pb }, type: x.type, file: x.file, masked: x.file.masked });
+        if (x.file.url) localPreviews.set(saved.id, x.file.url);
+        let ok = act((t) => addDocument(t, { pb, type: x.type, file: saved }, user), { action: isKycType(x.type) ? 'Added seller ID' : 'Added purchase document', ref: pb, detail: DOC_TYPES[x.type] });
+        ok ? done++ : failed.push(x);
+      } catch (e) {
+        failed.push({ ...x, error: e.message });
+      }
+    }
+    setBusy('');
+    if (failed.length) {
+      setLeft({ pb, files: failed });
+      return false;
+    }
+    if (done) toast(`${done} file${done === 1 ? '' : 's'} saved in Google Drive`);
+    return true;
+  };
+  let save = async () => {
+    let e = '';
+    let ok = act(
+      (t) => {
+        e = createPurchase(t, { ...c, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
+        let pb = t.purchases.find((x) => x.id === e);
+        if (pb.range?.status === 'pending') {
+          requestChange(
+            t,
+            {
+              action: 'priceOverRange',
+              args: { id: e, reason: pb.range.reason },
+              ref: e,
+              summary: pb.range.over.map((x) => `${x.sku} ${inr(x.price)} > max ${inr(x.max)}`).join(' · '),
+            },
+            user
+          );
+        }
+      },
+      { action: 'Created purchase bill', detail: `${c.lines.length} item(s) · ${inr(f)}` },
+      'Purchase bill saved'
+    );
+    if (!ok) return;
+    if (files.length) {
+      setBusy('Saving the bill…');
+      let r = await saveNow();
+      if (r.error) {
+        setBusy('');
+        setLeft({ pb: e, files, wait: true });
+        return toast(`The bill is saved on this phone; files wait: ${r.error}`, 'neg');
+      }
+      e = renameText(e, r.renamed || {});
+      if (!(await sendFiles(e, files))) return;
+    }
+    onSaved?.(e);
+    onClose();
+  };
   return (
     <Modal
       open={open}
@@ -238,45 +312,26 @@ function PurchaseForm({ open, onClose, onSaved }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            onClick={() => {
-              let e = '';
-              if (
-                act(
-                  (t) => {
-                    e = createPurchase(t, { ...c, byAdmin: isApprover(user) }, user.id);
-                    let pb = t.purchases.find((x) => x.id === e);
-                    if (pb.range?.status === 'pending') {
-                      requestChange(
-                        t,
-                        {
-                          action: 'priceOverRange',
-                          args: { id: e, reason: pb.range.reason },
-                          ref: e,
-                          summary: pb.range.over.map((x) => `${x.sku} ${inr(x.price)} > max ${inr(x.max)}`).join(' · '),
-                        },
-                        user
-                      );
-                    }
-                  },
-                  {
-                    action: 'Created purchase bill',
-                    detail: `${c.lines.length} item(s) · ${inr(f)}`,
-                  },
-                  'Purchase bill saved'
-                )
-              ) {
-                onSaved?.(e);
-                onClose();
-              }
-            }}
-          >
-            Save bill
+          <Button onClick={left ? async () => (await sendFiles(left.pb, left.files)) && (onSaved?.(left.pb), onClose()) : save} disabled={!!busy}>
+            {busy || (left ? 'Send the files again' : 'Save bill')}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-6">
+      {left && (
+        <div className="mb-4 rounded-2xl border border-warn/40 bg-warn-soft p-3 text-[13px]">
+          <b className="text-warn">{left.pb} is saved. {left.files.length} file(s) are still on this phone.</b>
+          <ul className="mt-1">
+            {left.files.map((x) => (
+              <li key={x.key}>
+                {DOC_TYPES[x.type]} {x.error ? `· ${x.error}` : ''}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">Press “Send the files again”, or close and add them later from the bill.</p>
+        </div>
+      )}
+      <div className={cx('flex flex-col gap-6', left && 'pointer-events-none opacity-50')}>
         <section>
           <StepRow n={1}>Seller</StepRow>
           <ContactPicker
@@ -313,7 +368,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     staff: e.target.value,
                   })
                 }
-                options={[['', 'Choose staff…'], ...S.staff.map((e) => [e.id, e.name])]}
+                options={[['', 'Choose staff…'], ...S.staff.filter((e) => !e.left).map((e) => [e.id, e.name])]}
               />
             </Field>
             <Field label="Team" hint="Its price list is checked below">
@@ -400,7 +455,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         options={[
                           ['', '+ New model (adds to SKU master)'],
                           ...CATEGORIES.flatMap((e) =>
-                            S.items
+                            alive(S.items)
                               .filter((t) => t.cat === e.key)
                               .map((e) => [e.id, `${e.sku} — ${e.brand} ${e.model}`])
                           ),
@@ -501,16 +556,19 @@ function PurchaseForm({ open, onClose, onSaved }) {
                       className="col-span-2 md:col-span-6"
                       error={l ? 'Already in the system — duplicate refused' : ''}
                     >
-                      <Input
-                        value={e.serial}
-                        onChange={(e) =>
-                          d(t, {
-                            serial: e.target.value.toUpperCase(),
-                          })
-                        }
-                        placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'}
-                        className={cx('font-mono', l && '!border-neg')}
-                      />
+                      <div className="flex gap-2">
+                        <Input
+                          value={e.serial}
+                          onChange={(e) =>
+                            d(t, {
+                              serial: e.target.value.toUpperCase(),
+                            })
+                          }
+                          placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'}
+                          className={cx('min-w-0 flex-1 font-mono', l && '!border-neg')}
+                        />
+                        <ScanButton onRead={(v) => d(t, { serial: v.toUpperCase() })} className="shrink-0" />
+                      </div>
                     </Field>
                   </div>
                 </div>
@@ -575,6 +633,18 @@ function PurchaseForm({ open, onClose, onSaved }) {
             )}
           </div>
         </section>
+        <section>
+          <StepRow n={5}>Documents</StepRow>
+          <StagedFiles value={files} onChange={setFiles} kycOnFile={!!known && i.kycOf(known.id).length > 0} />
+          {kyc.need && f > 0 && (
+            <div className="mt-3 rounded-2xl border border-warn/40 bg-warn-soft p-3">
+              <b className="text-[13px] text-warn">Seller ID photo is missing{kyc.above > 0 ? ` (needed above ${inr(kyc.above)})` : ''}</b>
+              <Field label={isApprover(user) ? 'Reason (an admin may leave it empty)' : 'Add Aadhaar / PAN above, or write why it is missing'} className="mt-2">
+                <Input value={kycReason} onChange={(e) => setKycReason(e.target.value)} placeholder="Customer will send it by WhatsApp" />
+              </Field>
+            </div>
+          )}
+        </section>
       </div>
     </Modal>
   );
@@ -583,6 +653,7 @@ function PurchaseDetail({ id, onClose }) {
   let { c: n, S, act, user } = useStore();
   let change = useChange();
   let [qcUnit, setQcUnit] = useState(null);
+  let [editing, setEditing] = useState(false);
   let o = useNavigate();
   let [s, c] = useState(false);
   let [l, u] = useState(false);
@@ -611,8 +682,12 @@ function PurchaseDetail({ id, onClose }) {
         d.status !== 'cancelled' &&
         g && (
           <>
+            <MoreActions>
             <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
               Cancel bill
+            </Button>
+            <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
+              Edit
             </Button>
             {d.lines.some((x) => ['in_stock', 'damaged', 'incoming'].includes(n.U(x)?.status)) && (
               <Button variant="secondary" icon={Undo2Icon} onClick={() => o(`/returns?f=purchases&new=purchase&pb=${encodeURIComponent(d.id)}`)}>
@@ -626,6 +701,7 @@ function PurchaseDetail({ id, onClose }) {
             >
               Voucher
             </Button>
+            </MoreActions>
             {p > 0 && (
               <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
                 Record payment
@@ -690,7 +766,14 @@ function PurchaseDetail({ id, onClose }) {
                 ? [['Price range', <Badge tone="warn">Below min</Badge>]]
                 : []),
             ['Goods received on', d.receivedOn ? fmtDate(d.receivedOn) : '— not yet'],
-            ['Seller ID (KYC)', m.idno || '—'],
+            [
+              'Seller ID',
+              <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                {[maskId(m.idno), showPan(m.pan, user) && `PAN ${showPan(m.pan, user)}`].filter(Boolean).join(' · ')}
+                <KycBadge contact={d.contact} />
+              </span>,
+            ],
+            ...(d.kycSkip && !d.kycSkip.addedLater ? [['No ID photo', d.kycSkip.reason]] : []),
           ]}
         />
         <div>
@@ -810,6 +893,7 @@ function PurchaseDetail({ id, onClose }) {
           ) && c(false)
         }
       />
+      {editing && <EditPurchase pb={d} onClose={() => setEditing(false)} />}
       <PromptDialog
         open={l}
         onClose={() => u(false)}
@@ -821,6 +905,66 @@ function PurchaseDetail({ id, onClose }) {
         hint="Records are never deleted — the bill stays in the book marked cancelled."
         onOk={(e) => change('cancelPurchase', { id: d.id, reason: e }, { ref: d.id, okMessage: 'Bill cancelled' }) && u(false)}
       />
+    </Modal>
+  );
+}
+/** Correct a bill: date, staff, serial, condition, price, notes. Staff corrections wait for approval. */
+function EditPurchase({ pb, onClose }) {
+  let { c, S } = useStore();
+  let change = useChange();
+  let [f, setF] = useState(() => ({ date: pb.date, staff: pb.staff, notes: pb.notes || '', reason: '', lines: pb.lines.map((id) => ({ unit: id, price: String(c.U(id).price ?? ''), serial: c.U(id).serial, cond: c.U(id).cond })) }));
+  let line = (i, x) => setF({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...x } : l)) });
+  let total = f.lines.reduce((a, l) => a + (+l.price || 0), 0);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit ${pb.id}`}
+      sub="The old values stay in the history"
+      footer={
+        <>
+          <span className="mr-auto text-[13px]">
+            {inr(pb.total)} → <b>{inr(total)}</b>
+          </span>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated' }) && onClose()}>Save change</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Date">
+            <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </Field>
+          <Field label="Bought by">
+            <Select value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} options={S.staff.map((x) => [x.id, x.name])} />
+          </Field>
+        </div>
+        {f.lines.map((l, i) => (
+          <div key={l.unit} className="rounded-2xl border border-line p-3">
+            <b className="mb-2 block text-[13px]">{c.uname(c.U(l.unit))}</b>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Serial / IMEI" className="col-span-2">
+                <Input className="font-mono" value={l.serial} onChange={(e) => line(i, { serial: e.target.value.toUpperCase() })} />
+              </Field>
+              <Field label="Condition">
+                <Select value={l.cond} onChange={(e) => line(i, { cond: e.target.value })} options={CONDITIONS} />
+              </Field>
+              <Field label="Agreed price">
+                <Input type="number" value={l.price} onChange={(e) => line(i, { price: e.target.value })} />
+              </Field>
+            </div>
+          </div>
+        ))}
+        <Field label="Notes">
+          <Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+        </Field>
+        <Field label="Reason for the change" required hint="Kept in the audit log">
+          <Input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
+        </Field>
+      </div>
     </Modal>
   );
 }
@@ -905,7 +1049,7 @@ export function PurchasesPage() {
                         e.pShort(e.pOf(t)),
                         e.C(t.contact).name,
                         e.C(t.contact).phone,
-                        e.C(t.contact).idno,
+                        maskId(e.C(t.contact).idno),
                         e.staffName(t.staff),
                         r.price,
                         r.status,

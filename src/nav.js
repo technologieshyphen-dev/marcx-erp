@@ -92,7 +92,7 @@ export const NAV = [
       {
         to: '/bills',
         area: 'bills',
-        label: 'Seller bills',
+        label: 'Seller bills & ID',
         hint: 'Docs',
         icon: FileCheckIcon,
       },

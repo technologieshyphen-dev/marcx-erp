@@ -11,10 +11,14 @@ import { createEngine } from '../src/lib/engine.js';
 import { TODAY } from '../src/lib/format.js';
 import { partyBook } from '../src/lib/party.js';
 import { diffState } from '../src/sync/diff.js';
+import { renameDeep } from '../src/sync/renumber.js';
+import { AADHAAR_TYPES, isKycType, kycDocs, maskId, normalizeId } from '../src/lib/kyc.js';
+import { assertRoom } from './backup.js';
+import { saveUpload } from './files.js';
 import { issueAccessToken, readData, signData } from './auth.js';
 import { canSeePurchase, redactFor } from './policy.js';
 
-const VERSION = '2.0.0';
+const VERSION = '3.0.0';
 const PROTOCOL = '2025-06-18';
 const MAX_ROWS = 200;
 const RATE = { perMinute: 40 };
@@ -290,8 +294,8 @@ async function write(user, ctx, fn, audit) {
     detail: audit.detail || '',
   });
   const { ops, meta } = diffState(state, next);
-  await r.applyOps(user, ops, meta);
-  return result;
+  const saved = await r.applyOps(user, ops, meta);
+  return saved.renamed ? renameDeep(result, saved.renamed) : result;
 }
 
 const findParty = (c, S, q) => {
@@ -486,7 +490,8 @@ const TOOLS = [
       properties: {
         seller_name: { type: 'string' },
         seller_phone: { type: 'string', description: '10-digit mobile' },
-        seller_id_number: { type: 'string', description: 'Aadhaar / ID (needed for a new seller)' },
+        seller_id_number: { type: 'string', description: 'PAN, other ID, or only the last 4 digits of the Aadhaar number (never more than the last 4 are kept)' },
+        no_id_reason: { type: 'string', description: 'Why there is no photo of the seller ID yet (needed when none is on file)' },
         seller_place: { type: 'string' },
         items: {
           type: 'array',
@@ -520,12 +525,13 @@ const TOOLS = [
       const args = {
         date: a.date || TODAY,
         staff: staffId,
-        seller: { name: a.seller_name, phone: String(a.seller_phone || '').replace(/\D/g, '').slice(-10), idno: a.seller_id_number || '', place: a.seller_place || '' },
+        seller: { name: a.seller_name, phone: String(a.seller_phone || '').replace(/\D/g, '').slice(-10), ...normalizeId(a.seller_id_number), place: a.seller_place || '' },
         goods: a.received === false ? 'ordered' : 'received',
         lines,
         payNow: +a.paid_now || 0,
         mode: a.mode || 'Cash',
         rangeReason: a.above_range_reason || '',
+        kycReason: a.no_id_reason || '',
         notes: 'Entered via Claude',
       };
       const total = lines.reduce((s, l) => s + l.price, 0);
@@ -535,14 +541,14 @@ const TOOLS = [
   {
     name: 'create_sale_proforma',
     title: 'Draft a proforma (quotation)',
-    description: 'Creates an editable proforma for units in stock. It becomes a locked invoice only when the user converts it in the app (and picks tax invoice or bill of supply).',
+    description: 'Creates an editable proforma for units in stock. It becomes a locked invoice only when the user converts it in the app (and picks GST bill or Normal bill).',
     inputSchema: {
       type: 'object',
       properties: {
         buyer_name: { type: 'string' },
         buyer_phone: { type: 'string' },
         items: { type: 'array', items: { type: 'object', properties: { serial: { type: 'string', description: 'Serial / IMEI or stock no' }, price: { type: 'number' } }, required: ['serial', 'price'] } },
-        tax: { type: 'string', enum: ['margin', 'full', 'bos'], description: 'margin scheme (default), full GST, or bill of supply' },
+        tax: { type: 'string', enum: ['margin', 'full', 'bos'], description: 'margin = GST bill on the margin (default), full = GST bill with 18% on top of the price, bos = Normal bill' },
         note: { type: 'string' },
       },
       required: ['buyer_name', 'buyer_phone', 'items'],
@@ -551,7 +557,7 @@ const TOOLS = [
     allowed: (u) => can(u, 'sales', 'full'),
     async run(a, user, ctx) {
       const { view: S } = await load(user, ctx);
-      need(!(user.role === 'billing' && a.tax === 'bos'), 'Your login makes tax invoices only');
+      need(!(user.role === 'billing' && a.tax === 'bos'), 'Your login makes GST bills only');
       const lines = (a.items || []).map((it) => {
         const q = String(it.serial || '').trim().toUpperCase();
         const u = S.units.find((x) => x.serial.toUpperCase() === q || x.id.toUpperCase() === q);
@@ -561,7 +567,7 @@ const TOOLS = [
       const id = await write(
         user,
         ctx,
-        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', lines, note: a.note || 'Made via Claude' }),
+        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || 'Made via Claude' }),
         { action: 'Created proforma', detail: `${lines.length} item(s) for ${a.buyer_name}` }
       );
       return { proforma: id, status: 'draft — open Sales → Proformas to convert it to an invoice', total: lines.reduce((s, l) => s + l.price, 0) };
@@ -571,14 +577,14 @@ const TOOLS = [
     name: 'record_dealer_receipt',
     title: 'Draft a dealer receipt',
     description: 'Drafts money received from a dealer (allocated oldest invoice first; leftover becomes advance). Posted after the user confirms it in the app.',
-    inputSchema: { type: 'object', properties: { dealer: { type: 'string', description: 'Name or phone' }, amount: { type: 'number' }, mode: { type: 'string', enum: ['Cash', 'UPI', 'Bank', 'Cheque'] }, reference: { type: 'string' }, date: { type: 'string' } }, required: ['dealer', 'amount'] },
+    inputSchema: { type: 'object', properties: { dealer: { type: 'string', description: 'Name or phone' }, amount: { type: 'number' }, mode: { type: 'string', enum: ['Cash', 'UPI', 'Bank', 'Cheque'] }, utr: { type: 'string', description: 'UPI transaction ID / UTR / cheque no. The same UTR is refused twice.' }, payer: { type: 'string', description: 'Name of the account it came from' }, app: { type: 'string', description: 'GPay, PhonePe, bank …' }, date: { type: 'string', description: 'YYYY-MM-DD, default today' } }, required: ['dealer', 'amount'] },
     annotations: { readOnlyHint: false, destructiveHint: false },
     allowed: (u) => can(u, 'receipts', 'full'),
     async run(a, user, ctx) {
       const { view: S, c } = await load(user, ctx);
       const k = findParty(c, S, a.dealer);
       need(+a.amount > 0, 'Amount must be more than zero');
-      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', ref: a.reference || '', date: a.date || TODAY, note: 'Entered via Claude' }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}` });
+      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', utr: a.utr || a.reference || '', payer: a.payer || '', app: a.app || '', date: a.date || TODAY, note: 'Entered via Claude' }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}${a.utr ? ` · UTR ${a.utr}` : ''}` });
     },
   },
   {
@@ -625,13 +631,13 @@ TOOLS.push(
     name: 'attach_purchase_document',
     title: "Attach the seller's bill / a photo to a purchase",
     description:
-      "Adds a file to a purchase (or one unit): the customer's original purchase bill, warranty card, product photo, box sticker or seller ID. Give an https link to the image/PDF or the file as base64. Adding never needs approval (it is logged).",
+      "Adds a file to a purchase (or one unit): the customer's original purchase bill, warranty card, product photo, box sticker, PAN or other ID. Give an https link to the image/PDF or the file as base64. Aadhaar photos are added in the app only, because the number must be covered first. The file is a draft until the user confirms it in Approvals.",
     inputSchema: {
       type: 'object',
       properties: {
         purchase: { type: 'string', description: 'Purchase bill no (PB/…) — or give serial instead' },
         serial: { type: 'string', description: 'Serial / IMEI of the unit' },
-        type: { type: 'string', enum: ['bill', 'warranty', 'seller_id', 'photo', 'box', 'other'] },
+        type: { type: 'string', enum: ['bill', 'warranty', 'photo', 'box', 'pan', 'other_id', 'other'] },
         file_url: { type: 'string', description: 'https link to a JPG / PNG / WebP / PDF (max 4 MB)' },
         file_base64: { type: 'string' },
         mime: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] },
@@ -669,31 +675,25 @@ TOOLS.push(
         buf = Buffer.from(String(a.file_base64).replace(/^data:[^,]+,/, ''), 'base64');
       }
       need(/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime), 'Only JPG, PNG, WebP or PDF');
-      need(buf.length && buf.length <= 4 * 1024 * 1024, 'File is empty or larger than 4 MB');
-      const live = (state.docs || []).filter((d) => d.pb === pbId && d.status !== 'removed').length;
-      need(live < 10, 'This purchase already has 10 files');
-      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
-      const saved = await r.storage.saveFile('doc', `doc-${String(pbId).replace(/[^\w-]+/g, '-')}-${crypto.randomBytes(4).toString('hex')}.${ext}`, buf, mime);
-      const id = await write(
+      need(!AADHAAR_TYPES.includes(a.type), 'Aadhaar photos are added in the app, where the number is covered first');
+      await assertRoom(r);
+      const saved = await saveUpload(r, user, { target: { kind: 'purchase', pb: pbId }, type: a.type, mime, data: buf.toString('base64') });
+      const out = await draft(
         user,
         ctx,
-        (s) =>
-          A.addDocument(
-            s,
-            {
-              pb: pbId,
-              unit: unit?.id || '',
-              type: a.type,
-              file: { id: saved.id, name: saved.name, mime },
-              original: { shop: a.original_shop, billNo: a.original_bill_no, billDate: a.original_bill_date, price: a.original_price, warrantyTill: a.warranty_till },
-              warrantyTill: a.warranty_till,
-              note: 'Attached via Claude',
-            },
-            user
-          ),
-        { action: 'Added purchase document', ref: pbId, detail: `${A.DOC_TYPES[a.type]}${unit ? ` · ${unit.serial}` : ''}` }
+        'addDocument',
+        {
+          pb: pbId,
+          unit: isKycType(a.type) ? '' : unit?.id || '',
+          type: a.type,
+          file: { id: saved.id, name: saved.name, mime, size: saved.size },
+          original: { shop: a.original_shop, billNo: a.original_bill_no, billDate: a.original_bill_date, price: a.original_price, warrantyTill: a.warranty_till },
+          warrantyTill: a.warranty_till,
+          note: 'Attached via Claude',
+        },
+        { ref: pbId, text: `${A.DOC_TYPES[a.type]} for ${pbId}${unit ? ` · ${unit.serial}` : ''}` }
       );
-      return { document: id, purchase: pbId, unit: unit?.serial || null, type: A.DOC_TYPES[a.type] };
+      return { ...out, purchase: pbId, unit: unit?.serial || null, type: A.DOC_TYPES[a.type] };
     },
   },
   {
@@ -705,8 +705,8 @@ TOOLS.push(
     allowed: (u) => can(u, 'bills') || can(u, 'stock'),
     async run({ include_no_bill }, user, ctx) {
       const { view: S, c } = await load(user, ctx);
-      const rows = c
-        .stockUnits()
+      const rows = S.units
+        .filter((u) => ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status))
         .filter((u) => {
           const st = c.billStatusOf(u);
           return st === 'pending' || (include_no_bill && st === 'none');
@@ -717,6 +717,26 @@ TOOLS.push(
           return { serial: u.serial, item: c.uname(u), status: c.billStatusOf(u), purchase: pb.id, bought_on: pb.date, days: c.unitAge(u), seller: c.C(pb.contact).name, seller_phone: c.C(pb.contact).phone, bought_by: c.staffName(pb.staff) };
         });
       return { count: rows.length, units: rows.slice(0, MAX_ROWS) };
+    },
+  },
+  {
+    name: 'seller_kyc_status',
+    title: 'Is the seller’s ID on file?',
+    description: 'Whether a seller already has ID photos on record (Aadhaar, PAN, other ID), by mobile number or name — or, without a party, the purchases made without seller ID, by staff. ID numbers are never returned in full.',
+    inputSchema: { type: 'object', properties: { party: { type: 'string', description: 'Mobile number or name; leave empty for the list of purchases without ID' } } },
+    annotations: { readOnlyHint: true },
+    allowed: (u) => can(u, 'purchases', 'own') && u.role !== 'billing',
+    async run({ party }, user, ctx) {
+      const { view: S, c } = await load(user, ctx);
+      if (party) {
+        const k = findParty(c, S, party);
+        const files = kycDocs(S, k.id);
+        return { seller: k.name, phone: k.phone, kyc_on_file: files.length > 0, files: files.map((d) => ({ type: A.DOC_TYPES[d.type], added_on: String(d.at).slice(0, 10), added_by: d.byName })), id_number: maskId(k.idno) || null, pan: maskId(k.pan) || null, purchases: S.purchases.filter((p) => p.contact === k.id && p.status !== 'cancelled').length };
+      }
+      const rows = S.purchases.filter((p) => p.status !== 'cancelled' && p.contact && !kycDocs(S, p.contact).length);
+      const byStaff = {};
+      rows.forEach((p) => (byStaff[c.staffName(p.staff)] = (byStaff[c.staffName(p.staff)] || 0) + 1));
+      return { purchases_without_id: rows.length, by_staff: byStaff, latest: rows.slice(-50).reverse().map((p) => ({ purchase: p.id, date: p.date, seller: c.C(p.contact).name, phone: c.C(p.contact).phone, bought_by: c.staffName(p.staff), reason: p.kycSkip?.reason || '' })) };
     },
   }
 );

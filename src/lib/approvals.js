@@ -20,7 +20,7 @@ export const REQUESTS = {
   voidPayment: { label: 'Void payment / receipt', run: A.voidPayment, target: (a) => ['pay', a.id] },
   cancelSale: { label: 'Cancel invoice', run: (s, a) => A.cancelSale(s, a.id, a.reason), target: (a) => ['sales', a.id] },
   cancelPurchase: { label: 'Cancel purchase bill', run: (s, a) => A.cancelPurchase(s, a.id, a.reason), target: (a) => ['purchases', a.id] },
-  reissueSale: { label: 'Change tax invoice ⇄ bill of supply', run: (s, a) => A.reissueSale(s, a), target: (a) => ['sales', a.id] },
+  reissueSale: { label: 'Change GST bill ⇄ Normal bill', run: (s, a) => A.reissueSale(s, a), target: (a) => ['sales', a.id] },
   editPurchase: { label: 'Edit purchase bill', run: (s, a) => A.editPurchase(s, a), target: (a) => ['purchases', a.id] },
   editExpense: { label: 'Edit expense', run: (s, a) => A.editExpense(s, a), target: (a) => ['expenses', a.id] },
   voidExpense: { label: 'Void expense', run: (s, a) => A.voidExpense(s, a), target: (a) => ['expenses', a.id] },
@@ -30,6 +30,10 @@ export const REQUESTS = {
   reopenMonth: { label: 'Re-open a closed month', run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
   removeDocument: { label: 'Remove a purchase document', run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
   voidJob: { label: 'Void repair job card', run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
+  editReceipt: { label: 'Correct a receipt', run: (s, a) => A.editReceipt(s, a), target: (a) => ['receipts', a.id] },
+  convertNote: { label: 'Credit note → sales return', run: (s, a) => A.convertNoteToReturn(s, a), target: (a) => ['notes', a.id] },
+  saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
+  deleteRecord: { label: 'Delete a record', run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
   confirmDraft: { label: 'Confirm entry made via Claude', run: (s, a) => A.runDraft(s, a), target: () => null },
 };
 

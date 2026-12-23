@@ -2,7 +2,7 @@ import { CopyIcon, EyeIcon, EyeOffIcon, FileSpreadsheetIcon, PencilIcon, PlusIco
 import { useMemo, useRef, useState } from 'react';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, PageHeader, SearchInput, Select, Sheet, Stat, Tabs, Toggle, cx } from '../components/ui.jsx';
 import { isAdmin, teamsOf } from '../lib/access.js';
-import { copyPriceList, importPriceList, savePriceRange, saveTeams, setRangeHidden } from '../lib/actions.js';
+import { alive, copyPriceList, importPriceList, savePriceRange, saveTeams, setRangeHidden } from '../lib/actions.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
@@ -14,7 +14,7 @@ function RangeForm({ row, team, onClose }) {
   const [f, setF] = useState(() => row || { item: '', team, cond: '', min: '', max: '', notes: '', from: TODAY, staff: '' });
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const [q, setQ] = useState('');
-  const items = S.items.filter((i) => !q || textMatch(q, [i.sku, i.brand, i.model])).slice(0, 60);
+  const items = alive(S.items).filter((i) => !q || textMatch(q, [i.sku, i.brand, i.model])).slice(0, 60);
   const staffOfTeam = S.staff.filter((s) => !s.office && (s.team === f.team || !s.team));
   return (
     <Sheet

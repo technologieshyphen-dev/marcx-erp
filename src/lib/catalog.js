@@ -4,7 +4,7 @@ export const CATEGORIES = [
     label: 'Air conditioner',
     code: 'Ac',
     hsn: '8415',
-    gst: 28,
+    gst: 18, // 28% until 21 Sep 2025
     serialLabel: 'Serial no',
     hint: '1.5 ton 3 star',
   },

@@ -18,9 +18,10 @@ import {
   TruckIcon,
   Undo2Icon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
+import { ScanButton } from '../components/scan.jsx';
 import { PayStatus, SaleStatus, TAX_LABELS } from '../components/status.jsx';
 import {
   Badge,
@@ -33,6 +34,7 @@ import {
   Hint,
   Input,
   Modal,
+  MoreActions,
   Money,
   PageHeader,
   PeriodFilter,
@@ -47,11 +49,15 @@ import {
   cx,
   periodMatch,
 } from '../components/ui.jsx';
-import { can, isAdmin, seesCost } from '../lib/access.js';
+import { can, isAdmin, seesCost, seesDues } from '../lib/access.js';
 import { BillBadge, ShareDocsSheet } from '../components/documents.jsx';
 import {
-  cancelSale,
+  belowFloor,
+  confirmPriceNote,
   convertProforma,
+  deleteRecord,
+  needsEway,
+  setEway,
   createNote,
   createSalesReturn,
   createProforma,
@@ -61,7 +67,9 @@ import {
   setLineHold,
   shipSale,
 } from '../lib/actions.js';
-import { TODAY, daysBetween, fmtDate, inr, waLink } from '../lib/format.js';
+import { requestChange } from '../lib/approvals.js';
+import { SharePdfButton } from '../components/receipts.jsx';
+import { GSTIN_RE, TODAY, daysBetween, fmtDate, inr, stateFromGstin } from '../lib/format.js';
 import { downloadCsv, textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { useChange } from '../lib/useChange.js';
@@ -69,8 +77,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let { S: a, c, act, user } = useStore();
   let taxOnly = user.role === 'billing';
   let costs = seesCost(user);
-  let [ask, setAsk] = useState(false);
+  let toast = useStore().toast;
   let [billOk, setBillOk] = useState(false);
+  let [floorReason, setFloorReason] = useState('');
   let needBill = +a.settings.billRequiredAbove || 0;
   let [l, u] = useState(() => {
     let e = preset && c.U(preset);
@@ -89,7 +98,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       kind: proforma ? 'proforma' : 'invoice',
       date: TODAY,
       buyer: t,
-      tax: 'margin',
+      bill: taxOnly ? 'gst' : '', // 'gst' | 'normal' — chosen with the big switch
+      scheme: 'margin', // for a GST bill: 'margin' | 'full'
       picked: preset
         ? {
             [preset]: '',
@@ -108,8 +118,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       ...t,
       ...e,
     }));
-  let m = a.units
-    .filter((e) => e.status === 'in_stock' || e.status === 'at_dealer')
+  let S0 = a.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
+  let m = S0
     .filter((e) => textMatch(d, [e.id, e.sku, c.uname(e), e.serial, e.cat, c.C(e.dealer).name]));
   let h = (e) =>
     u((t) => {
@@ -130,27 +140,53 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     unit: e,
     price: t,
   }));
-  let _ = g.reduce((e, t) => e + (+t.price || 0), 0);
+  let tax = l.bill === 'normal' ? 'bos' : l.bill === 'gst' ? l.scheme : '';
+  let onTop = tax === 'full';
+  let _ = g.reduce((e, t) => e + (+t.price || 0), 0); // before tax
+  let top = onTop ? Math.round(_ * 18) / 100 : 0;
+  let total = _ + top;
   let y = g.reduce((e, t) => e + c.unitCost(c.U(t.unit)), 0);
+  let buyTotal = g.reduce((e, t) => e + (+c.U(t.unit)?.price || 0), 0);
   let b = _ - y - (+l.exp || 0) - (+l.comm || 0);
-  let x = useMemo(() => {
-    let e = g.reduce((e, t) => e + c.unitCost(c.U(t.unit)), 0);
-    let t = Math.max(0, _ - e);
-    return l.tax === 'margin' ? (t * 18) / 118 : l.tax === 'full' ? _ - _ / 1.18 : 0;
-  }, [g, _, l.tax, c]);
-  let S = l.buyer.state && l.buyer.state !== a.settings.state;
-  let doSave = (tax) => {
+  let marginGst = !onTop && _ > 0 ? (Math.max(0, _ - buyTotal) * 18) / 118 : 0;
+  let gstinState = GSTIN_RE.test(l.buyer.gstin || '') ? stateFromGstin(l.buyer.gstin) : '';
+  let pos = gstinState || l.buyer.state || a.settings.state;
+  let S = pos !== a.settings.state;
+  let minProfit = +a.settings.minProfit || 0;
+  let floorOf = (u) => c.unitCost(u) + minProfit;
+  let low = costs && tax && g.length ? belowFloor(a, { lines: g, tax, gstOnTop: true }) : [];
+  let eway = needsEway(a, total);
+  let base = () => ({ ...l, tax, gstOnTop: true, lines: g, byAdmin: isAdmin(user), billOverride: isAdmin(user) && billOk, floorReason });
+  let pickExact = (scanned) => {
+    // scanner / Enter: tick the unit whose serial was scanned
+    let q = (scanned || d).trim().toUpperCase();
+    let hit = (scanned ? S0 : m).find((u) => u.serial.toUpperCase() === q || u.id.toUpperCase() === q) || (!scanned && m.length === 1 ? m[0] : null);
+    if (!q) return;
+    if (!hit) return toast(`No unit in stock with ${q}`, 'neg');
+    if (!(hit.id in l.picked)) h(hit.id);
+    f('');
+  };
+  /** Staff cannot sell below the minimum price: the whole sale goes to Hawas / Rifan as a request. */
+  let askApproval = () => {
+    let ok = act(
+      (t) => requestChange(t, { action: 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
+      { action: 'Asked approval: sale below minimum price', detail: `${l.buyer.name} · ${inr(total)}` },
+      'Sent to Hawas / Rifan — the bill is made when they approve'
+    );
+    if (ok) onClose();
+  };
+  let doSave = () => {
+    if (!tax) return toast('Choose GST bill or Normal bill at the top', 'neg');
     let e = '';
-    let data = { ...l, tax, lines: g, byAdmin: isAdmin(user), billOverride: isAdmin(user) && billOk };
+    let data = base();
     let ok =
       l.kind === 'proforma'
-        ? act((t) => (e = createProforma(t, data)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(_)}` }, 'Proforma saved — convert it to an invoice when confirmed')
+        ? act((t) => (e = createProforma(t, data)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(total)}` }, 'Proforma saved — convert it to an invoice when confirmed')
         : act(
             (t) => (e = createSale(t, data, user.id)),
-            { action: tax === 'bos' ? 'Created bill of supply' : 'Created tax invoice', detail: `${g.length} item(s) · ${inr(_)}` },
-            tax === 'bos' ? 'Bill of supply saved and locked' : 'Tax invoice saved and locked'
+            { action: tax === 'bos' ? 'Created Normal bill' : 'Created GST bill', detail: `${g.length} item(s) · ${inr(total)}${low.length ? ` · below minimum price: ${floorReason}` : ''}` },
+            eway ? 'Saved. Make the e-way bill before the goods move.' : tax === 'bos' ? 'Normal bill saved and locked' : 'GST bill saved and locked'
           );
-    setAsk(false);
     if (ok) {
       onSaved?.(e);
       onClose();
@@ -161,14 +197,14 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       open={open}
       onClose={onClose}
       wide
-      title={l.kind === 'proforma' ? 'New proforma (quotation)' : 'New sale invoice'}
+      title={l.kind === 'proforma' ? 'New proforma (quotation)' : 'New sale'}
       sub="Pick units from the Stock room · buyer mobile is required"
       footer={
         <>
           <div className="mr-auto flex items-baseline gap-3 text-[13px]">
             <span>
               <span className="text-muted">Total</span>{' '}
-              <b className="num font-display text-[18px]">{inr(_)}</b>
+              <b className="num font-display text-[18px]">{inr(total)}</b>
             </span>
             {costs && (
               <span className={cx('num font-bold', b < 0 ? 'text-neg' : 'text-pos')}>
@@ -179,9 +215,16 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" onClick={() => (l.kind === 'invoice' ? setAsk(true) : doSave(l.tax))}>
-            {l.kind === 'proforma' ? 'Save proforma' : 'Save invoice'}
-          </Button>
+          {l.kind === 'invoice' && !isAdmin(user) && (low.length > 0 || !costs) && (
+            <Button variant={low.length ? 'primary' : 'secondary'} disabled={!tax || !g.length || floorReason.trim().length < 4} onClick={askApproval}>
+              Send for approval
+            </Button>
+          )}
+          {!(low.length > 0 && !isAdmin(user) && l.kind === 'invoice') && (
+            <Button variant="ok" disabled={!tax} onClick={doSave}>
+              {l.kind === 'proforma' ? 'Save proforma' : l.bill === 'gst' ? 'Save GST bill' : l.bill === 'normal' ? 'Save Normal bill' : 'Save bill'}
+            </Button>
+          )}
           {needBill > 0 &&
             g.some((x) => {
               let u = c.U(x.unit);
@@ -194,7 +237,6 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             ) : (
               <span className="mr-auto text-[12.5px] font-semibold text-warn">Original bill missing — attach it or ask an admin</span>
             ))}
-          {ask && <TaxConfirm tax={l.tax} taxOnly={taxOnly} total={_} onClose={() => setAsk(false)} onPick={(tax) => (p({ tax }), doSave(tax))} />}
         </>
       }
     >
@@ -207,10 +249,17 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             })
           }
           options={[
-            ['invoice', 'Tax invoice / bill (locked after save)'],
-            ['proforma', 'Proforma (editable quotation)'],
+            ['invoice', 'Bill (locked after save)'],
+            ['proforma', 'Proforma (quotation)'],
           ]}
         />
+        <BillSwitch value={l.bill} onChange={(bill) => p({ bill })} taxOnly={taxOnly} />
+        {l.bill === 'gst' && !a.settings.gstin && l.kind === 'invoice' && (
+          <Callout tone="warn" title="Company GSTIN is missing">
+            Enter it in Settings → Company before the first GST bill.
+          </Callout>
+        )}
+        {l.kind === 'invoice' && <CreditHelp>Sending goods now, money later? This is a credit sale — save the bill with “Received now” 0.</CreditHelp>}
         <section>
           <StepRow n={1}>Buyer</StepRow>
           <ContactPicker
@@ -226,44 +275,40 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           />
         </section>
         <section>
-          <StepRow n={2}>Invoice</StepRow>
+          <StepRow n={2}>{l.bill === 'gst' ? 'Date & tax' : 'Date'}</StepRow>
           <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
             <Field label="Sale date" hint="All reports use this date">
-              <Input
-                type="date"
-                value={l.date}
-                max={TODAY}
-                onChange={(e) =>
-                  p({
-                    date: e.target.value,
-                  })
-                }
-              />
+              <Input type="date" value={l.date} max={TODAY} onChange={(e) => p({ date: e.target.value })} />
             </Field>
-            <Field label="Tax type">
-              <Segmented
-                value={l.tax}
-                onChange={(e) =>
-                  p({
-                    tax: e,
-                  })
-                }
-                options={[
-                  ['margin', 'Margin scheme'],
-                  ['full', 'Full GST'],
-                  ...(taxOnly ? [] : [['bos', 'Bill of supply']]),
-                ]}
-              />
-            </Field>
+            {l.bill === 'gst' && (
+              <Field label="Tax type">
+                <Segmented
+                  value={l.scheme}
+                  onChange={(scheme) => p({ scheme })}
+                  options={[
+                    ['margin', 'GST on margin'],
+                    ['full', 'GST on full price'],
+                  ]}
+                />
+              </Field>
+            )}
           </div>
-          <Hint className="mt-2">
-            {l.tax === 'margin'
-              ? 'Used goods: GST only on the margin (sale − purchase) × 18 ÷ 118. Tax is included, nothing added on top.'
-              : l.tax === 'full'
-                ? 'New / open-box goods bought with GST: tax on full value.'
-                : 'Genuinely exempt supply — no GST. Still in the one book.'}{' '}
-            {S ? <b className="text-warn">Buyer outside Kerala → IGST.</b> : 'Kerala buyer → CGST + SGST.'}
-          </Hint>
+          {l.bill === 'gst' && (
+            <div className="mt-3 grid gap-2 rounded-2xl bg-surface2 p-3 text-[12.5px] sm:grid-cols-2">
+              <span>
+                <span className="text-muted">Buyer GSTIN</span> <b className="font-mono">{l.buyer.gstin || 'none → B2C'}</b> {l.buyer.gstin && <Badge tone={gstinState ? 'ok' : 'neg'}>{gstinState ? 'B2B' : 'Format looks wrong'}</Badge>}
+              </span>
+              <span>
+                <span className="text-muted">Place of supply</span> <b>{pos}</b> → <b className={S ? 'text-warn' : ''}>{S ? 'IGST 18%' : 'CGST 9% + SGST 9%'}</b>
+              </span>
+              <span>
+                <span className="text-muted">HSN</span> <b>{[...new Set(g.map((x) => c.U(x.unit)?.hsn).filter(Boolean))].join(', ') || 'from the item'}</b>
+              </span>
+              <span>{l.scheme === 'margin' ? 'Tax is inside the price. The buyer cannot claim input credit.' : 'Type the price without tax; 18% goes on top. The buyer can claim input credit.'}</span>
+              {l.scheme === 'full' && !l.buyer.gstin && <b className="text-warn sm:col-span-2">GST on full price is for GST dealers who want input credit — add the buyer&apos;s GSTIN above.</b>}
+            </div>
+          )}
+          {l.bill === 'normal' && <Hint className="mt-2">No tax lines are printed. In the GST workspace, GST on our margin is still counted for this bill.</Hint>}
         </section>
         <section>
           <StepRow
@@ -277,7 +322,10 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           >
             Items from stock room
           </StepRow>
-          <SearchInput value={d} onChange={f} placeholder="Search model, IMEI, stock no…" />
+          <div className="flex gap-2" onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), pickExact())}>
+            <SearchInput value={d} onChange={f} placeholder="Scan the serial, or search model, IMEI, stock no…" className="flex-1" />
+            <ScanButton onRead={pickExact} className="shrink-0" />
+          </div>
           <ul className="scroll-thin mt-2 flex max-h-[300px] flex-col gap-1.5 overflow-y-auto rounded-2xl border border-line bg-surface2/40 p-1.5">
             {m.map((e) => {
               let t = e.id in l.picked;
@@ -309,6 +357,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {' · '}
                         {e.serial}
                         {costs && ` · cost ${inr(c.unitCost(e))}`}
+                        {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
                         {' · '}
                         {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
                         {'d '}
@@ -341,8 +390,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                           },
                         }))
                       }
-                      placeholder="Sell price ₹"
-                      className="h-10 !py-0 sm:w-36"
+                      placeholder={onTop ? 'Price before GST ₹' : 'Sell price ₹'}
+                      className={cx('h-10 !py-0 sm:w-40', low.some((x) => x.unit === e.id) && '!border-neg')}
                     />
                   )}
                 </li>
@@ -386,7 +435,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                 amount={l.recvNow}
                 mode={l.mode}
                 refNo={l.ref}
-                max={_}
+                max={total}
                 onChange={(e) =>
                   p({
                     ...(e.amount != null && {
@@ -404,24 +453,102 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             </div>
           )}
         </section>
+        {(low.length > 0 || (!costs && g.length > 0)) && l.kind === 'invoice' && (
+          <div className={cx('rounded-2xl border p-3', low.length ? 'border-neg/40 bg-neg-soft' : 'border-line')}>
+            {low.length > 0 && (
+              <>
+                <b className="text-[13px] text-neg">Below the minimum price (cost + {inr(minProfit)})</b>
+                <ul className="mt-1 text-[12.5px]">
+                  {low.map((x) => (
+                    <li key={x.unit}>
+                      {x.name} · {x.serial}: {inr(x.price)} — minimum {inr(x.floor)}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <Field label={low.length ? 'Reason' : 'Reason, if the price is below the minimum'} required={low.length > 0} className="mt-2" hint={isAdmin(user) ? 'Kept on the bill and in the audit log' : 'Hawas or Rifan approves; the bill is made then'}>
+              <Input value={floorReason} onChange={(e) => setFloorReason(e.target.value)} placeholder="Old model, no remote" />
+            </Field>
+          </div>
+        )}
+        {eway && l.kind === 'invoice' && (
+          <Callout tone="warn" title="E-way bill needed">
+            Goods worth {inr(total)} are above {inr(+a.settings.ewayAbove || 50000)}. Make the e-way bill before they move (for example to Chennai).
+          </Callout>
+        )}
         <Panel>
           <DefList
             className="bg-surface"
             rows={[
-              ['Sell total', inr(_)],
-              ['− Unit cost (agreed price)', inr(y)],
-              ['− Sale expenses + commission', inr((+l.exp || 0) + (+l.comm || 0))],
-              [
-                '= Profit on this sale',
-                <span className={b < 0 ? 'text-neg' : 'text-pos'}>{inr(b)}</span>,
-                true,
-              ],
-              ['GST in this invoice', `${inr(x)} ${l.tax === 'bos' ? '' : S ? '(IGST)' : '(CGST+SGST)'}`],
+              ...(onTop
+                ? [
+                    ['Price', inr(_)],
+                    [`+ ${S ? 'IGST' : 'CGST + SGST'} 18%`, inr(top)],
+                  ]
+                : []),
+              ['Bill total', inr(total), true],
+              ...(costs
+                ? [
+                    ['− Unit cost', inr(y)],
+                    ['− Sale expenses + commission', inr((+l.exp || 0) + (+l.comm || 0))],
+                    ['= Profit', <span className={b < 0 ? 'text-neg' : 'text-pos'}>{inr(b)}</span>, true],
+                    [onTop ? 'GST (paid by the buyer on top)' : 'GST on our margin (margin × 18 ÷ 118)', inr(onTop ? top : marginGst)],
+                    ['Profit after GST', <span className={b - marginGst < 0 ? 'text-neg' : 'text-pos'}>{inr(b - marginGst)}</span>, true],
+                    ['Minimum profit', `${inr(minProfit)} per unit`],
+                  ]
+                : []),
             ]}
           />
         </Panel>
       </div>
     </Modal>
+  );
+}
+/** Big switch at the top of every sale: GST bill or Normal bill. */
+function BillSwitch({ value, onChange, taxOnly }) {
+  let options = [
+    ['gst', 'GST bill', 'Tax shown · INV/ series'],
+    ...(taxOnly ? [] : [['normal', 'Normal bill', 'Item, serial, price, total']]),
+  ];
+  return (
+    <div className="grid gap-2.5" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0,1fr))` }} role="radiogroup" aria-label="Bill type">
+      {options.map(([k, label, sub]) => (
+        <button
+          key={k}
+          type="button"
+          role="radio"
+          aria-checked={value === k}
+          onClick={() => onChange(k)}
+          className={cx('rounded-2xl border-2 px-4 py-3.5 text-left transition', value === k ? 'border-brand bg-brand text-brand-ink shadow-card' : 'border-line bg-surface hover:border-brand/50')}
+        >
+          <span className="block font-display text-[18px] font-extrabold leading-tight">{label}</span>
+          <span className={cx('block text-[12px]', value === k ? 'opacity-85' : 'text-muted')}>{sub}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+/** Which paper for which situation — staff mix these up. */
+function CreditHelp({ children }) {
+  return (
+    <details className="rounded-2xl border border-line bg-surface2/60 px-3.5 py-2.5 text-[12.5px]">
+      <summary className="cursor-pointer font-semibold text-brand">{children || 'Credit sale or credit note?'}</summary>
+      <ul className="mt-2 flex flex-col gap-1.5">
+        <li>
+          <b>Payment not received yet</b> → normal bill with “Payment due”. No credit note.
+        </li>
+        <li>
+          <b>Price not fixed yet</b> → Stock room → Send to dealer (delivery challan). Make the bill when the price is agreed.
+        </li>
+        <li>
+          <b>Price reduced after the bill</b> → Credit note. The unit stays sold.
+        </li>
+        <li>
+          <b>Dealer gives the goods back</b> → Sales return. The unit goes to stock, cost and profit are reversed.
+        </li>
+      </ul>
+    </details>
   );
 }
 function SaleDetail({ id, onClose }) {
@@ -436,15 +563,18 @@ function SaleDetail({ id, onClose }) {
   let [d, f] = useState(null);
   let [p, m] = useState(null);
   let h = n.SL(id);
+  let [ewayOpen, setEwayOpen] = useState(false);
+  let [asReturn, setAsReturn] = useState(null);
   if (!h) {
     return null;
   }
   let g = n.notesOf(h.id);
   let _ = n.C(h.contact);
   let y = n.saleDue(h);
-  let b = n.gstMarginNet(h);
   let st = n.saleState(h);
-  let x = n.isInterState(h.contact);
+  let x = n.saleInter(h);
+  let gstNow = n.gstNet(h);
+  let value = n.saleTotal(h);
   let S = r.pay.filter((e) => e.doc === h.id);
   let C = can(user, 'sales', 'full');
   let w = st.stage === 'confirmed' ? 0 : st.stage === 'shipped' ? 1 : 2;
@@ -458,7 +588,7 @@ function SaleDetail({ id, onClose }) {
       badge={
         <>
           <SaleStatus s={h} />
-          {h.status !== 'cancelled' && <PayStatus status={n.salePay(h)} />}
+          {h.status !== 'cancelled' && seesDues(user) && <PayStatus status={n.salePay(h)} />}
           {h.locked !== false && h.status !== 'cancelled' && (
             <Badge tone="muted">
               <LockIcon className="h-3 w-3" />
@@ -471,14 +601,11 @@ function SaleDetail({ id, onClose }) {
         h.status !== 'cancelled' &&
         C && (
           <>
+            <MoreActions>
             <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
               Cancel
             </Button>
-            <a href={waLink(_.phone, T)} target="_blank" rel="noreferrer">
-              <Button variant="secondary" icon={Share2Icon}>
-                WhatsApp
-              </Button>
-            </a>
+            <SharePdfButton kind="sale" id={h.id} phone={_.phone} text={T} />
             <Button
               variant="secondary"
               icon={CircleMinusIcon}
@@ -510,8 +637,7 @@ function SaleDetail({ id, onClose }) {
                   kind: 'debit',
                 })
               }
-              className="hidden sm:inline-flex"
-            >
+                          >
               Debit note
             </Button>
             <Button
@@ -524,9 +650,10 @@ function SaleDetail({ id, onClose }) {
             <Button variant="secondary" icon={Share2Icon} onClick={() => setSharing(true)}>
               Share bill
             </Button>
-            <Button variant="ghost" icon={ArrowLeftRightIcon} onClick={() => setRetype(true)} className="hidden sm:inline-flex">
-              {h.tax === 'bos' ? 'Make tax invoice' : 'Make bill of supply'}
+            <Button variant="ghost" icon={ArrowLeftRightIcon} onClick={() => setRetype(true)}>
+              {h.tax === 'bos' ? 'Change to GST bill' : 'Change to Normal bill'}
             </Button>
+            </MoreActions>
             {y > 0 && (
               <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
                 Record payment
@@ -580,8 +707,28 @@ function SaleDetail({ id, onClose }) {
           </div>
         ) : (
           <div className="flex flex-col gap-2">
+            {needsEway(r, value) && h.eway !== 'NA' && (
+              <Callout
+                tone={h.eway ? 'ok' : 'warn'}
+                title={h.eway ? `E-way bill ${h.eway}` : 'E-way bill needed'}
+                action={
+                  C && (
+                    <Button size="sm" variant="secondary" onClick={() => setEwayOpen(true)}>
+                      {h.eway ? 'Change' : 'Enter number'}
+                    </Button>
+                  )
+                }
+              >
+                {h.eway ? 'Printed on the bill and the challan.' : `Goods worth ${inr(value)} — make it on ewaybillgst.gov.in before they move.`}
+              </Callout>
+            )}
+            {h.floor && (
+              <Callout tone="info" title="Sold below the minimum price">
+                {h.floor.reason} · approved by {n.userName(h.floor.approvedBy)}
+              </Callout>
+            )}
             <Steps steps={['Confirmed', 'Shipped', 'Delivered']} reached={w} />
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+            <div className={cx('flex flex-wrap items-center gap-2 text-[12.5px] text-muted', !seesDues(user) && 'hidden')}>
               Payment: <PayStatus status={st.pay} />
               {st.pay === 'Refund due' && <span>{inr(st.refundDue)} received more than the net value — refund it or keep it as advance.</span>}
             </div>
@@ -598,8 +745,12 @@ function SaleDetail({ id, onClose }) {
                   ]
                 : []),
               ['Accounting period', <PeriodTag rec={h} />],
-              ['Received', inr(n.docPaid(h.id))],
-              ['Due', <span className={y ? 'text-neg' : ''}>{inr(y)}</span>],
+              ...(seesDues(user)
+                ? [
+                    ['Received', inr(n.docPaid(h.id))],
+                    ['Due', <span className={y ? 'text-neg' : ''}>{inr(y)}</span>],
+                  ]
+                : []),
               ['Shipped', h.shippedOn ? fmtDate(h.shippedOn) + (h.challan ? ` · ${h.challan}` : '') : '—'],
               ['Delivered', h.deliveredOn ? fmtDate(h.deliveredOn) : '—'],
             ]}
@@ -611,13 +762,12 @@ function SaleDetail({ id, onClose }) {
                     ['Unit cost', inr(n.saleCost(h))],
                     ['Sale exp + commission', inr(h.exp + h.comm)],
                     ['Profit', <Money v={n.saleProfit(h)} />, true],
+                    ...(h.tax !== 'full' ? [['Profit after GST', <Money v={n.saleProfit(h) - gstNow} />]] : []),
                   ]
                 : []),
-              [TAX_LABELS[h.tax], ''],
-              [
-                h.tax === 'bos' ? 'GST if it were a tax invoice (net margin × 18/118)' : 'GST on net margin (× 18/118)',
-                `${inr(b.tax)} ${x ? 'IGST' : 'CGST+SGST'}`,
-              ],
+              ['Bill type', TAX_LABELS[h.tax]],
+              ...(h.tax === 'full' || seesCost(user) ? [[h.tax === 'full' ? 'GST 18% on the price' : 'GST counted on our margin', `${inr(gstNow)} ${x ? 'IGST' : 'CGST+SGST'}`]] : []),
+              ...(h.tax === 'bos' ? [] : [['Place of supply', n.posOf(h)]]),
             ]}
           />
         </div>
@@ -750,6 +900,11 @@ function SaleDetail({ id, onClose }) {
                             Edit
                           </Button>
                         )}
+                        {e.kind === 'credit' && !e.units?.length && n.saleNet(h) <= 0.5 && (
+                          <Button size="sm" variant="soft" icon={Undo2Icon} onClick={() => setAsReturn(e)}>
+                            Goods came back
+                          </Button>
+                        )}
                         <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => setVoiding(e)}>
                           Void
                         </Button>
@@ -870,6 +1025,36 @@ function SaleDetail({ id, onClose }) {
         hint={voiding?.units?.length ? 'The returned units go back to “sold” (only if they are still in stock). A refund paid on it is voided too.' : 'The note stays in the book marked void.'}
         onOk={(e) => change('voidNote', { id: voiding.id, reason: e }, { ref: voiding.id, okMessage: 'Voided' }) && setVoiding(null)}
       />
+      <PromptDialog
+        open={ewayOpen}
+        onClose={() => setEwayOpen(false)}
+        title="E-way bill number"
+        label="12 digits (type NA if it is not needed)"
+        initial={h.eway || ''}
+        onOk={(no) => act((e) => setEway(e, { sale: h.id, no: no.trim().toUpperCase() }), { action: 'E-way bill number', ref: h.id, detail: no }, 'Saved') && setEwayOpen(false)}
+      />
+      {asReturn && (
+        <Sheet
+          open
+          onClose={() => setAsReturn(null)}
+          title={`${asReturn.id}: did the goods come back?`}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => act((e) => confirmPriceNote(e, asReturn.id), { action: 'Confirmed: price reduction', ref: asReturn.id }, 'Marked as a real price reduction') && setAsReturn(null)}
+              >
+                No, only the price was reduced
+              </Button>
+              <Button onClick={() => change('convertNote', { id: asReturn.id, reason: 'Goods came back — changed to a sales return' }, { ref: asReturn.id, okMessage: 'Sales return made · the unit is back in stock' }) && setAsReturn(null)}>Yes, make it a sales return</Button>
+            </>
+          }
+        >
+          <p className="text-[13px]">
+            This credit note covers the whole bill, but the unit is still “sold”. If the goods came back, it is changed to a sales return: the unit goes to stock, and cost and profit are reversed.
+          </p>
+        </Sheet>
+      )}
       {sharing && <ShareDocsSheet unitIds={h.lines.map((x) => x.unit)} phone={n.C(h.contact).phone} title={`Share bills with ${n.C(h.contact).name}`} onClose={() => setSharing(false)} />}
       {retype && (
         <RetypeDialog
@@ -893,12 +1078,15 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
     date: note ? note.date : TODAY,
     purpose: '',
   });
+  let [notPending, setNotPending] = useState(false);
   if (mode === 'return') {
     return <SalesReturnForm s={e} onClose={onClose} />;
   }
   let l = kind === 'credit' ? 'Credit note' : 'Debit note';
   let net = i.saleNet(e) + (note && note.kind === 'credit' ? note.amount : 0);
   let full = kind === 'credit' && +s.amount >= net - 0.5 && +s.amount > 0;
+  let due = i.saleDue(e);
+  let blockPending = kind === 'credit' && !note && due > 0.5 && !notPending;
   let save = () => {
     if (note) {
       return change('editNote', { id: note.id, ...s }, { ref: note.id, summary: `${inr(note.amount)} → ${inr(+s.amount)}`, okMessage: `${l} updated` }) && onClose();
@@ -931,12 +1119,34 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={full && !note && s.purpose !== 'price'}>
+          <Button onClick={save} disabled={blockPending || (full && !note && s.purpose !== 'price')}>
             {note ? 'Save change' : `Save ${l.toLowerCase()}`}
           </Button>
         </>
       }
     >
+      {kind === 'credit' && !note && (
+        <div className="mb-3 flex flex-col gap-2">
+          {due > 0.5 && (
+            <div className="rounded-xl border border-warn/40 bg-warn-soft p-3 text-[13px]">
+              <b className="text-warn">{inr(due)} is not paid yet. Is the payment only pending?</b>
+              <p className="mt-0.5">Then you don&apos;t need a credit note — the bill already shows “Payment due”.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={onClose}>
+                  Yes, only pending
+                </Button>
+                <Button size="sm" variant={notPending ? 'ok' : 'soft'} onClick={() => setNotPending(true)}>
+                  No, the price is reduced
+                </Button>
+                <Button size="sm" variant="soft" onClick={() => setMode('return')}>
+                  No, the goods came back
+                </Button>
+              </div>
+            </div>
+          )}
+          <CreditHelp />
+        </div>
+      )}
       <Callout tone="info">
         {'The invoice itself is locked. '}
         {kind === 'credit'
@@ -1004,33 +1214,43 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
     </Sheet>
   );
 }
-/** Asked before every invoice is saved: the series cannot be changed later without an approval. */
-function TaxConfirm({ tax, taxOnly, total, onClose, onPick }) {
-  let scheme = tax === 'bos' ? 'margin' : tax;
+/** Converting a proforma: which bill is it? The number series cannot be changed later without approval. */
+function TaxConfirm({ tax, taxOnly, total, onClose, onPick, low, admin }) {
+  let [reason, setReason] = useState('');
+  let options = [
+    ['margin', 'GST bill · on margin', 'INV/ · tax is inside the price'],
+    ['full', 'GST bill · on full price', 'INV/ · price + 18% on top'],
+    ...(taxOnly ? [] : [['bos', 'Normal bill', 'No tax lines printed']]),
+  ];
+  let blocked = low.length > 0 && (!admin || reason.trim().length < 4);
   return (
-    <Sheet open onClose={onClose} title="Save as tax invoice or bill of supply?">
-      <p className="text-[13px] text-muted">
-        Total {inr(total)}. The number series cannot be changed after saving — a wrong choice needs a re-issue with approval.
-      </p>
+    <Sheet open onClose={onClose} title="Which bill?">
+      <p className="text-[13px] text-muted">Total {inr(total)}. After saving, the bill is locked.</p>
+      {low.length > 0 && (
+        <div className="mt-3 rounded-xl border border-neg/40 bg-neg-soft p-3 text-[12.5px]">
+          <b className="text-neg">Below the minimum price: {low.map((x) => `${x.serial} (min ${inr(x.floor)})`).join(', ')}</b>
+          {admin ? (
+            <Field label="Reason" required className="mt-2">
+              <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+            </Field>
+          ) : (
+            <p className="mt-1">Make it as a new sale and send it for approval, or ask Hawas / Rifan to convert it.</p>
+          )}
+        </div>
+      )}
       <div className="mt-3 grid gap-2">
-        <button
-          type="button"
-          onClick={() => onPick(scheme)}
-          className={cx('rounded-2xl border-2 p-4 text-left transition hover:border-brand', tax !== 'bos' ? 'border-brand bg-brand-soft/50' : 'border-line')}
-        >
-          <b className="block text-[15px]">TAX INVOICE · INV/</b>
-          <span className="text-[12.5px] text-muted">{TAX_LABELS[scheme]} — GST is charged and goes into GSTR-1</span>
-        </button>
-        {!taxOnly && (
+        {options.map(([k, label, sub]) => (
           <button
+            key={k}
             type="button"
-            onClick={() => onPick('bos')}
-            className={cx('rounded-2xl border-2 p-4 text-left transition hover:border-brand', tax === 'bos' ? 'border-brand bg-brand-soft/50' : 'border-line')}
+            disabled={blocked}
+            onClick={() => onPick(k, reason)}
+            className={cx('rounded-2xl border-2 p-4 text-left transition enabled:hover:border-brand disabled:opacity-50', tax === k ? 'border-brand bg-brand-soft/50' : 'border-line')}
           >
-            <b className="block text-[15px]">BILL OF SUPPLY · BOS/</b>
-            <span className="text-[12.5px] text-muted">No GST charged on the bill — still in the full book the CA sees</span>
+            <b className="block text-[15px]">{label}</b>
+            <span className="text-[12.5px] text-muted">{sub}</span>
           </button>
-        )}
+        ))}
       </div>
     </Sheet>
   );
@@ -1042,7 +1262,7 @@ function RetypeDialog({ s, onClose, onSave }) {
     <Sheet
       open
       onClose={onClose}
-      title={`Wrong document type · ${s.id}`}
+      title={`Wrong bill type · ${s.id}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -1053,7 +1273,7 @@ function RetypeDialog({ s, onClose, onSave }) {
       }
     >
       <Callout tone="warn">
-        {s.id} will be cancelled with your reason and a new number is issued in the {tax === 'bos' ? 'BOS/' : 'INV/'} series. Payments move to the new number. Both are linked in the audit log.
+        {s.id} will be cancelled with your reason and a new number is issued in the {tax === 'bos' ? 'Normal bill' : 'INV/'} series. Payments move to the new number. Both are linked in the audit log.
       </Callout>
       <div className="mt-3 grid gap-3">
         <Field label="Correct type">
@@ -1064,7 +1284,7 @@ function RetypeDialog({ s, onClose, onSave }) {
           />
         </Field>
         <Field label="Reason">
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Saved as bill of supply by mistake" />
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Saved as the wrong type by mistake" />
         </Field>
       </div>
     </Sheet>
@@ -1181,6 +1401,8 @@ export function SalesReturnForm({ s: e, onClose }) {
 function ProformaDetail({ id, onClose, onConverted }) {
   let { c: r, S, act, user } = useStore();
   let [askTax, setAskTax] = useState(false);
+  let [editing, setEditing] = useState(false);
+  let [removing, setRemoving] = useState(false);
   let s = (S.proformas || []).find((t) => t.id === id);
   if (!s) {
     return null;
@@ -1202,6 +1424,12 @@ function ProformaDetail({ id, onClose, onConverted }) {
         s.status === 'draft' &&
         can(user, 'sales', 'full') && (
           <>
+            <Button variant="ghost" className="mr-auto text-neg" onClick={() => setRemoving(true)}>
+              Delete
+            </Button>
+            <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
+              Edit prices
+            </Button>
             <Button variant="ok" icon={CircleArrowRightIcon} disabled={!l} onClick={() => setAskTax(true)}>
               Convert to invoice
             </Button>
@@ -1210,17 +1438,22 @@ function ProformaDetail({ id, onClose, onConverted }) {
                 tax={s.tax}
                 taxOnly={user.role === 'billing'}
                 total={s.lines.reduce((a, x) => a + x.price, 0)}
+                low={belowFloor(S, { lines: s.lines.map((x) => ({ unit: x.unit, price: x.base ?? x.price })), tax: 'margin' })}
+                admin={isAdmin(user)}
                 onClose={() => setAskTax(false)}
-                onPick={(tax) => {
+                onPick={(tax, floorReason) => {
                   let e = '';
                   setAskTax(false);
                   if (
                     act(
                       (t) => {
-                        t.proformas.find((x) => x.id === s.id).tax = tax;
-                        e = convertProforma(t, s.id, user.id);
+                        let pf = t.proformas.find((x) => x.id === s.id);
+                        // the quoted price is before tax: switch the lines to the chosen bill type
+                        pf.lines = pf.lines.map((x) => ({ unit: x.unit, price: x.base ?? x.price, ...(tax === 'full' ? { base: x.base ?? x.price } : {}) }));
+                        pf.tax = tax;
+                        e = convertProforma(t, s.id, user.id, TODAY, { byAdmin: isAdmin(user), floorReason });
                       },
-                      { action: 'Converted proforma to invoice', ref: s.id, detail: tax === 'bos' ? 'Bill of supply' : 'Tax invoice' },
+                      { action: 'Converted proforma to invoice', ref: s.id, detail: TAX_LABELS[tax] },
                       'Invoice created and locked'
                     )
                   ) {
@@ -1274,7 +1507,60 @@ function ProformaDetail({ id, onClose, onConverted }) {
       <Hint className="mt-3">
         A proforma does not touch stock, profit or GST. It becomes a numbered, locked invoice when converted.
       </Hint>
+      {editing && <ProformaPrices s={s} onClose={() => setEditing(false)} />}
+      <PromptDialog
+        open={removing}
+        onClose={() => setRemoving(false)}
+        title={`Delete ${s.id}?`}
+        label="Reason"
+        okText="Delete"
+        tone="danger"
+        hint="It is hidden from the list; its number is not used again."
+        onOk={(reason) => act((e) => deleteRecord(e, { collection: 'proformas', id: s.id, reason }, user), { action: 'Deleted proforma', ref: s.id, detail: reason }, 'Proforma deleted') && (setRemoving(false), onClose())}
+      />
     </Modal>
+  );
+}
+function ProformaPrices({ s, onClose }) {
+  let { c, act } = useStore();
+  let [lines, setLines] = useState(() => s.lines.map((x) => ({ unit: x.unit, price: String(x.base ?? x.price) })));
+  let [note, setNote] = useState(s.note || '');
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Edit ${s.id}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() =>
+              act((t) => createProforma(t, { id: s.id, date: s.date, buyer: { ...c.C(s.contact) }, tax: s.tax, gstOnTop: true, lines, note }), { action: 'Edited proforma', ref: s.id }, 'Proforma updated') && onClose()
+            }
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        {lines.map((x, i) => (
+          <Field key={x.unit} label={`${c.uname(c.U(x.unit))} · ${c.U(x.unit)?.serial}`}>
+            <div className="flex gap-2">
+              <Input type="number" value={x.price} onChange={(e) => setLines(lines.map((y, n) => (n === i ? { ...y, price: e.target.value } : y)))} />
+              {lines.length > 1 && (
+                <Button variant="ghost" size="icon" icon={BanIcon} aria-label="Remove unit" onClick={() => setLines(lines.filter((_, n) => n !== i))} />
+              )}
+            </div>
+          </Field>
+        ))}
+        <Field label="Note">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+      </div>
+    </Sheet>
   );
 }
 export function SalesPage() {
@@ -1289,7 +1575,7 @@ export function SalesPage() {
     .sales()
     .filter((t) => taxOk(t) && periodMatch(e, month, l, t))
     .sort((e, t) => t.date.localeCompare(e.date));
-  let S = (t.proformas || []).slice().sort((e, t) => t.date.localeCompare(e.date));
+  let S = (t.proformas || []).filter((p) => !p.deleted).sort((e, t) => t.date.localeCompare(e.date));
   let C = {
     all: x,
     confirmed: x.filter((e) => e.status === 'confirmed'),
@@ -1399,7 +1685,7 @@ export function SalesPage() {
         sub="Proforma → invoice (locked) → delivery challan → receipts. Changes after invoicing go through credit / debit notes."
         actions={
           <>
-            <Button
+            {seesCost(user) && <Button
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
@@ -1413,7 +1699,7 @@ export function SalesPage() {
                     'Net value',
                     'Cost',
                     'Profit',
-                    'GST (margin, net)',
+                    'GST (after notes)',
                     'Received',
                     'Due',
                     'Status',
@@ -1427,7 +1713,7 @@ export function SalesPage() {
                     e.saleNet(t),
                     Math.round(e.saleCost(t)),
                     Math.round(e.saleProfit(t)),
-                    Math.round(e.gstMarginNet(t).tax),
+                    Math.round(e.gstNet(t)),
                     e.docPaid(t.id),
                     e.saleDue(t),
                     t.status,
@@ -1437,7 +1723,7 @@ export function SalesPage() {
               className="hidden sm:inline-flex"
             >
               Export
-            </Button>
+            </Button>}
             {can(user, 'sales', 'full') && (
               <>
                 <Button
@@ -1476,14 +1762,14 @@ export function SalesPage() {
               ['confirmed', 'Confirmed', C.confirmed.length],
               ['shipped', 'Shipped', C.shipped.length],
               ['delivered', 'Delivered', C.delivered.length],
-              ['due', 'Payment due', C.due.length, 'neg'],
+              ...(seesDues(user) ? [['due', 'Payment due', C.due.length, 'neg']] : []),
               ['cancelled', 'Cancelled', C.cancelled.length],
             ]}
           />
           <DataTable
             rows={w}
             exportName="sales"
-            hide={seesCost(user) ? [] : ['cost', 'profit', 'gst']}
+            hide={[...(seesCost(user) ? [] : ['cost', 'profit', 'gst']), ...(seesDues(user) ? [] : ['recv', 'due'])]}
             onRow={(e) => setOpenId(e.id)}
             empty="No sales here"
             columns={[
@@ -1526,7 +1812,7 @@ export function SalesPage() {
                 render: (t) => (
                   <span title={TAX_LABELS[t.tax]}>
                     {inr(e.saleNet(t))}
-                    {t.tax === 'bos' && <span className="ml-1 text-[10px] font-bold text-muted">BOS</span>}
+                    {t.tax === 'bos' && <span className="ml-1 text-[10px] font-bold text-muted">Normal</span>}
                   </span>
                 ),
               },
@@ -1546,7 +1832,7 @@ export function SalesPage() {
                 key: 'gst',
                 label: 'GST*',
                 num: true,
-                render: (t) => <span className="text-muted">{inr(e.gstMarginNet(t).tax)}</span>,
+                render: (t) => <span className="text-muted">{inr(e.gstNet(t))}</span>,
               },
               {
                 key: 'recv',
@@ -1571,7 +1857,7 @@ export function SalesPage() {
                 render: (t) => (
                   <span className="inline-flex flex-wrap gap-1">
                     <SaleStatus s={t} />
-                    {t.status !== 'cancelled' && <PayStatus status={e.salePay(t)} />}
+                    {t.status !== 'cancelled' && seesDues(user) && <PayStatus status={e.salePay(t)} />}
                   </span>
                 ),
               },
@@ -1584,7 +1870,7 @@ export function SalesPage() {
               inr(T(e.saleNet)),
               inr(T(e.saleCost)),
               <Money key="p" v={T(e.saleProfit)} />,
-              inr(T((t) => e.gstMarginNet(t).tax)),
+              inr(T((t) => e.gstNet(t))),
               inr(T((t) => e.docPaid(t.id))),
               inr(T(e.saleDue)),
               '',
@@ -1598,14 +1884,18 @@ export function SalesPage() {
                 <span className="num">
                   {'Total '}
                   {inr(T(e.saleTotal))}
-                  {' · Profit '}
-                  <Money v={T(e.saleProfit)} />
+                  {seesCost(user) && (
+                    <>
+                      {' · Profit '}
+                      <Money v={T(e.saleProfit)} />
+                    </>
+                  )}
                 </span>
               </div>
             }
           />
           <Hint>
-            GST* = margin × 18 ÷ 118 (margin scheme). The period comes from the sale date: a sale on 1st–5th
+            GST* = margin × 18 ÷ 118 on margin and Normal bills, 18% of the price on full-price bills. The period comes from the sale date: a sale on 1st–5th
             counts in the previous period.
           </Hint>
         </div>

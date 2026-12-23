@@ -8,6 +8,7 @@ import { inr } from '../lib/format.js';
 import { periodShort, periodSpan } from '../lib/periods.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { api } from '../sync/client.js';
 
 function SplitForm({ onClose }) {
   const { c, act, user, month } = useStore();
@@ -50,13 +51,30 @@ function SplitForm({ onClose }) {
 
 /** One month's profit and how it is shared. */
 export function MonthProfitCard({ period }) {
-  const { c, act, user } = useStore();
+  const { c, act, user, mode, saveNow, toast } = useStore();
   const change = useChange();
   const admin = isAdmin(user);
   const m = c.monthProfit(period);
   const [reopen, setReopen] = useState(false);
   const ended = period < c.curPeriod();
   const row = (label, v, strong, minus) => [label, <span className={cx('num', strong && 'font-bold')}>{minus && v ? '− ' : ''}{inr(Math.abs(v))}</span>, strong];
+  const [closing, setClosing] = useState(false);
+  // Close month = shares credited, saved, then the month's full backup and Excel go to its Drive folder.
+  const close = async () => {
+    if (!act((s) => closeMonth(s, { period, allowGaps: true }, user.name), { action: 'Closed month', ref: period, detail: `Net ${inr(m.net)}` }, 'Month closed · shares credited to capital accounts')) return;
+    if (mode !== 'server') return;
+    setClosing(true);
+    try {
+      const saved = await saveNow();
+      if (saved.error) throw Error(saved.error);
+      await api.backupNow({ kind: 'monthly', period });
+      toast('Backup of the month saved in Google Drive');
+    } catch (e) {
+      toast(`Month is closed, but its backup failed: ${e.message} Try again in Settings → Storage & backup.`, 'neg');
+    } finally {
+      setClosing(false);
+    }
+  };
   const print = () =>
     printTable(
       `Profit for ${periodShort(period)}`,
@@ -69,6 +87,8 @@ export function MonthProfitCard({ period }) {
         ...m.expensesByCat.map(([k, v]) => [`− ${k}`, inr(v)]),
         ['− Salaries', inr(m.salaries)],
         ['Net profit', inr(m.net)],
+        ['  of this, GST on margin (to pay)', inr(m.marginGst)],
+        ['  Profit after GST', inr(m.afterGst)],
         ...m.investors.map((r) => [`− ${r.p.name} (investor)`, inr(r.share)]),
         ["Partners' profit", inr(m.partnersProfit)],
         ...m.partners.map((r) => [`${r.p.name} ${r.pct}%`, inr(r.share)]),
@@ -92,8 +112,8 @@ export function MonthProfitCard({ period }) {
             Print
           </Button>
           {admin && !m.closed && ended && (
-            <Button size="sm" icon={LockIcon} onClick={() => act((s) => closeMonth(s, { period, allowGaps: true }, user.name), { action: 'Closed month', ref: period, detail: `Net ${inr(m.net)}` }, 'Month closed · shares credited to capital accounts')}>
-              Close month
+            <Button size="sm" icon={LockIcon} disabled={closing} onClick={close}>
+              {closing ? 'Closing…' : 'Close month'}
             </Button>
           )}
           {m.closed && admin && (
@@ -113,6 +133,8 @@ export function MonthProfitCard({ period }) {
             ...m.expensesByCat.map(([k, v]) => row(k, v, false, true)),
             row('Salaries', m.salaries, false, true),
             ['Net profit', <Money v={m.net} />, true],
+            row('GST on margin, still to pay from it', m.marginGst, false, true),
+            ['Profit after GST', <Money v={m.afterGst} />],
           ]}
         />
         <div className="flex flex-col gap-3">

@@ -143,10 +143,10 @@ function ChangePasswordDialog({ open, onClose }) {
   );
 }
 function useNavBadges() {
-  let { c, S, user } = useStore();
+  let { c, S, user, alerts } = useStore();
   return {
     approvals: pendingChanges(S, user).length,
-    alerts: c.alerts().filter((e) => e.lvl !== 'info').length,
+    alerts: alerts.filter((e) => e.lvl !== 'info').length,
     sales: c.sales().filter((t) => c.saleDue(t) > 0).length,
     purchases: c.purchases().filter((e) => e.status === 'ordered').length,
     stock: S.units.filter((e) => e.status === 'at_dealer').length,
@@ -330,7 +330,15 @@ function TopBar({ onMenu }) {
           aria-label="Open menu"
         />
         <div className="min-w-0 shrink lg:hidden">
-          <Logo size="sm" className="max-w-[118px] sm:max-w-none" />
+          {/* owners also have the balance chip in this bar: on a phone only the mark fits beside it */}
+          {m ? (
+            <>
+              <Logo size="sm" mark className="sm:hidden" />
+              <Logo size="sm" className="hidden sm:block" />
+            </>
+          ) : (
+            <Logo size="sm" className="max-w-[118px] sm:max-w-none" />
+          )}
         </div>
         <div className="hidden min-w-0 lg:block">
           <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-muted">
@@ -567,9 +575,9 @@ function QuickAddSheet({ open, onClose }) {
   );
 }
 function CriticalBanner() {
-  let { c, S, act, user } = useStore();
+  let { alerts, S, act, user } = useStore();
   let i = useLocation();
-  let a = c.alerts().find((e) => e.lvl === 'crit');
+  let a = alerts.find((e) => e.lvl === 'crit');
   return !a || S.ack || !can(user, 'alerts') ? null : (
     <div
       className={cx(

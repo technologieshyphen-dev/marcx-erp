@@ -2,9 +2,10 @@
 //  v5 → v6: plain Indian partnership terms. Investment "contracts" / "withdrawals" become entries in one
 //           capital ledger; partners (Rifan 40 · Momi 30 · Hawaz 30) and two buying teams are added.
 import { DEFAULT_TEAMS } from './access.js';
+import { normalizeId } from './kyc.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './periods.js';
 
-export const DATA_VERSION = 8;
+export const DATA_VERSION = 9;
 
 export const DEFAULT_PARTNERS = [
   { id: 'P-RIFAN', name: 'Rifan', share: 40 },
@@ -16,6 +17,7 @@ const first = (s) => String(s || '').trim().toLowerCase().split(/[\s(]/)[0];
 
 export function migrate(state) {
   if (!state || (state.version || 0) >= DATA_VERSION) return state;
+  if ((state.version || 0) >= 8) return migrateV9(state);
   if ((state.version || 0) >= 7) return migrateV8(state);
   if ((state.version || 0) >= 6) return migrateV7(state);
   const s = state;
@@ -121,6 +123,46 @@ function migrateV8(s) {
   }
   (s.users || []).forEach((u) => {
     if (u.role === 'staff' && !u.team) u.team = 'retail';
+  });
+  s.version = 8;
+  return migrateV9(s);
+}
+
+//  v8 → v9: seller ID kept as last 4 digits only, ID photos belong to the seller, new sale / KYC settings.
+function migrateV9(s) {
+  const today = new Date().toISOString();
+  s.settings = { ...s.settings };
+  const defaults = { minProfit: 2000, normalSeries: 'BOS', gstCycle: 'monthly', kycAbove: 0, ewayAbove: 50000 };
+  for (const [k, v] of Object.entries(defaults)) if (s.settings[k] == null) s.settings[k] = v;
+  s.settings.loginList = false; // the sign-in page no longer lists the logins unless an admin turns it on
+  let masked = 0;
+  (s.contacts || []).forEach((k) => {
+    if (!k.idno) return;
+    const n = normalizeId(k.idno);
+    if (n.pan) Object.assign(k, { pan: k.pan || n.pan, idno: '' });
+    else if (n.idno !== k.idno) (k.idno = n.idno), masked++;
+  });
+  // Drafts and requests keep a copy of what was typed: shorten the number there too.
+  (s.changes || []).forEach((c) => {
+    for (const seller of [c.args?.seller, c.args?.args?.seller]) if (seller?.idno) Object.assign(seller, { idno: '', ...normalizeId(seller.idno) });
+  });
+  (s.docs || []).forEach((d) => {
+    if (d.type !== 'seller_id') return;
+    d.type = 'other_id';
+    d.contact = d.contact || (s.purchases || []).find((p) => p.id === d.pb)?.contact || '';
+    d.masked = false; // saved before masking existed — an admin should replace it with a masked photo
+  });
+  (s.items || []).forEach((i) => {
+    if (i.cat === 'AC' && +i.gst === 28) i.gst = 18;
+  });
+  for (const c of ['receipts', 'notes', 'proformas', 'salPay', 'letters', 'leaves']) s[c] = Array.isArray(s[c]) ? s[c] : [];
+  (s.audit ||= []).unshift({
+    id: `L-v9-${Date.now().toString(36)}`,
+    at: today,
+    user: 'System (upgrade)',
+    action: 'Upgraded the book',
+    ref: 'version 9',
+    detail: `Seller ID numbers shortened to the last 4 digits: ${masked}. Drive folders by month and category.`,
   });
   s.version = DATA_VERSION;
   return s;

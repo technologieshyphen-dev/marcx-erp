@@ -104,7 +104,7 @@ export function attachCapital(e, api) {
     const cats = {};
     (e.expenses || [])
       .filter((x) => !x.exclude && api.pOf(x) === period)
-      .forEach((x) => (cats[x.cat] = (cats[x.cat] || 0) + x.amount));
+      .forEach((x) => (cats[x.cat] = (cats[x.cat] || 0) + x.amount - (+x.gstPart || 0)));
     const net = Math.round(pl.final);
     const everyone = [...partners(), ...investors()];
     const capDays = Object.fromEntries(everyone.map((p) => [p.id, capitalDays(p.id, period)]));
@@ -148,6 +148,8 @@ export function attachCapital(e, api) {
       office: pl.opex,
       salaries: pl.sal,
       net,
+      marginGst: pl.marginGst,
+      afterGst: Math.round(pl.afterGst),
       capDays,
       poolCapDays,
       investors: invRows,
@@ -220,6 +222,7 @@ export function attachCapital(e, api) {
       ['Payable to sellers', payables],
       ['Advances received from buyers / dealers', advancesReceived],
       ['Salaries payable', Math.max(0, salaryDue)],
+      ['GST collected on full-price GST bills, to be paid', api.gstCollectedDue()],
     ];
     const equity = [
       ["Partners' capital accounts", partnersCap],

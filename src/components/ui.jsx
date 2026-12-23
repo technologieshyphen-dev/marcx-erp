@@ -556,11 +556,14 @@ export function Steps({ steps, at, reached }) {
 // Open dialogs form a stack: Escape closes only the top one; the page scrolls again when the last closes.
 const openDialogs = [];
 function useEscape(e, t) {
+  // the newest close function without re-registering: otherwise the outer dialog would come on top after a redraw
+  let latest = useRef(t);
+  latest.current = t;
   useEffect(() => {
     if (!e) {
       return;
     }
-    let me = { close: t };
+    let me = { close: () => latest.current?.() };
     openDialogs.push(me);
     let n = (ev) => ev.key === 'Escape' && openDialogs[openDialogs.length - 1] === me && me.close();
     window.addEventListener('keydown', n);
@@ -570,15 +573,15 @@ function useEscape(e, t) {
       openDialogs.splice(openDialogs.indexOf(me), 1);
       if (!openDialogs.length) document.body.style.overflow = '';
     };
-  }, [e, t]);
+  }, [e]);
 }
 /** Dialogs are drawn on <body> so a sheet opened from inside another dialog still covers the whole screen. */
 const toBody = (node) => (typeof document === 'undefined' ? node : createPortal(node, document.body));
-export function Modal({ open, onClose, title, sub, children, footer, wide, badge }) {
+export function Modal({ open, onClose, title, sub, children, footer, wide, badge, onTop }) {
   useEscape(open, onClose);
   return open ? toBody(
     <div
-      className="fixed inset-0 z-50"
+      className={cx('fixed inset-0', onTop ? 'z-[65]' : 'z-50')}
       role="dialog"
       aria-modal="true"
       aria-label={typeof title == 'string' ? title : 'Details'}
@@ -615,6 +618,18 @@ export function Modal({ open, onClose, title, sub, children, footer, wide, badge
       </div>
     </div>
   ) : null;
+}
+/** Dialog footers on a phone: the less used buttons wait behind "More"; on a computer all are shown. */
+export function MoreActions({ children }) {
+  let [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className={cx(open ? 'flex w-full flex-wrap justify-end gap-2' : 'hidden', 'sm:contents')}>{children}</div>
+      <Button variant="ghost" className="mr-auto sm:hidden" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {open ? 'Less' : 'More…'}
+      </Button>
+    </>
+  );
 }
 export function Sheet({ open, onClose, title, children, footer }) {
   useEscape(open, onClose);
@@ -915,8 +930,8 @@ export function TaxViewSelect({ className }) {
         )}
       >
         <option value="all">All sales</option>
-        <option value="tax">Tax invoices only</option>
-        <option value="notax">Non-GST / bill of supply only</option>
+        <option value="tax">GST bills only</option>
+        <option value="notax">Normal bills only</option>
       </select>
       <ChevronDownIcon className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-muted" />
     </label>
@@ -935,7 +950,7 @@ export function TaxViewBanner() {
     <div className="flex flex-wrap items-center gap-2 border-b border-accent/30 bg-accent/10 px-4 py-2 text-[12.5px] font-semibold sm:px-6">
       <FunnelIcon className="h-4 w-4" />
       {'FILTER ON — showing '}
-      {taxView === 'tax' ? 'tax invoices only' : 'non-GST / bill-of-supply sales only'}.
+      {taxView === 'tax' ? 'GST bills only' : 'Normal bills only'}.
       <span className="font-normal text-muted">
         {i.length}
         {' other sale(s) this period are still in the same book and in all totals marked “All”.'}

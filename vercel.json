@@ -5,9 +5,15 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.js": {
-      "maxDuration": 30
+      "maxDuration": 60
     }
   },
+  "crons": [
+    {
+      "path": "/api/cron/daily",
+      "schedule": "30 20 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/.well-known/:path*",

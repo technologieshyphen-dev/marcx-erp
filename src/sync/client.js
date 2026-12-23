@@ -83,8 +83,12 @@ export const api = {
   exportAll: () => request('GET', '/admin/export'),
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
   googleConnect: (payload) => request('POST', '/google/connect', { body: payload }),
-  uploadBill: (payload) => request('POST', '/attachments', { body: payload, timeout: 90000 }),
-  uploadDoc: (payload) => request('POST', '/documents', { body: payload, timeout: 90000 }),
+  system: () => request('GET', '/system', { timeout: 30000 }),
+  storage: () => request('GET', '/storage', { timeout: 60000 }),
+  backups: () => request('GET', '/backups', { timeout: 30000 }),
+  backupNow: (payload) => request('POST', '/backups', { body: payload, timeout: 90000 }),
+  testBackup: (id) => request('POST', `/backups/${encodeURIComponent(id)}/test`, { body: {}, timeout: 90000 }),
+  sharePdf: (payload) => request('POST', '/pdf/share', { body: payload }),
   shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };
@@ -99,44 +103,119 @@ export function saveExportCopy(name, content) {
   api.saveExport(name, content, 'text/csv').catch(() => {});
 }
 
-/** Fetches a bill photo with the sign-in token and returns an object URL for <img>/<a>. */
-export async function billUrl(id) {
-  const token = tokenStore.get();
-  const res = await fetch(`/api/attachments/${encodeURIComponent(id)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  if (!res.ok) throw new Error('Could not open the bill photo');
-  return URL.createObjectURL(await res.blob());
+// ---------------------------------------------------------------------------------------------
+// Files: photos are shrunk on the phone, big PDFs are sent in pieces, everything goes to Google Drive
+// ---------------------------------------------------------------------------------------------
+export const MAX_PDF = 5 * 1024 * 1024;
+const PHOTO_TARGET = 450 * 1024; // about 300–500 KB per photo
+
+const toBase64 = (blob) =>
+  new Promise((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1] || '');
+    r.onerror = () => no(new Error('Could not read the file'));
+    r.readAsDataURL(blob);
+  });
+
+/** Draws a photo on a canvas, never larger than `side`. */
+export async function photoCanvas(file, side = 2000) {
+  let img;
+  try {
+    img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    throw new Error('This photo cannot be opened — use JPG or PNG');
+  }
+  const scale = Math.min(1, side / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(img, 0, 0, canvas.width, canvas.height);
+  img.close?.();
+  return canvas;
 }
 
-/** Shrinks a phone photo (max 1600 px, JPEG) before upload. PDFs go as they are. */
-export async function prepareBill(file) {
-  if (file.type === 'application/pdf') {
-    const b64 = await new Promise((ok, no) => {
-      const r = new FileReader();
-      r.onload = () => ok(String(r.result).split(',')[1]);
-      r.onerror = no;
-      r.readAsDataURL(file);
-    });
-    return { mime: 'application/pdf', data: b64, name: file.name };
+/** JPEG of about 300–500 KB from a canvas. */
+export async function shrinkCanvas(canvas) {
+  let best = null;
+  for (const [side, q] of [[1800, 0.82], [1600, 0.76], [1400, 0.7], [1200, 0.64], [1000, 0.58]]) {
+    const scale = Math.min(1, side / Math.max(canvas.width, canvas.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(canvas.width * scale));
+    c.height = Math.max(1, Math.round(canvas.height * scale));
+    c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+    best = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+    if (best.size <= PHOTO_TARGET) break;
   }
-  const img = await createImageBitmap(file);
-  // Aim for about 1 MB or less: shrink further if a photo is still big.
-  let out = '';
-  for (const [side, q] of [[1600, 0.82], [1400, 0.72], [1200, 0.62], [1000, 0.55]]) {
-    const scale = Math.min(1, side / Math.max(img.width, img.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(img.width * scale);
-    canvas.height = Math.round(img.height * scale);
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    out = canvas.toDataURL('image/jpeg', q).split(',')[1];
-    if (out.length * 0.75 <= 1024 * 1024) break;
-  }
-  return { mime: 'image/jpeg', data: out, name: file.name };
+  return best;
 }
 
-/** Opens a purchase document (photo / PDF) with the sign-in token; returns an object URL. */
-export async function docUrl(fileId) {
+/** Gets a chosen file ready: { blob, mime, name, url } — photos shrunk, PDFs checked. */
+export async function prepareFile(file) {
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+    if (file.size > MAX_PDF) throw new Error(`${file.name}: a PDF can be 5 MB at most`);
+    return { blob: file, mime: 'application/pdf', name: file.name, url: '' };
+  }
+  if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic)$/i.test(file.name || '')) throw new Error(`${file.name}: choose a photo (JPG / PNG) or a PDF`);
+  const blob = await shrinkCanvas(await photoCanvas(file));
+  return { blob, mime: 'image/jpeg', name: file.name || 'photo.jpg', url: URL.createObjectURL(blob) };
+}
+
+/**
+ * Uploads a prepared file. target: { kind: 'purchase', pb } · { kind: 'kyc', contact, pb } ·
+ * { kind: 'receipt', date } · { kind: 'expense', date }. → { id, name, mime, size, masked? }
+ */
+export async function uploadFile({ target, type, file, masked, onProgress }) {
+  const { blob, mime, name } = file;
+  if (blob.size <= 2.8 * 1024 * 1024) {
+    return request('POST', '/files', { body: { target, type, mime, name, masked, data: await toBase64(blob) }, timeout: 90000 });
+  }
+  const { ticket, piece } = await request('POST', '/files/start', { body: { target, type, mime, name, masked, size: blob.size }, timeout: 60000 });
+  for (let at = 0; at < blob.size; at += piece) {
+    const r = await request('POST', '/files/piece', { body: { ticket, start: at, data: await toBase64(blob.slice(at, at + piece)) }, timeout: 90000 });
+    onProgress?.(Math.min(1, (at + piece) / blob.size));
+    if (r.done) return r.saved;
+  }
+  throw new Error('The upload did not finish — try again');
+}
+
+async function openBlob(path) {
   const token = tokenStore.get();
-  const res = await fetch(`/api/documents/${encodeURIComponent(fileId)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  if (!res.ok) throw new Error(res.status === 404 ? 'File not found or not yours to see' : 'Could not open the file');
-  return URL.createObjectURL(await res.blob());
+  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    const b = await res.json().catch(() => ({}));
+    throw new ApiError(b.error || (res.status === 404 ? 'File not found or not yours to see' : 'Could not open the file'), res.status);
+  }
+  const name = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || '';
+  return { blob: await res.blob(), name };
+}
+
+/** Opens a saved file (photo / PDF) with the sign-in token; returns an object URL. */
+export const fileUrl = async (id) => URL.createObjectURL((await openBlob(`/files/${encodeURIComponent(id)}`)).blob);
+
+export function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+export async function downloadFile(id) {
+  const f = await openBlob(`/files/${encodeURIComponent(id)}?download=1`);
+  saveBlob(f.blob, f.name || 'file');
+}
+/** Invoice / challan / receipt / note / statement PDF. */
+export async function downloadPdf(kind, id, range = {}) {
+  const q = new URLSearchParams(Object.entries(range).filter(([, v]) => v));
+  const f = await openBlob(`/pdf/${kind}/${encodeURIComponent(id)}${q.size ? `?${q}` : ''}`);
+  saveBlob(f.blob, f.name || `${id}.pdf`);
+}
+export async function downloadBackup(id, name) {
+  const f = await openBlob(`/backups/${encodeURIComponent(id)}/file?name=${encodeURIComponent(name)}`);
+  saveBlob(f.blob, f.name || name);
 }

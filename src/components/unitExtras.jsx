@@ -1,12 +1,13 @@
 // v3 · M1 checklist, M3 locations, M4 repair job cards, M7 labels — pieces used on the unit page.
 import { BanIcon, MapPinIcon, PrinterIcon, WrenchIcon } from 'lucide-react';
 import { useState } from 'react';
-import { JOB_STATUS, QC_ITEMS, locationOf, locationsOf, moveUnits, saveChecklist, saveJob } from '../lib/actions.js';
+import { JOB_STATUS, QC_ITEMS, locationOf, locationsOf, moveUnits, needsEway, saveChecklist, saveJob } from '../lib/actions.js';
 import { seesCost } from '../lib/access.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { textMatch } from '../lib/hooks.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
-import { Badge, Button, DataTable, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, cx } from './ui.jsx';
+import { Badge, Button, Callout, DataTable, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, cx } from './ui.jsx';
 
 /** Read-only summary of the quality checklist (shown on the sale side too). */
 export function ChecklistSummary({ unit }) {
@@ -76,12 +77,20 @@ export function ChecklistSheet({ unit, onClose }) {
   );
 }
 
-export function MoveSheet({ unitIds, onClose }) {
+export function MoveSheet({ unitIds: first, onClose }) {
   const { c, S, act, user } = useStore();
+  const [unitIds, setIds] = useState(first);
+  const [q, setQ] = useState('');
+  const [eway, setEway] = useState('');
   const locs = locationsOf(S.settings).filter((l, i) => i !== 3);
   const [to, setTo] = useState(locs[1] || locs[0]);
   const [date, setDate] = useState(TODAY);
   const [note, setNote] = useState('');
+  const movable = S.units.filter((u) => ['in_stock', 'damaged', 'incoming'].includes(u.status) && !unitIds.includes(u.id) && locationOf(u, S.settings) !== to);
+  const found = q.trim() ? movable.filter((u) => textMatch(q, [u.id, u.serial, u.sku, c.uname(u)])).slice(0, 8) : [];
+  // Goods sent together count as one consignment. Staff logins do not carry the cost, so the bill price is used when it is there.
+  const worth = unitIds.reduce((a, id) => a + (+c.unitCost(c.U(id)) || 0), 0);
+  const ewayNeeded = needsEway(S, worth) && /transit|chennai/i.test(to);
   return (
     <Sheet
       open
@@ -94,8 +103,9 @@ export function MoveSheet({ unitIds, onClose }) {
           </Button>
           <Button
             icon={MapPinIcon}
+            disabled={!unitIds.length}
             onClick={() =>
-              act((s) => moveUnits(s, { units: unitIds, to, date, note }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`) && onClose()
+              act((s) => moveUnits(s, { units: unitIds, to, date, note: [note, eway && `E-way bill ${eway}`].filter(Boolean).join(' · ') }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`) && onClose()
             }
           >
             Move
@@ -104,7 +114,44 @@ export function MoveSheet({ unitIds, onClose }) {
       }
     >
       <div className="grid gap-3">
-        <p className="text-[12.5px] text-muted">{unitIds.map((u) => `${c.U(u)?.serial} (now ${locationOf(c.U(u), S.settings)})`).join(' · ')}</p>
+        <Field label="Units in this lot">
+          <div className="flex flex-col gap-2">
+            {unitIds.length > 0 && (
+              <ul className="flex flex-col divide-y divide-line rounded-xl border border-line">
+                {unitIds.map((id) => (
+                  <li key={id} className="flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <b>{c.uname(c.U(id))}</b> <span className="font-mono text-muted">{c.U(id)?.serial}</span>
+                    </span>
+                    <span className="shrink-0 text-muted">{locationOf(c.U(id), S.settings)}</span>
+                    <button type="button" className="text-muted hover:text-neg" aria-label="Take out of the lot" onClick={() => setIds(unitIds.filter((x) => x !== id))}>
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Add a unit: serial, stock no or model" autoComplete="off" />
+            {found.length > 0 && (
+              <ul className="flex flex-col rounded-xl border border-line">
+                {found.map((u) => (
+                  <li key={u.id}>
+                    <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] hover:bg-surface2" onClick={() => (setIds([...unitIds, u.id]), setQ(''))}>
+                      <b className="min-w-0 flex-1 truncate">{c.uname(u)}</b>
+                      <span className="font-mono text-muted">{u.serial}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Field>
+        {ewayNeeded && (
+          <Callout tone="warn" title="E-way bill needed">
+            This lot is worth {inr(worth)} at cost, above {inr(+S.settings.ewayAbove || 50000)}. Make the e-way bill before the vehicle leaves.
+            <Input className="mt-2" inputMode="numeric" value={eway} onChange={(e) => setEway(e.target.value.replace(/\D/g, '').slice(0, 12))} placeholder="E-way bill number (12 digits)" />
+          </Callout>
+        )}
         <Field label="To">
           <Select value={to} onChange={(e) => setTo(e.target.value)} options={locs} />
         </Field>

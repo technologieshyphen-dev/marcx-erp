@@ -1,6 +1,7 @@
 // Builds an Excel workbook (one sheet per register) from the ERP data, so the books can be opened in
 // Excel / Google Sheets. Nested lists (invoice lines, payers, salary history…) get their own sheet.
 import ExcelJS from 'exceljs';
+import { maskId } from '../src/lib/kyc.js';
 
 export const EXCEL_NAME = 'MARCX ERP Data.xlsx';
 
@@ -8,10 +9,11 @@ const TITLES = {
   users: 'Users', contacts: 'Contacts', investors: 'Investors', contracts: 'Investments', withdrawals: 'Withdrawals',
   staff: 'Staff', items: 'Items & SKU', units: 'Stock units', purchases: 'Purchases', sales: 'Sales', pay: 'Payments',
   notes: 'Credit & debit notes', proformas: 'Proformas', receipts: 'Dealer receipts', expenses: 'Expenses', credits: 'Credits',
-  leaves: 'Leave', advances: 'Salary advances', salPay: 'Salary payments', letters: 'HR letters', audit: 'Audit log',
+  leaves: 'Leave', advances: 'Salary advances', salPay: 'Salary payments', letters: 'HR letters', purchaseReturns: 'Purchase returns',
+  capital: 'Partner & investor ledger', closings: 'Closed months', priceList: 'Price ranges', docs: 'Files on purchases', jobs: 'Repair job cards', followups: 'Follow-ups', changes: 'Approvals', audit: 'Audit log',
 };
 const ORDER = Object.keys(TITLES);
-const HIDDEN = { users: ['pass'] };
+const HIDDEN = { users: ['pass'], docs: ['fileId'], receipts: ['shot'], changes: ['args', 'before', 'after'] };
 
 const isPlain = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
@@ -83,7 +85,9 @@ export async function buildWorkbook(state, { company = '', rev = 0 } = {}) {
   for (const key of collections) {
     const rows = [];
     const child = {};
-    for (const rec of state[key]) {
+    for (const stored of state[key]) {
+      // ID numbers leave the app only as their last 4 characters.
+      const rec = key === 'contacts' && (stored.pan || stored.idno) ? { ...stored, pan: maskId(stored.pan), idno: maskId(stored.idno) } : stored;
       const { row, children } = flatten(rec, HIDDEN[key]);
       rows.push(row);
       for (const [field, list] of Object.entries(children)) {
@@ -94,5 +98,23 @@ export async function buildWorkbook(state, { company = '', rev = 0 } = {}) {
     for (const [field, list] of Object.entries(child)) addSheet(wb, `${TITLES[key] || key} - ${field}`, list, [`${key}_id`, 'line']);
   }
   addSheet(wb, 'Settings', settingRows, ['setting']);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+/** A workbook from ready sheets [{ name, rows: [[header…], [values…]] }] (monthly registers). */
+export async function sheetsWorkbook(sheets) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'MARCX ERP';
+  for (const sh of sheets) {
+    const ws = wb.addWorksheet(sh.name.slice(0, 31).replace(/[\\/?*[\]:]/g, ' '), { views: [{ state: 'frozen', ySplit: 1 }] });
+    sh.rows.forEach((r) => ws.addRow(r));
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B3A6B' } };
+    ws.columns.forEach((col) => {
+      let w = 8;
+      col.eachCell({ includeEmpty: false }, (c) => (w = Math.max(w, Math.min(50, String(c.value ?? '').length + 2))));
+      col.width = w;
+    });
+  }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

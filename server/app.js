@@ -14,7 +14,15 @@ import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
-import { canSeePurchase, visibleDocs } from './policy.js';
+import { visibleDocs } from './policy.js';
+import { SHAREABLE_DOCS } from '../src/lib/actions.js';
+import { isKycType } from '../src/lib/kyc.js';
+import { refreshToday } from '../src/lib/format.js';
+import { periodOf } from '../src/lib/periods.js';
+import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
+import { openFile, saveUpload, startUpload, uploadPiece } from './files.js';
+import { rulesOf } from './layout.js';
+import { pdfFor, savePdfs, statementPdf } from './pdf.js';
 import { readData, signData } from './auth.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
@@ -53,12 +61,26 @@ async function readBody(req) {
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 let lastExcelKick = 0;
 
-/** Rebuilds the Excel copy of the books in the Drive folder (after the response, so saving stays fast). */
-function scheduleExcel(r) {
+/**
+ * After a save (and after the answer has gone back, so saving stays fast): refresh the Excel copy, the
+ * month's registers and the PDFs of new invoices and receipts in Google Drive.
+ */
+function scheduleExcel(r, changed = null, ops = []) {
+  if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes'].includes(c))) return Promise.resolve();
   const job = (async () => {
     const { state, rev } = await r.loadState();
+    // An ID file that an admin removed goes to the Drive bin too (bills and photos stay in their folder).
+    for (const o of ops || []) {
+      const d = o.collection === 'docs' && o.record;
+      if (d?.status === 'removed' && isKycType(d.type) && d.fileId) await r.storage.trash(d.fileId).catch((e) => console.error('[bin]', e.message));
+    }
+    if (ops?.length) await savePdfs(r, state, ops).catch((e) => console.error('[pdf]', e.message));
     const buffer = await buildWorkbook(state, { company: state.settings?.company, rev });
     await r.storage.putBinary(EXCEL_NAME, buffer, XLSX);
+    if (ops?.length) {
+      const dates = ops.map((o) => o.record?.periodOverride || (o.record?.date && periodOf(o.record.date, rulesOf(state)))).filter(Boolean);
+      for (const p of [...new Set(dates)].sort().slice(-3)) await writeRegisters(r, state, p, changed);
+    }
   })().catch((e) => console.error('[excel]', e.message));
   try {
     waitUntil(job);
@@ -130,7 +152,7 @@ async function checkLogin(r, login, password) {
   const { state, rev } = await r.loadState();
   const needle = String(login || '').trim().toLowerCase();
   const user = (state.users || []).find((u) =>
-    [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
+    !u.deleted && [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
   );
   if (!user) throw httpError(401, 'No user with that username, email or mobile');
   if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
@@ -193,6 +215,27 @@ function cleanSetup(body) {
   if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
   owner.pass = hashPassword(pw);
   return { company, owner };
+}
+
+const originOf = (req) => `${String(req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')).split(',')[0]}://${String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0]}`;
+
+/** One PDF, if this login may see that document. */
+async function makePdf(state, user, kind, id, from, to) {
+  if (user.role === 'investor' || user.role === 'staff') throw httpError(403, 'Your role cannot open this document');
+  if (kind === 'statement') {
+    if (user.role === 'billing' || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');
+    const k = (state.contacts || []).find((x) => x.id === id);
+    if (!k) throw httpError(404, 'Party not found');
+    return { name: `Statement ${k.name}`, buffer: await statementPdf(state, id, from, to) };
+  }
+  if (user.role === 'billing') {
+    const sale = kind === 'sale' || kind === 'challan' ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : '';
+    if (sale && (state.sales || []).find((x) => x.id === sale)?.tax === 'bos') throw httpError(403, 'Your login opens GST bills only');
+    if (kind === 'receipt' && (state.pay || []).some((x) => x.rcpt === id && (state.sales || []).find((q) => q.id === x.doc)?.tax === 'bos')) throw httpError(403, 'Your login opens GST bills only');
+  }
+  const out = await pdfFor(state, kind, id);
+  if (!out) throw httpError(404, 'Document not found');
+  return out;
 }
 
 const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
@@ -399,10 +442,10 @@ const routes = [
   ['GET', '/auth/people', async () => {
     const r = await repo();
     const meta = await r.meta();
-    if (!meta || meta.settings?.loginList === false) return { people: [] };
+    if (!meta || meta.settings?.loginList !== true) return { people: [] };
     const order = { owner: 0, admin: 1, accountant: 2, ops: 3, billing: 4, staff: 5, investor: 6 };
     const people = (await r.users())
-      .filter((u) => u.active)
+      .filter((u) => u.active && !u.deleted)
       .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9))
       .slice(0, 12)
       .map((u) => ({ name: u.name, username: u.username, role: u.role }));
@@ -425,14 +468,16 @@ const routes = [
     const r = await repo();
     await currentUser(req, r);
     const meta = await r.meta();
-    return { rev: meta?.rev || 0, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
+    return { rev: meta?.rev || 0, app: DATA_VERSION, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
   }],
 
   ['POST', '/sync', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
+    // A page that was open since before an update works with the old rules (and old numbers): it must be loaded again first.
+    if (Number.isInteger(body.baseRev) && (Number(body.v) || 0) < DATA_VERSION) throw httpError(409, 'MARCX has a new version. Reload this page, then enter your last change again.');
     const before = (await r.meta())?.rev || 0;
-    const result = await r.applyOps(user, body.ops || [], body.meta || {});
+    const result = await r.applyOps(user, body.ops || [], body.meta || {}, String(body.batch || '').slice(0, 40));
     // conflict hint: someone else saved since this browser last loaded
     return { ...result, behind: Number.isInteger(body.baseRev) && body.baseRev < before };
   }],
@@ -525,56 +570,121 @@ const routes = [
     return { file: { name: `MARCX-ERP-${new Date().toISOString().slice(0, 10)}.xlsx`, mime: XLSX, buffer } };
   }],
 
-  // Bill photos for expenses: saved to the Drive folder "Bills", shown back through the app (sign-in required).
-  ['POST', '/attachments', async ({ req, body }) => {
+  // ---- files: seller bills, KYC photos, payment screenshots, expense bills (server/files.js) ----
+  ['POST', '/files', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role === 'investor') throw httpError(403, 'Not allowed');
-    const mime = String(body.mime || 'image/jpeg');
-    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime)) throw httpError(400, 'Only photos (JPG/PNG/WebP) or PDF');
-    const buf = Buffer.from(String(body.data || ''), 'base64');
-    if (!buf.length) throw httpError(400, 'Empty file');
-    if (buf.length > 4 * 1024 * 1024) throw httpError(413, 'Photo too large (max 4 MB)');
-    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
-    const name = `bill-${new Date().toISOString().slice(0, 10)}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    const saved = await r.storage.saveFile('bill', name, buf, mime);
-    return { id: saved.id, name: saved.name, link: saved.link, mime };
+    await assertRoom(r);
+    return saveUpload(r, user, body);
   }],
-  ['GET', '/attachments/:id', async ({ req, params }) => {
-    const r = await repo();
-    await currentUser(req, r);
-    const f = await r.storage.readBill(params.id);
-    if (!f) throw httpError(404, 'Not found');
-    return { inline: { buffer: f.buffer, mime: f.mimeType } };
-  }],
-  // v3 · L: seller's bill & documents on purchases. Upload → Drive "Documents"; open only if you can see the purchase.
-  ['POST', '/documents', async ({ req, body }) => {
+  ['POST', '/files/start', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    const { state } = await r.loadState();
-    if (!canSeePurchase(state, user, body.pb)) throw httpError(403, 'You cannot add files to this purchase');
-    const live = (state.docs || []).filter((d) => d.pb === body.pb && d.status !== 'removed').length;
-    if (live >= 10) throw httpError(400, 'A purchase can keep 10 files — remove one first');
-    const mime = String(body.mime || 'image/jpeg');
-    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(mime)) throw httpError(400, 'Only photos (JPG/PNG/WebP) or PDF');
-    const buf = Buffer.from(String(body.data || ''), 'base64');
-    if (!buf.length) throw httpError(400, 'Empty file');
-    if (buf.length > 4 * 1024 * 1024) throw httpError(413, 'File too large (max 4 MB; photos are shrunk before upload)');
-    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[mime];
-    const name = `doc-${String(body.pb).replace(/[^\w-]+/g, '-')}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    const saved = await r.storage.saveFile('doc', name, buf, mime);
-    return { id: saved.id, name: saved.name, mime, size: buf.length };
+    await assertRoom(r);
+    return startUpload(r, user, body);
   }],
-  ['GET', '/documents/:id', async ({ req, params }) => {
+  ['POST', '/files/piece', async ({ req, body }) => {
+    const r = await repo();
+    return uploadPiece(r, await currentUser(req, r), body);
+  }],
+  ['GET', '/files/:id', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const download = new URL(req.url, 'http://local').searchParams.get('download') === '1';
+    const f = await openFile(r, user, params.id, { download });
+    return download ? { file: { name: f.name, mime: f.mime, buffer: f.buffer } } : { inline: { buffer: f.buffer, mime: f.mime } };
+  }],
+
+  // ---- PDFs: invoice, challan, receipt, note, statement ----
+  ['GET', '/pdf/:kind/:id', async ({ req, params }) => {
     const r = await repo();
     const user = await currentUser(req, r);
     const { state } = await r.loadState();
-    const doc = visibleDocs(state, user).find((d) => d.fileId === params.id);
-    if (!doc) throw httpError(404, 'Not found');
-    const f = await r.storage.readFile('doc', doc.fileId);
-    if (!f) throw httpError(404, 'File missing from Drive');
-    return { inline: { buffer: f.buffer, mime: f.mimeType || doc.mime } };
+    const q = new URL(req.url, 'http://local').searchParams;
+    const out = await makePdf(state, user, params.kind, params.id, q.get('from') || '', q.get('to') || '');
+    return { file: { name: `${out.name.replace(/[^\w .-]+/g, '-')}.pdf`, mime: 'application/pdf', buffer: out.buffer } };
   }],
+  // A link the buyer / dealer can open without signing in (one document, expires).
+  ['POST', '/pdf/share', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    await makePdf(state, user, body.kind, body.id, body.from || '', body.to || '');
+    const days = Math.min(Math.max(+body.days || 30, 1), 90);
+    const token = signData({ typ: 'pdf', k: body.kind, i: body.id, f: body.from || '', t: body.to || '', by: user.id }, days * 864e5);
+    return { url: `${originOf(req)}/api/p/${token}`, expires: new Date(Date.now() + days * 864e5).toISOString() };
+  }],
+  ['GET', '/p/:token', async ({ params }) => {
+    const t = readData(params.token);
+    if (!t || t.typ !== 'pdf') return { html: '<!doctype html><meta name="viewport" content="width=device-width"><p style="font:16px system-ui;padding:24px">This link has expired. Ask the shop to send a new one.</p>', status: 410 };
+    const r = await repo();
+    const { state } = await r.loadState();
+    const by = (state.users || []).find((u) => u.id === t.by);
+    if (!by?.active) throw httpError(410, 'This link has expired');
+    const out = await makePdf(state, by, t.k, t.i, t.f, t.t);
+    return { inline: { buffer: out.buffer, mime: 'application/pdf' } };
+  }],
+
+  // ---- storage meter and backups ----
+  ['GET', '/system', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!['owner', 'admin', 'accountant'].includes(user.role)) return { alerts: [] };
+    return systemAlerts(r);
+  }],
+  ['GET', '/storage', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!['owner', 'admin', 'accountant'].includes(user.role)) throw httpError(403, 'Not allowed');
+    return storageStatus(r, { fresh: true });
+  }],
+  ['GET', '/backups', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner or admin can see the backups');
+    return listBackups(r);
+  }],
+  ['POST', '/backups', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const kind = body.kind === 'monthly' ? 'monthly' : 'daily';
+    // Closing a month makes its backup too, and the CA may close a month.
+    if (!can(user, 'settings', 'full') && !(kind === 'monthly' && user.role === 'accountant')) throw httpError(403, 'Only an owner or admin can make a backup');
+    if (kind === 'monthly' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ''))) throw httpError(400, 'Choose the month');
+    const entry = await runBackup(r, kind, { period: body.period, by: user.name });
+    if (!entry.ok) throw httpError(502, `Backup failed: ${entry.error}`);
+    if (kind === 'monthly') {
+      const { state } = await r.loadState();
+      await writeRegisters(r, state, body.period).catch((e) => console.error('[registers]', e.message));
+    }
+    await r.log(user, 'Made a backup', entry.period, `${kind} · ${entry.files.map((f) => f.name).join(', ')}`);
+    return { entry };
+  }],
+  ['GET', '/backups/:id/file', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner or admin can download a backup');
+    const name = new URL(req.url, 'http://local').searchParams.get('name') || '';
+    const f = await downloadBackup(r, params.id, name);
+    await r.log(user, 'Downloaded a backup', f.name);
+    return { file: f };
+  }],
+  ['POST', '/backups/:id/test', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner or admin can test a backup');
+    const result = await restoreTest(r, params.id, user.name);
+    await r.log(user, 'Tested a backup', result.backup, result.ok ? 'OK' : 'Problem found');
+    return result;
+  }],
+  // Called by Vercel every night (vercel.json → crons). Doing it twice changes nothing.
+  ['GET', '/cron/daily', async ({ req }) => {
+    if (!process.env.CRON_SECRET || !safeEqual(String(req.headers.authorization || ''), `Bearer ${process.env.CRON_SECRET}`)) throw httpError(401, 'Not allowed');
+    const r = await repo();
+    if (!(await r.meta())) return { skipped: 'not set up' };
+    return dailyJob(r);
+  }],
+
   // View-only, expiring link for a dealer: bill / warranty / product photos only — never the seller's ID.
   ['POST', '/documents/share', async ({ req, body }) => {
     const r = await repo();
@@ -584,12 +694,10 @@ const routes = [
     const ids = (body.docs || []).map(String);
     const docs = ids.map((id) => mine.find((d) => d.id === id)).filter(Boolean);
     if (!docs.length || docs.length !== ids.length) throw httpError(403, 'Some files are not yours to share');
-    if (docs.some((d) => !['bill', 'warranty', 'photo', 'box'].includes(d.type))) throw httpError(403, "Seller ID and other private files are never shared");
+    if (docs.some((d) => !SHAREABLE_DOCS.includes(d.type))) throw httpError(403, "Seller ID and other private files are never shared");
     const days = Math.min(Math.max(+body.days || 7, 1), 30);
     const token = signData({ typ: 'share', d: docs.map((d) => d.id), by: user.id }, days * 864e5);
-    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0];
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0];
-    return { url: `${proto}://${host}/api/share/${token}`, expires: new Date(Date.now() + days * 864e5).toISOString() };
+    return { url: `${originOf(req)}/api/share/${token}`, expires: new Date(Date.now() + days * 864e5).toISOString() };
   }],
   ['GET', '/share/:token', async ({ params }) => {
     const t = readData(params.token);
@@ -597,7 +705,7 @@ const routes = [
     if (!t || t.typ !== 'share') return { ...page('<h1>This link has expired</h1><p>Ask the shop to send a new one.</p>'), status: 410 };
     const r = await repo();
     const { state } = await r.loadState();
-    const docs = t.d.map((id) => (state.docs || []).find((d) => d.id === id && d.status !== 'removed')).filter((d) => d && ['bill', 'warranty', 'photo', 'box'].includes(d.type));
+    const docs = t.d.map((id) => (state.docs || []).find((d) => d.id === id && d.status !== 'removed')).filter((d) => d && SHAREABLE_DOCS.includes(d.type));
     const unitName = (d) => {
       const u = (state.units || []).find((x) => x.id === d.unit) || (state.units || []).find((x) => (state.purchases || []).find((p) => p.id === d.pb)?.lines?.[0] === x.id);
       return u ? `${u.brand} ${u.model} · ${u.serial}` : '';
@@ -619,8 +727,8 @@ const routes = [
     const r = await repo();
     const { state } = await r.loadState();
     const d = (state.docs || []).find((x) => x.id === params.doc && x.status !== 'removed');
-    if (!d || !['bill', 'warranty', 'photo', 'box'].includes(d.type)) throw httpError(404, 'Not found');
-    const f = await r.storage.readFile('doc', d.fileId);
+    if (!d || !SHAREABLE_DOCS.includes(d.type)) throw httpError(404, 'Not found');
+    const f = await r.storage.readById(d.fileId);
     if (!f) throw httpError(404, 'File missing');
     return { inline: { buffer: f.buffer, mime: f.mimeType || d.mime } };
   }],
@@ -661,6 +769,7 @@ function apiPath(req) {
 
 export async function handle(req, res) {
   try {
+    refreshToday();
     const path = apiPath(req);
     const method = req.method === 'HEAD' ? 'GET' : req.method;
     if (method === 'OPTIONS') return send(res, 204, {});
@@ -710,7 +819,7 @@ export async function handle(req, res) {
     throw httpError(matchedPath ? 405 : 404, matchedPath ? 'Method not allowed' : `No API route ${path}`);
   } catch (e) {
     const status = e.status && e.status >= 400 && e.status < 600 ? e.status : 500;
-    if (status >= 500) console.error('[api]', e);
-    send(res, status, { error: e.message || 'Server error' });
+    if (status >= 500 && e.code !== 'busy') console.error('[api]', e);
+    send(res, status, { error: e.message || 'Server error', ...(e.code ? { code: e.code } : {}) });
   }
 }

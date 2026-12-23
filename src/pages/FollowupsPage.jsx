@@ -2,7 +2,7 @@ import { CalendarClockIcon, CheckIcon, PhoneIcon, PlusIcon } from 'lucide-react'
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Badge, Button, Card, DataTable, Field, Input, PageHeader, PromptDialog, Select, Sheet, Tabs } from '../components/ui.jsx';
-import { FOLLOWUP_KINDS, addFollowup, closeFollowup, snoozeFollowup } from '../lib/actions.js';
+import { FOLLOWUP_KINDS, addFollowup, alive, closeFollowup, snoozeFollowup } from '../lib/actions.js';
 import { TODAY, fmtDate, waLink } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -27,7 +27,7 @@ export function FollowupForm({ party, kind = 'payment', onClose }) {
       <div className="grid gap-3">
         {!party && (
           <Field label="Party">
-            <Select value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} options={[['', 'Choose…'], ...S.contacts.map((k) => [k.id, `${k.name} · ${k.phone}`])]} />
+            <Select value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} options={[['', 'Choose…'], ...alive(S.contacts).map((k) => [k.id, `${k.name} · ${k.phone}`])]} />
           </Field>
         )}
         <Field label="What">

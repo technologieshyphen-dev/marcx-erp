@@ -24,7 +24,12 @@ export const inrShort = (e) => {
 export const padNum = (e, t = 4) => String(e).padStart(t, '0');
 const isoDate = (e) =>
   new Date(e.getTime() - e.getTimezoneOffset() * 60000 /* 6e4 */).toISOString().slice(0, 10);
-export const TODAY = isoDate(new Date());
+/** Today's date in India (the company's place), wherever the phone or server is. */
+export const indiaDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+// `TODAY` follows the clock: a page left open overnight and a long-running server both move to the new day.
+export let TODAY = indiaDate();
+export const refreshToday = () => (TODAY = indiaDate());
+if (typeof window !== 'undefined') setInterval(refreshToday, 60_000);
 export const fmtDate = (e) =>
   e
     ? new Date(`${e}T00:00:00`)
@@ -39,6 +44,7 @@ export const fmtDate = (e) =>
 export const fmtDateTime = (e) =>
   e
     ? new Date(e).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
         day: '2-digit',
         month: 'short',
         hour: '2-digit',
@@ -106,6 +112,7 @@ export const STATE_CODES = [
   ['37', 'Andhra Pradesh'],
   ['38', 'Ladakh'],
 ];
+export const stateFromGstin = (g) => (STATE_CODES.find((t) => t[0] === String(g || '').slice(0, 2)) || ['', ''])[1];
 export const stateCode = (e) => (STATE_CODES.find((t) => t[1] === e) || ['', ''])[0];
 const ONES = [
   '',

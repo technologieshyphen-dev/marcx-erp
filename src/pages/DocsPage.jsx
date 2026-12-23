@@ -1,4 +1,4 @@
-import { FileTextIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { DownloadIcon, FileTextIcon, PrinterIcon, Share2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { TAX_LABELS } from '../components/status.jsx';
 import {
@@ -14,7 +14,10 @@ import {
   Tabs,
   cx,
 } from '../components/ui.jsx';
+import { SharePdfButton } from '../components/receipts.jsx';
+import { maskId } from '../lib/kyc.js';
 import { amountInWords, finYear, fmtDate, inr, inr2, stateCode, waLink } from '../lib/format.js';
+import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 function DocHeader({ title, subtitle, no, date, extra }) {
@@ -148,165 +151,90 @@ function DocFooter({ note }) {
     </div>
   );
 }
+/** GST bill (margin scheme or full price) or a simple Normal bill without tax lines. */
 function InvoiceDoc({ s: e }) {
-  let { c: t } = useStore();
+  let { c: t, S } = useStore();
   let n = t.C(e.contact);
-  let r = t.isInterState(e.contact);
-  let i = t.saleTotal(e);
-  let a = e.tax === 'bos' ? 'Bill of supply' : 'Tax invoice';
-  let o =
-    e.tax === 'margin'
-      ? 'Second-hand goods — margin scheme, Rule 32(5) CGST Rules'
-      : e.tax === 'full'
-        ? 'GST on full value'
-        : 'Exempt supply — no GST charged';
-  let s = e.lines.map((n, r) => {
-    let i = t.U(n.unit);
-    let a = t.unitCost(i);
-    let o = Math.max(0, n.price - a);
-    let s = e.tax === 'margin' ? (o * 100) / 118 : e.tax === 'full' ? n.price / 1.18 : 0;
-    return {
-      i: r,
-      u: i,
-      l: n,
-      pc: a,
-      margin: o,
-      taxable: s,
-      tax: e.tax === 'bos' ? 0 : s * 0.18,
-    };
-  });
-  let c = s.reduce((e, t) => e + t.tax, 0);
-  let l = s.reduce((e, t) => e + t.taxable, 0);
+  let inter = t.saleInter(e);
+  let total = t.saleTotal(e);
+  let normal = e.tax === 'bos';
+  let full = e.tax === 'full';
+  let rows = e.lines.map((l, i) => ({ i, u: t.U(l.unit) || {}, l, base: full ? (l.base ?? l.price / 1.18) : l.price }));
+  let tax = full ? rows.reduce((a, x) => a + x.l.price - x.base, 0) : 0;
+  let item = (x) => (
+    <>
+      <b>{t.uname(x.u)}</b>
+      <br />
+      <span className="font-mono text-[10.5px]">{x.u.serial}</span>
+      {' · '}
+      {x.u.cond}
+    </>
+  );
   return (
     <>
       <DocHeader
-        title={a}
-        subtitle={o}
+        title={normal ? 'Bill' : 'Tax invoice'}
+        subtitle={normal ? '' : full ? 'GST on full price' : 'Margin scheme – Rule 32(5)'}
         no={e.id}
         date={e.date}
         extra={
-          <>
-            <br />
-            <b>Place of supply:</b> {n.state}
-            {' ('}
-            {stateCode(n.state)})
-          </>
+          !normal && (
+            <>
+              <br />
+              <b>Place of supply:</b> {t.posOf(e)}
+              {' ('}
+              {stateCode(t.posOf(e))})
+            </>
+          )
         }
       />
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <DocParty label="Bill to" k={n} />
-        <div className="rounded-lg border border-line p-3 text-[12px]">
-          <div className="text-[10.5px] font-bold uppercase tracking-wider text-muted">Supply</div>
-          {n.gstin ? 'B2B (registered buyer)' : 'B2C (unregistered buyer)'}
-          <br />
-          {e.tax === 'bos' ? 'No GST' : r ? 'Inter-state → IGST 18%' : 'Intra-state → CGST 9% + SGST 9%'}
-          {e.challan && (
-            <>
-              <br />
-              {'Delivery challan: '}
-              {e.challan}
-            </>
-          )}
-        </div>
+        {(!normal || e.challan || e.eway) && (
+          <div className="rounded-lg border border-line p-3 text-[12px]">
+            <div className="text-[10.5px] font-bold uppercase tracking-wider text-muted">Supply</div>
+            {!normal && (n.gstin ? 'B2B (registered buyer)' : 'B2C (unregistered buyer)')}
+            {full && <div>{inter ? 'Other state → IGST 18%' : 'Same state → CGST 9% + SGST 9%'}</div>}
+            {e.challan && <div>Delivery challan: {e.challan}</div>}
+            {e.eway && e.eway !== 'NA' && <div>E-way bill: {e.eway}</div>}
+          </div>
+        )}
       </div>
       <div className="mt-4 overflow-x-auto">
-        {e.tax === 'margin' ? (
-          <DocTable
-            num={[3, 4, 5, 6]}
-            head={[
-              '#',
-              'Description / serial',
-              'HSN',
-              'Purchase price',
-              'Sale value',
-              'Margin',
-              'Taxable (margin)',
-            ]}
-            rows={s.map((e) => [
-              e.i + 1,
-              <>
-                <b>{t.uname(e.u)}</b>
-                <br />
-                <span className="font-mono text-[10.5px]">{e.u.serial}</span>
-                {' · '}
-                {e.u.cond}
-              </>,
-              e.u.hsn,
-              inr2(e.pc),
-              inr2(e.l.price),
-              inr2(e.margin),
-              inr2(e.taxable),
-            ])}
-            foot={[
-              '',
-              'Total',
-              '',
-              inr2(s.reduce((e, t) => e + t.pc, 0)),
-              inr2(i),
-              inr2(s.reduce((e, t) => e + t.margin, 0)),
-              inr2(l),
-            ]}
-          />
-        ) : (
+        {full ? (
           <DocTable
             num={[3, 4, 5]}
-            head={[
-              '#',
-              'Description / serial',
-              'HSN',
-              'Qty',
-              e.tax === 'full' ? 'Taxable value' : 'Value',
-              'Amount',
-            ]}
-            rows={s.map((n) => [
-              n.i + 1,
-              <>
-                <b>{t.uname(n.u)}</b>
-                <br />
-                <span className="font-mono text-[10.5px]">{n.u.serial}</span>
-              </>,
-              n.u.hsn,
-              1,
-              inr2(e.tax === 'full' ? n.taxable : n.l.price),
-              inr2(n.l.price),
-            ])}
-            foot={['', 'Total', '', s.length, inr2(e.tax === 'full' ? l : i), inr2(i)]}
+            head={['#', 'Description / serial', 'HSN', 'Taxable value', 'GST 18%', 'Amount']}
+            rows={rows.map((x) => [x.i + 1, item(x), x.u.hsn, inr2(x.base), inr2(x.l.price - x.base), inr2(x.l.price)])}
+            foot={['', 'Total', '', inr2(total - tax), inr2(tax), inr2(total)]}
           />
+        ) : normal ? (
+          <DocTable num={[2, 3]} head={['#', 'Item / serial', 'Qty', 'Price']} rows={rows.map((x) => [x.i + 1, item(x), 1, inr2(x.l.price)])} foot={['', 'Total', rows.length, inr2(total)]} />
+        ) : (
+          <DocTable num={[3, 4]} head={['#', 'Description / serial', 'HSN', 'Qty', 'Price']} rows={rows.map((x) => [x.i + 1, item(x), x.u.hsn, 1, inr2(x.l.price)])} foot={['', 'Total', '', rows.length, inr2(total)]} />
         )}
       </div>
       <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:justify-between">
         <div className="text-[12px] sm:max-w-[55%]">
-          <b>Amount in words:</b> {amountInWords(i)}
+          <b>Amount in words:</b> {amountInWords(total)}
           {e.tax === 'margin' && (
             <p className="mt-2 text-[11px] text-muted">
-              GST on margin = margin × 18 ÷ 118 — tax is included in the price, nothing added on top. Input
-              tax credit is not available on this invoice.
+              Second-hand goods sold under the margin scheme, Rule 32(5) CGST Rules. Tax is included in the price. Input tax credit is not available on this invoice.
             </p>
           )}
         </div>
         <table className="text-[12px] sm:w-[300px]">
           <tbody>
-            {e.tax !== 'bos' &&
-              (r ? (
-                <tr>
-                  <td className="py-0.5 text-muted">IGST 18%</td>
-                  <td className="num text-right">{inr2(c)}</td>
+            {full &&
+              (inter ? [['IGST 18%', tax]] : [['CGST 9%', tax / 2], ['SGST 9%', tax / 2]]).map(([k, v]) => (
+                <tr key={k}>
+                  <td className="py-0.5 text-muted">{k}</td>
+                  <td className="num text-right">{inr2(v)}</td>
                 </tr>
-              ) : (
-                <>
-                  <tr>
-                    <td className="py-0.5 text-muted">CGST 9%</td>
-                    <td className="num text-right">{inr2(c / 2)}</td>
-                  </tr>
-                  <tr>
-                    <td className="py-0.5 text-muted">SGST 9%</td>
-                    <td className="num text-right">{inr2(c / 2)}</td>
-                  </tr>
-                </>
               ))}
             <tr className="border-t-2 border-ink font-display text-[15px] font-bold">
-              <td className="pt-1.5">Invoice total</td>
-              <td className="num pt-1.5 text-right">{inr2(i)}</td>
+              <td className="pt-1.5">{normal ? 'Bill total' : 'Invoice total'}</td>
+              <td className="num pt-1.5 text-right">{inr2(total)}</td>
             </tr>
             <tr>
               <td className="text-muted">Received</td>
@@ -319,7 +247,7 @@ function InvoiceDoc({ s: e }) {
           </tbody>
         </table>
       </div>
-      <DocFooter note="Goods once sold are covered by the condition stated above. Subject to Kozhikode jurisdiction." />
+      <DocFooter note={S.settings.terms} />
     </>
   );
 }
@@ -347,7 +275,7 @@ function PurchaseBillDoc({ pb }) {
           extra={
             <>
               <br />
-              <b>Aadhaar / ID:</b> {r.idno || '—'}
+              <b>ID:</b> {[maskId(r.idno), r.pan && `PAN ${maskId(r.pan)}`].filter(Boolean).join(' · ') || '—'}
             </>
           }
         />
@@ -484,11 +412,10 @@ function NoteDoc({ n: e }) {
         <b>Reason:</b> {e.reason}
         <br />
         <b>Amount in words:</b> {amountInWords(e.amount)}
-        {a ? (
+        {a && n.tax === 'full' ? (
           <>
             <br />
-            {n.tax === 'margin' ? 'GST effect (margin scheme, never below zero): ' : 'GST included: '}
-            {inr2(a)}
+            {n.tax === 'full' ? `GST included: ${inr2(a)}` : ''}
           </>
         ) : null}
       </p>
@@ -546,9 +473,12 @@ function PurchaseReturnDoc({ r: e }) {
   );
 }
 function ProformaDoc({ p }) {
-  let { c } = useStore();
+  let { c, S } = useStore();
   let n = c.C(p.contact);
-  let r = p.lines.reduce((e, t) => e + t.price, 0);
+  let full = p.tax === 'full';
+  let gst = n.state && n.state !== S.settings.state ? 'IGST 18%' : 'CGST 9% + SGST 9%';
+  let base = p.lines.reduce((a, l) => a + (full ? (l.base ?? l.price / 1.18) : l.price), 0);
+  let total = p.lines.reduce((a, l) => a + l.price, 0);
   return (
     <>
       <DocHeader title="Proforma invoice" subtitle="Quotation — not a tax invoice" no={p.id} date={p.date} />
@@ -559,17 +489,23 @@ function ProformaDoc({ p }) {
         <DocTable
           num={[3]}
           head={['#', 'Item', 'Serial / IMEI', 'Price']}
-          rows={p.lines.map((e, n) => {
-            let r = c.U(e.unit);
-            return [n + 1, c.uname(r), <span className="font-mono">{r.serial}</span>, inr2(e.price)];
+          rows={p.lines.map((l, i) => {
+            let r = c.U(l.unit) || {};
+            return [i + 1, c.uname(r), <span className="font-mono">{r.serial}</span>, full ? `${inr(l.base ?? l.price / 1.18)} + ${gst}` : inr2(l.price)];
           })}
-          foot={['', 'Total', '', inr2(r)]}
+          foot={['', full ? `Total ${inr(base)} + ${gst}` : 'Total', '', inr2(total)]}
         />
       </div>
       <p className="mt-3 text-[12px]">
-        <b>Amount in words:</b> {amountInWords(r)}
+        <b>Amount in words:</b> {amountInWords(total)}
+        {p.note && (
+          <>
+            <br />
+            <b>Note:</b> {p.note}
+          </>
+        )}
       </p>
-      <DocFooter note="Prices valid subject to stock. A numbered tax invoice is issued on confirmation." />
+      <DocFooter note="Prices valid subject to stock. A numbered bill is issued on confirmation." />
     </>
   );
 }
@@ -591,7 +527,7 @@ function ReceiptDoc({ p }) {
         <br />
         {'by '}
         {p.mode}
-        {p.ref ? ` · ref ${p.ref}` : ''}
+        {p.utr || p.ref ? ` · ref ${p.utr || p.ref}` : ''}
         {' against '}
         <b>{p.doc || 'account (advance)'}</b>.
         {p.payers?.length > 0 && (
@@ -688,7 +624,7 @@ function listDocuments(e, t) {
       id: `INV:${t.id}`,
       no: t.id,
       date: t.date,
-      type: t.tax === 'bos' ? 'Bill of supply' : 'Tax invoice',
+      type: t.tax === 'bos' ? 'Normal bill' : 'GST bill',
       sub: TAX_LABELS[t.tax],
       party: e.C(t.contact),
       amt: e.saleTotal(t),
@@ -731,7 +667,7 @@ function listDocuments(e, t) {
       cancelled: t.status === 'cancelled',
     })
   );
-  t.pay.forEach((t) =>
+  t.pay.filter((t) => t.status !== 'cancelled' && t.type !== 'realloc').forEach((t) =>
     n.push({
       id: `RC:${t.id}`,
       no: t.id,
@@ -766,7 +702,7 @@ function listDocuments(e, t) {
       amt: t.amount,
     })
   );
-  (t.proformas || []).forEach((t) =>
+  (t.proformas || []).filter((t) => !t.deleted).forEach((t) =>
     n.push({
       id: `PF:${t.id}`,
       no: t.id,
@@ -780,14 +716,15 @@ function listDocuments(e, t) {
   return n.sort((e, t) => (t.date || '').localeCompare(e.date || '') || t.no.localeCompare(e.no));
 }
 export function DocsPage() {
-  let { c: e, S } = useStore();
+  let { c: e, S, toast } = useStore();
   let [n, r] = useState('all');
   let [i, a] = useState('');
   let { openId, setOpenId } = useOpenParams();
   let c = listDocuments(e, S);
   let l = [
-    'Tax invoice',
-    'Bill of supply',
+    'GST bill',
+    'Normal bill',
+    'Sales return',
     'Credit note',
     'Debit note',
     'Proforma',
@@ -800,6 +737,18 @@ export function DocsPage() {
     (e) => (n === 'all' || e.type === n) && textMatch(i, [e.no, e.type, e.sub, e.party?.name, e.party?.phone])
   );
   let d = c.find((e) => e.id === openId);
+  // Documents that also exist as a real PDF (saved in Google Drive, can be sent on WhatsApp)
+  let pdf = null;
+  if (d) {
+    let [k, id] = d.id.split(/:(.*)/s);
+    if (k === 'INV') pdf = ['sale', id];
+    else if (k === 'DC') pdf = ['challan', id];
+    else if (k === 'CN') pdf = ['note', id];
+    else if (k === 'RC') {
+      let rcpt = S.pay.find((p) => p.id === id)?.rcpt;
+      if ((S.receipts || []).some((r) => r.id === rcpt)) pdf = ['receipt', rcpt];
+    }
+  }
   return (
     <>
       <PageHeader
@@ -843,7 +792,7 @@ export function DocsPage() {
                     tone={
                       e.cancelled
                         ? 'muted'
-                        : e.type.startsWith('Tax')
+                        : e.type === 'GST bill'
                           ? 'brand'
                           : e.type.includes('voucher')
                             ? 'accent'
@@ -892,19 +841,24 @@ export function DocsPage() {
           sub={d.party?.name}
           footer={
             <>
-              {d.party?.phone && (
-                <a
-                  href={waLink(d.party.phone, `${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Button variant="secondary" icon={Share2Icon}>
-                    WhatsApp
+              {pdf ? (
+                <>
+                  <SharePdfButton kind={pdf[0]} id={pdf[1]} phone={d.party?.phone} text={`${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`} />
+                  <Button variant="secondary" icon={DownloadIcon} onClick={() => downloadPdf(pdf[0], pdf[1]).catch((x) => toast(x.message, 'neg'))}>
+                    PDF
                   </Button>
-                </a>
+                </>
+              ) : (
+                d.party?.phone && (
+                  <a href={waLink(d.party.phone, `${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`)} target="_blank" rel="noreferrer">
+                    <Button variant="secondary" icon={Share2Icon}>
+                      WhatsApp
+                    </Button>
+                  </a>
+                )
               )}
               <Button icon={PrinterIcon} onClick={() => window.print()}>
-                Print / Save PDF
+                Print
               </Button>
             </>
           }

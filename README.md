@@ -19,17 +19,29 @@ tests/               API tests (local files + a Google Drive mock)
 
 ## How data is saved
 
-* Google Drive folder **“MARCX ERP Data”** (created automatically) holds `meta.json` and one JSON file per
-  register: `sales.json`, `purchases.json`, `units.json`, `contacts.json`, `users.json`, `audit.json`, …
-* Every change in the UI becomes record-level **create / update / delete** operations sent to `POST /api/sync`.
-  Other signed-in users get the changes automatically (every 25 s and when the tab gets focus).
-* **MARCX ERP Data.xlsx** in the same folder is an Excel copy of the books — one sheet per register (Sales, Purchases,
-  Stock units, Contacts, Expenses, Payroll…, with invoice lines etc. on their own sheets). It is rebuilt automatically
-  after every change; owners and the accountant can also download it from the Backup button. Editing the Excel file
-  does not change the app.
-* CSV exports are also copied to **Exports/**, and backups (download, restore) go to **Backups/**.
-* If the server has no storage configured, the site shows a **Connect Google Drive** screen. The owner can still
-  choose *Use this browser only* (data stays on that device). The header button shows *Drive* or *This browser*.
+Everything is in the Google Drive folder **“MARCX ERP Data”** (made automatically):
+
+```
+Live/                                   current data (JSON) + MARCX ERP Data.xlsx, + Save journal/
+Periods/2026-12 (06 Dec 2026 - 05 Jan 2027)/
+  Purchases/PB-26-27-0001 - Seller/     original bill, warranty, photos
+  Sales/INV-26-27-0001 - Dealer/        invoice and challan PDF
+  Receipts/PR-26-27-0001 - Dealer/      payment screenshot, receipt PDF
+  Returns/ · Expenses/ · Backup/        notes and returns · expense bills · the month's Excel + JSON zip
+KYC (private)/Seller 98… - Name/        covered Aadhaar, PAN
+Backups/Daily/                          last 30 days
+Exports/                                CSV exports
+```
+
+* The month folder comes from the **document date** and the accounting period (6th → 5th).
+* Every change becomes record-level create / update / delete operations sent to `POST /api/sync`.
+* **Safe saves:** `meta.json` names a reserved Drive file id (the “slot”). A save must create that file first; Google
+  lets only one save win, the other reloads and applies its change again. Bill numbers are given in the same step. The
+  slot file is also a journal: a save that dies half-way is finished by the next one.
+* **Backups:** every night at 02:00 India time (Vercel cron → `/api/cron/daily`), monthly on the first day of the new
+  period and at “Close month”. Settings → Storage & backup lists them, downloads them and runs a restore test.
+* **Do not roll the site back to a version before data version 9**: older code looks for the data in the main folder only.
+* If the server has no storage configured, the site shows a **Connect Google Drive** screen.
 
 ## First run and sign-in
 
@@ -95,10 +107,12 @@ Once the company exists, only a signed-in owner can reconnect (Drive button → 
 1. Import the Git repository in Vercel (framework preset **Vite**; `vercel.json` is included).
 2. Add a **private Blob store** to the project (sets `BLOB_READ_WRITE_TOKEN`) and the env vars `SESSION_SECRET`
    (long random string) and `SETUP_KEY` (one-time key for connecting Google).
+   and `CRON_SECRET` (long random string; Vercel sends it with the nightly job).
 3. Deploy, open the site, connect Google Drive, then set up the company.
 
 ## Notes
 
 * To move data from the old HTML app, export its JSON backup there and use *Drive → Restore backup…* here (owner).
-* Two people saving the same register within the same second can overwrite each other's change to that
-  register; document numbers (`n` counters) always move forward. For heavy multi-user use, move to a database.
+* Payment screenshots, stickers and Aadhaar photos are read **inside the browser** (Tesseract, files in `/ocr`). Nothing is
+  sent to another service. Only the covered Aadhaar picture is uploaded.
+* What changed in the FINAL prompt, with test checklists: `docs/CHANGES-FINAL.md`. Moving to a database: `docs/DATABASE-PLAN.md`.

@@ -1,47 +1,87 @@
-// Storage backends. Each stores named JSON documents: "meta" plus one document per ERP collection.
-//   DriveStorage – Google Drive folder "MARCX ERP Data" with one <name>.json file per document
-//   FileStorage  – local folder of JSON files (development and automated tests)
+// Storage backends. Each stores named JSON documents ("meta" + one per ERP collection), files in a folder
+// plan (see layout.js) and the save journal that keeps two people from overwriting each other.
+//   DriveStorage – Google Drive folder "MARCX ERP Data"
+//   FileStorage  – local folder (development and automated tests)
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
 import { resolveStorageMode } from './credentials.js';
 import * as drive from './google.js';
-
-/** Sub-folders of the Drive folder for files that are not data documents. */
-const FOLDERS = { backup: ['backups', 'Backups'], bill: ['bills', 'Bills'], doc: ['documents', 'Documents'], export: ['exports', 'Exports'] };
+import { BACKUPS, EXPORTS, JOURNAL, LIVE } from './layout.js';
 
 const DOC_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
 export const assertDocName = (name) => {
   if (!DOC_RE.test(name)) throw Object.assign(new Error(`Invalid collection name "${name}"`), { status: 400 });
 };
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 140);
+const KINDS = { backup: BACKUPS, export: EXPORTS };
 
-class DriveStorage {
+const MIME = { png: 'image/png', pdf: 'application/pdf', webp: 'image/webp', jpg: 'image/jpeg', zip: 'application/zip', json: 'application/json', csv: 'text/csv', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+const mimeOf = (name) => MIME[String(name).split('.').pop().toLowerCase()] || 'application/octet-stream';
+
+export class DriveStorage {
   kind = 'drive';
-  #folder = null; // { id, name, webViewLink }
-  #files = null; // Map name -> file
+  #root = null; // Promise of { id, name, webViewLink }
+  #files = null; // Map name -> file (data documents)
   #filesAt = 0;
-  #sub = new Map();
+  #folders = new Map(); // key path -> Promise<folder>
   #binary = new Map();
+  #quota = null;
 
   async folder() {
-    if (this.#folder) return this.#folder;
-    this.#folder = config.folderId
-      ? await drive.getFile(config.folderId)
-      : await drive.ensureFolder(config.folderName, { role: 'root' });
-    return this.#folder;
+    // one request for everybody who asks at the same time
+    this.#root ||= (config.folderId ? drive.getFile(config.folderId) : drive.ensureFolder(config.folderName, { role: 'root' })).catch((e) => {
+      this.#root = null;
+      throw e;
+    });
+    return this.#root;
+  }
+
+  /** The Drive folder for a list of { name, key }, made on first use. */
+  async ensurePath(parts) {
+    let parent = await this.folder();
+    let at = '';
+    for (const part of parts) {
+      at += `/${part.key || part.name}`;
+      if (!this.#folders.has(at)) {
+        const parentId = parent.id;
+        const job = drive.ensureFolder(part.name, { parent: parentId, role: part.key || '' });
+        this.#folders.set(at, job);
+        job.catch(() => this.#folders.delete(at));
+      }
+      parent = await this.#folders.get(at);
+    }
+    return parent;
   }
 
   async #index(force = false) {
     if (!force && this.#files && Date.now() - this.#filesAt < 30_000) return this.#files;
-    const folder = await this.folder();
-    const files = await drive.listFiles(`'${folder.id}' in parents and mimeType='application/json'`);
+    const [root, live] = await Promise.all([this.folder(), this.ensurePath(LIVE)]);
+    const [inLive, inRoot] = await Promise.all([live.id, root.id].map((id) => drive.listFiles(`'${id}' in parents and mimeType='application/json'`)));
     this.#files = new Map();
-    for (const f of files) {
+    // "Live" wins; the main folder is where older versions kept the data.
+    for (const f of [...inLive, ...inRoot]) {
       const name = f.appProperties?.marcxDoc || f.name.replace(/\.json$/, '');
       if (!this.#files.has(name)) this.#files.set(name, f);
     }
+    if (!this.#files.has('meta')) await this.#findLive();
     this.#filesAt = Date.now();
     return this.#files;
+  }
+
+  /** The data is not where it should be (a second "Live" folder, or somebody moved the folder): look for it before saying "new system". */
+  async #findLive() {
+    const [meta] = (await drive.listFiles("mimeType='application/json' and appProperties has { key='marcxDoc' and value='meta' }")).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
+    const id = meta?.parents?.[0];
+    if (!id) return;
+    const folder = await drive.getFile(id);
+    if (folder.trashed) return;
+    console.warn(`[drive] the data is in "${folder.name}" (${id}) — using that folder`);
+    this.#folders.clear();
+    this.#folders.set(`/${LIVE[0].key}`, Promise.resolve(folder));
+    this.#binary.clear();
+    for (const f of await drive.listFiles(`'${id}' in parents and mimeType='application/json'`)) this.#files.set(f.appProperties?.marcxDoc || f.name.replace(/\.json$/, ''), f);
   }
 
   async read(name) {
@@ -61,9 +101,10 @@ class DriveStorage {
   }
 
   async readMany(names) {
-    await this.#index(true);
+    const known = await this.#index();
+    if (names.some((n) => !known.has(n))) await this.#index(true);
     const out = {};
-    await Promise.all(names.map(async (n) => (out[n] = await this.read(n))));
+    await Promise.all(names.map(async (n) => (out[n] = this.#files?.has(n) ? await this.read(n) : null)));
     return out;
   }
 
@@ -80,61 +121,127 @@ class DriveStorage {
         if (e.status !== 404) throw e;
       }
     }
-    const folder = await this.folder();
-    const created = await drive.createFile({
-      name: `${name}.json`,
-      parent: folder.id,
-      content,
-      appProperties: { marcxDoc: name },
-    });
+    const folder = await this.ensurePath(LIVE);
+    const created = await drive.createFile({ name: `${name}.json`, parent: folder.id, content, appProperties: { marcxDoc: name } });
     files.set(name, created);
   }
 
-  async #subfolder(role, name) {
-    if (!this.#sub.has(role)) {
-      const folder = await this.folder();
-      this.#sub.set(role, await drive.ensureFolder(name, { parent: folder.id, role }));
+  // ---- save journal: whoever creates the file with the reserved id saves first ----
+  newSlot() {
+    return drive.newFileId();
+  }
+  /** → { ok } when this save may go ahead, { ok: false, journal } when another save took the slot, { bad } when the id cannot be used. */
+  async claimSlot(slot, payload) {
+    const folder = await this.ensurePath(JOURNAL);
+    try {
+      await drive.createFile({ id: slot, name: `save-${payload.rev}.json`, parent: folder.id, content: JSON.stringify(payload) });
+      return { ok: true };
+    } catch (e) {
+      if (e.http === 409) {
+        const journal = await this.readSlot(slot);
+        return journal?.token === payload.token ? { ok: true } : { ok: false, journal };
+      }
+      if ([400, 403, 404].includes(e.http)) {
+        drive.dropIdPool();
+        return { ok: false, bad: true, error: e };
+      }
+      throw e;
     }
-    return this.#sub.get(role);
+  }
+  async readSlot(slot) {
+    try {
+      return JSON.parse(await drive.downloadText(slot));
+    } catch (e) {
+      if (e.status === 404 || e instanceof SyntaxError) return null;
+      throw e;
+    }
+  }
+  /** Old journal entries are not needed once their save is in the live data. */
+  async cleanJournal(olderThanMs = 3 * 864e5) {
+    const folder = await this.ensurePath(JOURNAL);
+    const old = (await drive.listFiles(`'${folder.id}' in parents and mimeType='application/json'`)).filter((f) => Date.now() - Date.parse(f.createdTime || f.modifiedTime) > olderThanMs);
+    for (const f of old.slice(0, 200)) await drive.deleteFile(f.id).catch(() => null);
+    return old.length;
   }
 
-  /** Saves a standalone file (CSV export or JSON backup) into a subfolder. */
-  async saveFile(kind, name, content, mimeType) {
-    const [role, label] = FOLDERS[kind] || FOLDERS.export;
-    const folder = await this.#subfolder(role, label);
-    const file = await drive.createFile({ name, parent: folder.id, content, mimeType });
-    return { id: file.id, name: file.name, link: file.webViewLink || '' };
+  // ---- files in folders ----
+  async saveTo(parts, { name, content, mime, props = {} }) {
+    const folder = await this.ensurePath(parts);
+    const f = await drive.createFile({ name: safeName(name), parent: folder.id, content, mimeType: mime || mimeOf(name), appProperties: props });
+    return { id: f.id, name: f.name, link: f.webViewLink || '', size: +f.size || Buffer.byteLength(content) };
   }
-
-  /** Reads a file back, only if it sits in that kind's folder (Bills / Documents). */
-  async readFile(kind, id) {
-    const [role, label] = FOLDERS[kind] || [];
-    if (!role) return null;
-    const folder = await this.#subfolder(role, label);
+  /** Creates or replaces the file with this key in a folder (registers, invoice PDFs). */
+  async putTo(parts, { name, key, content, mime }) {
+    const folder = await this.ensurePath(parts);
+    const cacheKey = `${folder.id}:${key}`;
+    let id = this.#binary.get(cacheKey);
+    if (!id) id = (await drive.listFiles(`'${folder.id}' in parents and appProperties has { key='marcxKey' and value='${String(key).replace(/'/g, "\\'")}' }`))[0]?.id;
+    if (id) {
+      try {
+        await drive.updateFile(id, content, mime || mimeOf(name));
+        this.#binary.set(cacheKey, id);
+        return { id, link: `https://drive.google.com/file/d/${id}/view` };
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
+    }
+    const f = await drive.createFile({ name: safeName(name), parent: folder.id, content, mimeType: mime || mimeOf(name), appProperties: { marcxKey: key } });
+    this.#binary.set(cacheKey, f.id);
+    return { id: f.id, link: f.webViewLink || '' };
+  }
+  /** Reads a file by id. The caller checks first that the id belongs to a record this login may open. */
+  async readById(id) {
     const meta = await drive.getFileMeta(id).catch(() => null);
-    if (!meta || !(meta.parents || []).includes(folder.id)) return null;
+    if (!meta) return null;
     return { buffer: await drive.downloadBuffer(id), mimeType: meta.mimeType, name: meta.name };
   }
-  readBill(id) {
-    return this.readFile('bill', id);
+  async moveTo(id, parts, name) {
+    const [folder, meta] = await Promise.all([this.ensurePath(parts), drive.getFileMeta(id)]);
+    if ((meta.parents || []).includes(folder.id) && !name) return;
+    await drive.moveFile(id, { to: folder.id, from: (meta.parents || []).join(','), name: name && safeName(name) });
+  }
+  async trash(id) {
+    await drive.trashFile(id).catch((e) => {
+      if (e.status !== 404) throw e;
+    });
+  }
+  async folderLink(parts) {
+    const f = await this.ensurePath(parts);
+    return f.webViewLink || `https://drive.google.com/drive/folders/${f.id}`;
+  }
+  async startUpload(parts, { name, mime, size }) {
+    const folder = await this.ensurePath(parts);
+    return drive.startUpload({ name: safeName(name), parent: folder.id, mimeType: mime, size });
+  }
+  async uploadPiece(url, piece, start, total) {
+    return drive.uploadPiece(url, piece, start, total);
   }
 
-  async binaryInfo(name) {
-    const folder = await this.folder();
-    const found = await drive.listFiles(`'${folder.id}' in parents and name='${name.replace(/'/g, "\\'")}'`);
-    if (!found[0]) return null;
-    this.#binary.set(name, found[0]);
-    return { link: found[0].webViewLink || `https://drive.google.com/file/d/${found[0].id}/view`, modifiedTime: found[0].modifiedTime };
+  async saveFile(kind, name, content, mimeType) {
+    return this.saveTo(KINDS[kind] || EXPORTS, { name, content, mime: mimeType });
   }
 
-  /** Creates or replaces a binary file (the Excel copy) in the main folder; returns its Drive link. */
-  async putBinary(name, buffer, mimeType) {
-    const folder = await this.folder();
-    if (!this.#binary.has(name)) {
-      const found = await drive.listFiles(`'${folder.id}' in parents and name='${name.replace(/'/g, "\\'")}'`);
-      if (found[0]) this.#binary.set(name, found[0]);
+  async #findBinary(name) {
+    if (this.#binary.has(name)) return this.#binary.get(name);
+    const q = `name='${name.replace(/'/g, "\\'")}'`;
+    const [root, live] = await Promise.all([this.folder(), this.ensurePath(LIVE)]);
+    for (const id of [live.id, root.id]) {
+      const found = await drive.listFiles(`'${id}' in parents and ${q}`);
+      if (found[0]) {
+        this.#binary.set(name, found[0]);
+        return found[0];
+      }
     }
-    const existing = this.#binary.get(name);
+    return null;
+  }
+  async binaryInfo(name) {
+    this.#binary.delete(name);
+    const f = await this.#findBinary(name);
+    return f ? { link: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime } : null;
+  }
+  /** Creates or replaces the Excel copy in the Live folder; returns its Drive link. */
+  async putBinary(name, buffer, mimeType) {
+    const existing = await this.#findBinary(name);
     if (existing) {
       try {
         await drive.updateFile(existing.id, buffer, mimeType);
@@ -144,9 +251,31 @@ class DriveStorage {
         this.#binary.delete(name);
       }
     }
+    const folder = await this.ensurePath(LIVE);
     const created = await drive.createFile({ name, parent: folder.id, content: buffer, mimeType, appProperties: { marcxDoc: 'excel' } });
     this.#binary.set(name, created);
     return { id: created.id, link: created.webViewLink || `https://drive.google.com/file/d/${created.id}/view` };
+  }
+
+  /** Moves data files that older versions kept in the main folder into "Live". Safe to run again. */
+  async tidy() {
+    const [root, live] = await Promise.all([this.folder(), this.ensurePath(LIVE)]);
+    const loose = (await drive.listFiles(`'${root.id}' in parents`)).filter((f) => f.appProperties?.marcxDoc);
+    for (let i = 0; i < loose.length; i += 6) await Promise.all(loose.slice(i, i + 6).map((f) => drive.moveFile(f.id, { to: live.id, from: root.id }).catch((e) => console.error('[tidy]', f.name, e.message))));
+    this.#files = null;
+    this.#binary.clear();
+    return loose.length;
+  }
+
+  /** Space on the Google account and what this app uses of it (cached 5 minutes). */
+  async usage(fresh = false) {
+    if (!fresh && this.#quota && Date.now() - this.#quota.at < 300_000) return this.#quota.value;
+    const [q, files] = await Promise.all([drive.storageQuota(), drive.listFiles("mimeType!='application/vnd.google-apps.folder'")]);
+    const isData = (f) => f.appProperties?.marcxDoc || f.appProperties?.marcxKey || /json|zip|spreadsheet|csv/.test(f.mimeType || '');
+    const sum = (list) => list.reduce((a, f) => a + (+f.size || 0), 0);
+    const value = { limit: q.limit, used: q.usage, account: q.account, app: sum(files), documents: sum(files.filter((f) => !isData(f))), files: files.length };
+    this.#quota = { at: Date.now(), value };
+    return value;
   }
 
   async info() {
@@ -157,13 +286,31 @@ class DriveStorage {
 
 class FileStorage {
   kind = 'file';
+  #uploads = new Map();
   get dir() {
     return path.resolve(config.dataDir);
+  }
+  #at(parts) {
+    return path.join(this.dir, ...parts.map((p) => safeName(p.name)));
+  }
+  #byId(id) {
+    const full = path.resolve(this.dir, String(id));
+    if (!full.startsWith(this.dir + path.sep)) return null;
+    return full;
+  }
+  async #docPath(name) {
+    const live = path.join(this.dir, 'Live', `${name}.json`);
+    try {
+      await fs.access(live);
+      return live;
+    } catch {
+      return path.join(this.dir, `${name}.json`);
+    }
   }
   async read(name) {
     assertDocName(name);
     try {
-      return JSON.parse(await fs.readFile(path.join(this.dir, `${name}.json`), 'utf8'));
+      return JSON.parse(await fs.readFile(await this.#docPath(name), 'utf8'));
     } catch (e) {
       if (e.code === 'ENOENT') return null;
       throw e;
@@ -176,43 +323,126 @@ class FileStorage {
   }
   async write(name, data) {
     assertDocName(name);
-    await fs.mkdir(this.dir, { recursive: true });
-    const file = path.join(this.dir, `${name}.json`);
-    await fs.writeFile(`${file}.tmp`, JSON.stringify(data, null, 1));
-    await fs.rename(`${file}.tmp`, file);
+    const file = path.join(this.dir, 'Live', `${name}.json`);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(data, null, 1));
+    await fs.rename(tmp, file);
   }
-  async readFile(kind, id) {
-    const safe = String(id).replace(/[^\w.\- ]+/g, '_');
-    const label = (FOLDERS[kind] || [])[1];
-    if (!label) return null;
+
+  async newSlot() {
+    return crypto.randomBytes(12).toString('hex');
+  }
+  async claimSlot(slot, payload) {
+    if (!/^[\w-]+$/.test(slot)) return { ok: false, bad: true };
+    const dir = this.#at(JOURNAL);
+    await fs.mkdir(dir, { recursive: true });
     try {
-      return { buffer: await fs.readFile(path.join(this.dir, label, safe)), mimeType: safe.endsWith('.png') ? 'image/png' : safe.endsWith('.pdf') ? 'application/pdf' : safe.endsWith('.webp') ? 'image/webp' : 'image/jpeg', name: safe };
+      await fs.writeFile(path.join(dir, `${slot}.json`), JSON.stringify(payload), { flag: 'wx' });
+      return { ok: true };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const journal = await this.readSlot(slot);
+      return journal?.token === payload.token ? { ok: true } : { ok: false, journal };
+    }
+  }
+  async readSlot(slot) {
+    try {
+      return JSON.parse(await fs.readFile(path.join(this.#at(JOURNAL), `${slot}.json`), 'utf8'));
     } catch {
       return null;
     }
   }
-  readBill(id) {
-    return this.readFile('bill', id);
+  async cleanJournal(olderThanMs = 3 * 864e5) {
+    const dir = this.#at(JOURNAL);
+    let n = 0;
+    for (const f of await fs.readdir(dir).catch(() => [])) {
+      const st = await fs.stat(path.join(dir, f));
+      if (Date.now() - st.mtimeMs > olderThanMs) await fs.rm(path.join(dir, f)), n++;
+    }
+    return n;
+  }
+
+  async saveTo(parts, { name, content }) {
+    const dir = this.#at(parts);
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, safeName(name));
+    await fs.writeFile(file, content);
+    return { id: path.relative(this.dir, file), name: path.basename(file), link: '', size: Buffer.byteLength(content) };
+  }
+  async putTo(parts, { name, content }) {
+    return this.saveTo(parts, { name, content });
+  }
+  async readById(id) {
+    const full = this.#byId(id);
+    if (!full) return null;
+    try {
+      return { buffer: await fs.readFile(full), mimeType: mimeOf(full), name: path.basename(full) };
+    } catch {
+      return null;
+    }
+  }
+  async moveTo() {}
+  async trash(id) {
+    const full = this.#byId(id);
+    if (full) await fs.rm(full, { force: true });
+  }
+  async folderLink() {
+    return '';
+  }
+  async startUpload(parts, { name, size }) {
+    const key = crypto.randomBytes(8).toString('hex');
+    this.#uploads.set(key, { parts, name, size, buf: Buffer.alloc(0) });
+    return key;
+  }
+  async uploadPiece(key, piece, start, total) {
+    const u = this.#uploads.get(key);
+    if (!u || u.buf.length !== start) throw Object.assign(new Error('Upload expired — choose the file again'), { status: 409 });
+    u.buf = Buffer.concat([u.buf, piece]);
+    if (u.buf.length < total) return null;
+    this.#uploads.delete(key);
+    return this.saveTo(u.parts, { name: u.name, content: u.buf });
   }
   async saveFile(kind, name, content) {
-    const dir = path.join(this.dir, (FOLDERS[kind] || FOLDERS.export)[1]);
-    await fs.mkdir(dir, { recursive: true });
-    const safe = name.replace(/[^\w.\- ]+/g, '_');
-    await fs.writeFile(path.join(dir, safe), content);
-    return { id: safe, name: safe, link: '' };
+    return this.saveTo(KINDS[kind] || EXPORTS, { name, content });
   }
   async binaryInfo(name) {
     try {
-      const st = await fs.stat(path.join(this.dir, name));
+      const st = await fs.stat(path.join(this.dir, 'Live', name));
       return { link: '', modifiedTime: st.mtime.toISOString() };
     } catch {
       return null;
     }
   }
   async putBinary(name, buffer) {
-    await fs.mkdir(this.dir, { recursive: true });
-    await fs.writeFile(path.join(this.dir, name), buffer);
+    await this.saveTo(LIVE, { name, content: buffer });
     return { id: name, link: '' };
+  }
+  async tidy() {
+    let n = 0;
+    await fs.mkdir(path.join(this.dir, 'Live'), { recursive: true });
+    for (const f of await fs.readdir(this.dir)) {
+      if (!/\.(json|xlsx)$/.test(f)) continue;
+      const to = path.join(this.dir, 'Live', f);
+      if (await fs.access(to).then(() => true, () => false)) continue;
+      await fs.rename(path.join(this.dir, f), to);
+      n++;
+    }
+    return n;
+  }
+  async usage() {
+    // Tests can pretend any fill level with DEV_STORAGE_USED / DEV_STORAGE_LIMIT.
+    let app = 0;
+    let files = 0;
+    const walk = async (d) => {
+      for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) await walk(p);
+        else (app += (await fs.stat(p)).size), files++;
+      }
+    };
+    await walk(this.dir);
+    return { limit: +process.env.DEV_STORAGE_LIMIT || 15 * 1024 ** 3, used: +process.env.DEV_STORAGE_USED || app, account: 'local', app, documents: 0, files };
   }
   async info() {
     return { kind: this.kind, folderName: this.dir, folderLink: '' };
@@ -234,4 +464,5 @@ export async function getStorage() {
 export function resetStorage() {
   instance = null;
   instanceMode = '';
+  drive.dropIdPool();
 }

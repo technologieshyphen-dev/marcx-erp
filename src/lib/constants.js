@@ -12,6 +12,7 @@ export const EXPENSE_CATS = [
   'Repairs',
   'Kuri',
   'Charity',
+  'GST payment',
   'Other',
 ];
 export const LEAVE_TYPES = ['Casual', 'Sick', 'Unpaid', 'Half day'];

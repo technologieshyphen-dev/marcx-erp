@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { UnitStatus } from '../components/status.jsx';
 import { Card, Empty, PageHeader } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
+import { alive } from '../lib/actions.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -31,7 +32,7 @@ export function SearchPage() {
     can(user, 'contacts') && [
       'Contacts',
       UsersIcon,
-      S.contacts
+      alive(S.contacts)
         .filter((e) => textMatch(t, [e.name, e.phone, e.gstin, e.place]))
         .map((e) => ({
           k: e.id,

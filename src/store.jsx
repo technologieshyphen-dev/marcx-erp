@@ -14,6 +14,8 @@ import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
 import { createEmptyData } from './lib/setup.js';
 import { ApiError, api, setServerMode, tokenStore } from './sync/client.js';
 import { diffState } from './sync/diff.js';
+import { hasShifts, renameState } from './sync/renumber.js';
+import { DATA_VERSION } from './lib/migrate.js';
 
 const STORAGE_KEY = 'marcx-erp:local-book';
 const SERVER_CACHE_KEY = 'marcx-erp:drive-cache';
@@ -29,7 +31,7 @@ const readJson = (key) => {
     const raw = localStorage.getItem(key);
     if (raw) {
       const data = JSON.parse(raw);
-      if (data.version === 5) return data;
+      if (data.version === DATA_VERSION) return data;
     }
   } catch {}
   return null;
@@ -78,7 +80,8 @@ export function StoreProvider({ children }) {
   stateRef.current = state;
   const syncedRef = useRef(null); // last state known to be on the server
   const revRef = useRef(0);
-  const flushing = useRef(false);
+  const flushing = useRef(null);
+  const [renamed, setRenamed] = useState(null); // last number shift, so an open bill follows its new number
   const timer = useRef(null);
   const retry = useRef(0);
   const modeRef = useRef(mode);
@@ -107,6 +110,7 @@ export function StoreProvider({ children }) {
     tokenStore.set('');
     setSessionId('');
     syncedRef.current = null;
+    pendingRef.current = null;
     if (message) toast(message, 'neg');
   }, [toast]);
 
@@ -174,43 +178,86 @@ export function StoreProvider({ children }) {
   }, [adoptServerState, endSession]);
 
   // ---------- push local changes to Drive ----------
+  // One batch is sent at a time and kept until the server has answered, so a lost answer never saves twice.
+  const pendingRef = useRef(null); // { batch, ops, meta, sending }
   const flush = useCallback(async () => {
-    if (modeRef.current !== 'server' || !syncedRef.current || !tokenStore.get()) return;
-    if (flushing.current) return;
-    const sending = stateRef.current;
-    const { ops, meta, empty } = diffState(syncedRef.current, sending);
-    if (empty) {
-      setSync((s) => (s.status === 'saving' ? { ...s, status: 'saved', pending: 0 } : s));
-      return;
-    }
-    flushing.current = true;
-    setSync((s) => ({ ...s, status: 'saving', pending: ops.length }));
-    try {
-      const res = await api.sync({ ops, meta, baseRev: revRef.current });
-      syncedRef.current = sending;
-      revRef.current = res.rev;
-      retry.current = 0;
-      setSync((s) => ({ ...s, status: 'saved', rev: res.rev, savedAt: new Date().toISOString(), message: '', pending: 0 }));
-      writeJson(SERVER_CACHE_KEY, sending);
-      flushing.current = false;
-      if (stateRef.current !== sending) schedule();
-      else if (res.behind) pull();
-    } catch (e) {
-      flushing.current = false;
-      if (e instanceof ApiError && e.status === 401) return endSession('Your session ended — sign in again. Unsaved changes are kept on this device.');
-      if (e instanceof ApiError && (e.status === 400 || e.status === 403)) {
-        // The server refused the change: show why and go back to the server's copy.
-        toast(e.message, 'neg');
-        pull(true);
-        return;
+    if (modeRef.current !== 'server' || !syncedRef.current || !tokenStore.get()) return {};
+    if (flushing.current) return flushing.current;
+    if (!pendingRef.current) {
+      const sending = stateRef.current;
+      const { ops, meta, empty } = diffState(syncedRef.current, sending);
+      if (empty) {
+        setSync((s) => (s.status === 'saving' ? { ...s, status: 'saved', pending: 0 } : s));
+        return {};
       }
-      retry.current = Math.min(retry.current + 1, 5);
-      setSync((s) => ({ ...s, status: e.status === 0 ? 'offline' : 'error', message: e.message }));
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => flush(), 2000 * 2 ** retry.current);
+      pendingRef.current = { batch: uid('B'), ops, meta, sending };
     }
+    const { batch, ops, meta, sending } = pendingRef.current;
+    setSync((s) => ({ ...s, status: 'saving', pending: ops.length }));
+    const job = (async () => {
+      try {
+        const res = await api.sync({ v: DATA_VERSION, batch, ops, meta, baseRev: revRef.current });
+        pendingRef.current = null;
+        const shifts = res.renamed || null;
+        if (hasShifts(shifts)) {
+          // Someone else had just used the same number(s): take the numbers the server gave.
+          const changedSince = stateRef.current !== sending;
+          syncedRef.current = renameState(sending, shifts);
+          stateRef.current = changedSince ? renameState(stateRef.current, shifts) : syncedRef.current;
+          setState(stateRef.current);
+          setRenamed(shifts);
+          const first = Object.entries(shifts)[0];
+          toast(`Someone else saved at the same moment — the next number was given (${first[0]}, +${first[1].by}).`);
+        } else {
+          syncedRef.current = sending;
+        }
+        revRef.current = res.rev;
+        retry.current = 0;
+        setSync((s) => ({ ...s, status: 'saved', rev: res.rev, savedAt: new Date().toISOString(), message: '', pending: 0 }));
+        writeJson(SERVER_CACHE_KEY, stateRef.current);
+        flushing.current = null;
+        if (stateRef.current !== syncedRef.current) schedule();
+        else if (res.behind || hasShifts(shifts)) pull();
+        return { ok: true, renamed: shifts };
+      } catch (e) {
+        flushing.current = null;
+        if (e instanceof ApiError && e.status === 401) {
+          endSession('Your session ended — sign in again. Unsaved changes are kept on this device.');
+          return { error: e.message };
+        }
+        if (e instanceof ApiError && [400, 403, 409].includes(e.status)) {
+          // The server refused the change: show why and go back to the server's copy.
+          pendingRef.current = null;
+          toast(e.message, 'neg');
+          await pull(true);
+          return { error: e.message };
+        }
+        retry.current = Math.min(retry.current + 1, 5);
+        setSync((s) => ({ ...s, status: e.status === 0 ? 'offline' : e.status === 503 ? 'saving' : 'error', message: e.message }));
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => flush(), e.status === 503 ? 1500 : 2000 * 2 ** retry.current);
+        return { error: e.message, retrying: true };
+      }
+    })();
+    flushing.current = job;
+    return job;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endSession, toast]);
+
+  /** Saves everything now and waits for it. → { ok, renamed } or { error }. Used before files are attached to a new record. */
+  const saveNow = useCallback(async () => {
+    clearTimeout(timer.current);
+    let renamed = {};
+    for (let i = 0; i < 6; i++) {
+      const r = await flush();
+      if (r.renamed) renamed = { ...renamed, ...r.renamed };
+      if (r.error && !r.retrying) return { error: r.error };
+      if (r.error) await new Promise((ok) => setTimeout(ok, 1600));
+      else if (!pendingRef.current && stateRef.current === syncedRef.current) return { ok: true, renamed };
+      else if (!r.ok) return { ok: true, renamed };
+    }
+    return { error: 'Could not save yet — check the internet and try again.' };
+  }, [flush]);
 
   const schedule = useCallback(() => {
     clearTimeout(timer.current);
@@ -221,10 +268,16 @@ export function StoreProvider({ children }) {
   const pull = useCallback(
     async (force = false) => {
       if (modeRef.current !== 'server' || !tokenStore.get() || flushing.current) return;
-      if (!force && syncedRef.current && stateRef.current !== syncedRef.current) return; // local edits waiting
+      if (!force && (pendingRef.current || (syncedRef.current && stateRef.current !== syncedRef.current))) return; // local edits waiting
       try {
         if (!force) {
-          const { rev } = await api.revision();
+          const { rev, app } = await api.revision();
+          if (app > DATA_VERSION) {
+            // The site was updated while this page was open. Nothing is waiting to be saved here: load the new version,
+            // but never while a form is open.
+            if (!document.querySelector('[role=dialog], dialog[open]')) window.location.reload();
+            return;
+          }
           if (rev <= revRef.current) return;
         }
         const { state: serverState, rev } = await api.data();
@@ -280,6 +333,27 @@ export function StoreProvider({ children }) {
 
   const engine = useMemo(() => createEngine(state), [state]);
   const user = useMemo(() => state.users.find((u) => u.id === sessionId && u.active) || null, [state.users, sessionId]);
+
+  // ---------- Google Drive space and backups (owner, admin, CA) ----------
+  const [system, setSystem] = useState({ alerts: [], storage: null });
+  const loadSystem = useCallback(async () => {
+    try {
+      setSystem(await api.system());
+    } catch {
+      // the books work without this
+    }
+  }, []);
+  const watches = mode === 'server' && user && ['owner', 'admin', 'accountant'].includes(user.role);
+  useEffect(() => {
+    if (!watches) return;
+    const first = setTimeout(loadSystem, 2500);
+    const id = setInterval(loadSystem, 30 * 60_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(id);
+    };
+  }, [watches, loadSystem]);
+  const alerts = useMemo(() => [...(watches ? system.alerts || [] : []), ...engine.alerts()].sort((a, b) => 'crit warn info'.indexOf(a.lvl) - 'crit warn info'.indexOf(b.lvl)), [engine, system, watches]);
 
   /** Runs a mutation on a copy of the state; returns '' on success or the error message. */
   const update = useCallback(
@@ -423,7 +497,7 @@ export function StoreProvider({ children }) {
   const restoreBackup = useCallback(
     async (pack) => {
       const data = pack?.format === 'MARCX_ERP_BACKUP' ? pack.data : pack;
-      if (!data || !(data.version >= 5 && data.version <= 8) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active)) {
+      if (!data || !(data.version >= 5 && data.version <= DATA_VERSION) || !Array.isArray(data.users) || !data.users.some((u) => u.role === 'owner' && u.active)) {
         throw new Error('Not a compatible MARCX data snapshot.');
       }
       if (modeRef.current === 'server') {
@@ -443,6 +517,9 @@ export function StoreProvider({ children }) {
   const value = {
     S: state,
     c: engine,
+    alerts,
+    system,
+    loadSystem,
     user,
     update,
     act,
@@ -466,6 +543,8 @@ export function StoreProvider({ children }) {
     needsSetup,
     ready: mode !== 'checking',
     sync,
+    saveNow,
+    renamed,
     syncNow: () => (mode === 'server' ? flush().then(() => pull(true)) : Promise.resolve()),
     restoreBackup,
   };

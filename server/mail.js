@@ -27,7 +27,7 @@ export async function sendMail({ to, subject, text, html }) {
     `--${boundary}`,
     'Content-Type: text/html; charset="UTF-8"',
     '',
-    html || text,
+    html || String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>'),
     `--${boundary}--`,
   ].join('\r\n');
   const token = await accessToken();

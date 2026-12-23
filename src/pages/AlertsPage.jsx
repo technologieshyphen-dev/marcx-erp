@@ -8,14 +8,13 @@ const ALERT_LEVELS = {
   info: ['Info', 'info', InfoIcon, 'bg-brand-soft text-brand'],
 };
 export function AlertsPage() {
-  let { c } = useStore();
+  let { alerts: n } = useStore();
   let t = useNavigate();
-  let n = c.alerts();
   return (
     <>
       <PageHeader
         title="Alerts"
-        sub="Checked live. Period checks run on the 6th (new period) and on salary day, the 5th; urgent alerts also go by WhatsApp / SMS / email to all partners. Thresholds are in Settings."
+        sub="Checked live. Period checks run on the 6th (new period) and on salary day, the 5th; a very full Google Drive is also e-mailed to Hawas and Rifan. Limits are in Settings."
         actions={
           <div className="flex gap-2">
             {['crit', 'warn', 'info'].map((e) => (

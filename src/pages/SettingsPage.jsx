@@ -9,7 +9,7 @@ import {
   ShieldCheckIcon,
   TrashIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Badge,
   Button,
@@ -25,12 +25,16 @@ import {
   Toggle,
 } from '../components/ui.jsx';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
+import { StorageCard } from '../components/storage.jsx';
 import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 export function SettingsPage() {
   let { S, act, toast, health, mode } = useStore();
+  useEffect(() => {
+    if (window.location.hash === '#storage') setTimeout(() => document.getElementById('storage')?.scrollIntoView({ behavior: 'smooth' }), 300);
+  }, []);
   const mailOff = mode === 'server' && health && !health.mail;
   const [fixing, setFixing] = useState(false);
   const fixMail = async () => {
@@ -86,6 +90,7 @@ export function SettingsPage() {
           </Button>
         }
       />
+      <StorageCard />
       <PeriodRulesCard />
       <div className="grid gap-5 xl:grid-cols-2">
         <Card title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
@@ -95,7 +100,7 @@ export function SettingsPage() {
             {l('phone', 'Phone')}
             {l('cin', 'CIN')}
             <div className="sm:col-span-2">{l('address', 'Address')}</div>
-            <Field label="Company GSTIN" hint="15 characters · prints on every document">
+            <Field label="Company GSTIN" required hint={i.gstin ? '15 characters · prints on every document' : 'Needed before the first GST bill'}>
               <Input
                 value={i.gstin}
                 onChange={(e) =>
@@ -154,6 +159,19 @@ export function SettingsPage() {
                 {l('opening', 'Opening balance on go-live', 'October closing from Excel', 'number')}
                 {l('openingDate', 'Go-live date', '', 'date')}
               </div>
+            </div>
+          </Card>
+          <Card title="Selling & GST" sub="Rules for every sale" icon={CalculatorIcon}>
+            <div className="grid grid-cols-2 gap-3">
+              {l('minProfit', 'Minimum profit per unit ₹', 'Below cost + this: reason and approval', 'number')}
+              {l('ewayAbove', 'E-way bill reminder above ₹', 'Goods sent in one lot', 'number')}
+              <Field label="Normal bill number series" hint="Ask your CA before changing it">
+                <Select value={i.normalSeries || 'BOS'} onChange={(e) => c({ normalSeries: e.target.value })} options={[['BOS', 'BOS/ (as now)'], ['NB', 'NB/ – Normal bill'], ['CM', 'CM/ – Cash memo'], ['SB', 'SB/ – Sale bill']]} />
+              </Field>
+              <Field label="GST returns" hint="As the CA files them">
+                <Select value={i.gstCycle || 'monthly'} onChange={(e) => c({ gstCycle: e.target.value })} options={[['monthly', 'Every calendar month'], ['quarterly', 'Every quarter (QRMP)']]} />
+              </Field>
+              {l('kycAbove', 'Seller ID needed for purchases above ₹', '0 = every purchase · a reason is needed to skip it', 'number')}
             </div>
           </Card>
           <Card title="Alert thresholds" icon={BellRingIcon}>
@@ -216,18 +234,18 @@ export function SettingsPage() {
                     twoStep: e,
                   });
                 }}
-                label="Two-step sign-in for owners & accountant"
+                label="Two-step sign-in for owner, admins & CA"
                 hint="A 6-digit code is e-mailed to their login e-mail after the password"
               />
               <Toggle
-                checked={i.loginList !== false}
+                checked={i.loginList === true}
                 onChange={(e) =>
                   c({
                     loginList: e,
                   })
                 }
                 label="Show login cards on the sign-in page"
-                hint="Names and roles only (tap to fill the username) — passwords are never shown"
+                hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown."
               />
               <Callout tone="info">
                 Records are cancelled with a reason, never deleted. Every change goes to the audit log and is

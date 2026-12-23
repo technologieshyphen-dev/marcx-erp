@@ -18,6 +18,8 @@ const day = (n) => {
 function book() {
   const s = createEmptyData({ company: 'INMARKX', openingDate: day(120), opening: 0 }, { name: 'Hawas', username: 'hawas', pass: 'x' });
   s.users.push({ ...staffUser });
+  // these tests check other rules: the minimum profit and seller-ID rules have their own tests (final.test.js)
+  Object.assign(s.settings, { gstin: '32ABCDE1234F1Z5', minProfit: 0, kycAbove: 1e9 });
   return s;
 }
 const seller = { name: 'Shibin', phone: '9847000001', idno: '1234', place: 'Kannur' };
@@ -191,7 +193,7 @@ test('J: a draft made via Claude posts only when its maker confirms it', async (
   assert.equal(s.units.find((u) => u.serial === 'MCP1').status, 'in_stock');
 });
 
-test('L: documents on a purchase set bill status and warranty; removal needs approval; 10-file limit', () => {
+test('L: documents on a purchase set bill status and warranty; removal needs approval; 15-file limit', () => {
   const s = book();
   const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'DOC1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
   const uid = s.purchases.find((p) => p.id === pb).lines[0];
@@ -208,8 +210,8 @@ test('L: documents on a purchase set bill status and warranty; removal needs app
   assert.equal(createEngine(s).billStatusOf(createEngine(s).U(uid)), 'pending');
   A.setBillStatus(s, { units: [uid], status: 'none' });
   assert.equal(createEngine(s).billStatusOf(createEngine(s).U(uid)), 'none');
-  for (let i = 0; i < 10; i++) A.addDocument(s, { pb, type: 'photo', file: { id: `P${i}`, name: 'p.jpg' } }, owner); // the removed bill does not count
-  assert.throws(() => A.addDocument(s, { pb, type: 'photo', file: { id: 'P10', name: 'p.jpg' } }, owner), /10 files/);
+  for (let i = 0; i < 15; i++) A.addDocument(s, { pb, type: 'photo', file: { id: `P${i}`, name: 'p.jpg' } }, owner); // the removed bill does not count
+  assert.throws(() => A.addDocument(s, { pb, type: 'photo', file: { id: 'P15', name: 'p.jpg' } }, owner), /15 files/);
 });
 
 test('L: optional "bill required to sell" — blocked without the bill unless an admin overrides', () => {
@@ -265,7 +267,7 @@ test('v8 upgrade: Rifan becomes Partner / Admin only while Hawas stays super adm
   const a = migrate({ version: 7, settings: {}, users: [{ id: 'U1', name: 'Hawaz', role: 'owner', active: true }, { id: 'U2', name: 'Rifan', username: 'rifan', role: 'owner', active: true }, { id: 'U3', name: 'Nimisha', role: 'staff', active: true }], audit: [] });
   assert.deepEqual(a.users.map((u) => u.role), ['owner', 'admin', 'staff']);
   assert.equal(a.users[2].team, 'retail');
-  assert.equal(a.version, 8);
+  assert.equal(a.version, 9);
   // Rifan alone as owner is never demoted
   const b = migrate({ version: 7, settings: {}, users: [{ id: 'U2', name: 'Rifan', role: 'owner', active: true }], audit: [] });
   assert.equal(b.users[0].role, 'owner');

@@ -102,24 +102,35 @@ test('admin (Rifan) cannot create or change owner / admin logins; office sees no
 test('L: documents — upload, open, team rules, share link never includes seller ID', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64').toString('base64');
   // owner uploads two files to the wholesale bill PB1 and one to the retail bill PB2
-  const up = async (t, pb) => (await api.call('POST', '/documents', { pb, mime: 'image/png', data: png }, t)).body;
+  const file = (pb, type, extra = {}) => ({ target: { kind: 'purchase', pb }, type, mime: 'image/png', data: png, ...extra });
+  const up = async (t, pb, type = 'bill', extra) => (await api.call('POST', '/files', file(pb, type, extra), t)).body;
   const f1 = await up(owner.token, 'PB1');
-  const f2 = await up(owner.token, 'PB1');
+  const f2 = await up(owner.token, 'PB1', 'aadhaar_front', { masked: true });
   const f3 = await up(owner.token, 'PB2');
+  assert.equal((await api.call('POST', '/files', file('PB1', 'aadhaar_front'), owner.token)).status, 400, 'an unmasked Aadhaar photo is refused');
   assert.ok(f1.id && f3.id);
   const doc = (id, pb, type, fileId) => ({ op: 'create', collection: 'docs', id, record: { id, pb, unit: '', type, fileId, status: 'ok', at: new Date().toISOString(), by: 'x' } });
-  assert.equal((await sync(owner.token, [doc('D1', 'PB1', 'bill', f1.id), doc('D2', 'PB1', 'seller_id', f2.id), doc('D3', 'PB2', 'bill', f3.id)])).status, 200);
+  assert.equal((await sync(owner.token, [doc('D1', 'PB1', 'bill', f1.id), { ...doc('D2', 'PB1', 'aadhaar_front', f2.id), record: { ...doc('D2', 'PB1', 'aadhaar_front', f2.id).record, contact: 'K1', kyc: true, masked: true } }, doc('D3', 'PB2', 'bill', f3.id)])).status, 200);
   // staff (retail) cannot upload to a wholesale bill, can to their own team's bill
-  assert.equal((await api.call('POST', '/documents', { pb: 'PB1', mime: 'image/png', data: png }, tok.RAVI)).status, 403);
-  assert.equal((await api.call('POST', '/documents', { pb: 'PB2', mime: 'image/png', data: png }, tok.RAVI)).status, 200);
+  assert.equal((await api.call('POST', '/files', file('PB1', 'bill'), tok.RAVI)).status, 403);
+  assert.equal((await api.call('POST', '/files', file('PB2', 'bill'), tok.RAVI)).status, 200);
   const staffState = (await api.call('GET', '/data', undefined, tok.RAVI)).body.state;
-  assert.deepEqual(staffState.docs.map((d) => d.id), ['D3']);
-  const open = (t, fileId) => fetch(`${api.base}/documents/${encodeURIComponent(fileId)}`, { headers: { Authorization: `Bearer ${t}` } });
+  assert.deepEqual(staffState.docs.filter((d) => !d.locked).map((d) => d.id), ['D3']);
+  // staff see that the seller's ID is on file, but get no file to open and only the last digits of the number
+  const mark = staffState.docs.find((d) => d.locked);
+  assert.equal(mark.contact, 'K1');
+  assert.equal(mark.fileId, undefined);
+  const open = (t, fileId) => fetch(`${api.base}/files/${encodeURIComponent(fileId)}`, { headers: { Authorization: `Bearer ${t}` } });
   assert.equal((await open(tok.RAVI, f1.id)).status, 404);
   assert.equal((await open(tok.RAVI, f3.id)).status, 200);
+  assert.equal((await open(tok.RAVI, f2.id)).status, 403, 'staff cannot open ID files');
+  assert.equal((await open(tok.OFFICE, f2.id)).status, 403, 'office cannot open ID files');
+  assert.equal((await open(owner.token, f2.id)).status, 200);
+  const log = (await api.call('GET', '/data', undefined, owner.token)).body.state.audit;
+  assert.ok(log.some((a) => a.action === 'Opened seller ID file' && a.user === 'Hawas'), 'opening an ID file is logged');
   // billing sees only shareable types
   const billState = (await api.call('GET', '/data', undefined, tok.BILL)).body.state;
-  assert.ok(!billState.docs.some((d) => d.type === 'seller_id'));
+  assert.ok(!billState.docs.some((d) => /aadhaar|pan|other_id/.test(d.type)));
   // staff cannot remove (update) a document — that needs an admin
   assert.equal((await sync(tok.RAVI, [{ op: 'update', collection: 'docs', id: 'D3', record: { id: 'D3', pb: 'PB2', type: 'bill', fileId: f3.id, status: 'removed' } }])).status, 403);
   // share link: seller ID refused, bill works and opens without sign-in

@@ -40,7 +40,8 @@ test('setup e-mails a code to the owner before creating the company', async () =
   const ok = await api.call('POST', '/setup', { challenge: r.body.challenge, code: drive.mails.at(-1).code });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.state.settings.twoStep, true);
-  const folder = fileNamed('MARCX ERP Data');
+  const folder = fileNamed('Live');
+  assert.deepEqual(folder.parents, [fileNamed('MARCX ERP Data').id]);
   for (const name of ['meta.json', 'users.json', 'sales.json', 'units.json', 'staff.json']) assert.deepEqual(fileNamed(name).parents, [folder.id], name);
   assert.equal(contentOf('sales.json').length, 0);
 });
@@ -97,7 +98,7 @@ test('an Excel copy is kept in the Drive folder', async () => {
   let f;
   for (let i = 0; i < 50 && !(f = fileNamed('MARCX ERP Data.xlsx')); i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(f, 'xlsx created');
-  assert.deepEqual(f.parents, [fileNamed('MARCX ERP Data').id]);
+  assert.deepEqual(f.parents, [fileNamed('Live').id]);
   assert.equal(f.mimeType, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   const before = f.modifiedTime;
   await new Promise((r) => setTimeout(r, 20));
@@ -107,19 +108,21 @@ test('an Excel copy is kept in the Drive folder', async () => {
   assert.equal([...drive.files.values()].filter((x) => x.name === 'MARCX ERP Data.xlsx').length, 1);
 });
 
-test('seller bill photos go to the Drive folder "Documents" and come back only through the app', async () => {
+test('seller bill photos go to the Purchases folder of the month and come back only through the app', async () => {
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'purchases', id: 'PBD', record: { id: 'PBD', date: '2026-12-10', contact: 'K', lines: [], total: 1, staff: 'S1', status: 'received' } }] }, token);
   // every byte value, so any text conversion on the way would show
   const original = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 37) % 256));
-  const up = await api.call('POST', '/documents', { pb: 'PBD', mime: 'image/png', data: original.toString('base64') }, token);
+  const up = await api.call('POST', '/files', { target: { kind: 'purchase', pb: 'PBD' }, type: 'bill', mime: 'image/png', data: original.toString('base64') }, token);
   assert.equal(up.status, 200, JSON.stringify(up.body));
-  const docsFolder = [...drive.files.values()].find((f) => f.name === 'Documents');
-  assert.ok(docsFolder, 'Documents sub-folder created');
-  assert.ok(drive.files.get(up.body.id).parents.includes(docsFolder.id));
+  const pathOf = (id) => {
+    const f = drive.files.get(id);
+    return f ? [...(f.parents?.[0] ? pathOf(f.parents[0]) : []), f.name] : [];
+  };
+  assert.deepEqual(pathOf(up.body.id).slice(0, -1), ['MARCX ERP Data', 'Periods', '2026-12 (06 Dec 2026 - 05 Jan 2027)', 'Purchases', 'PBD']);
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'docs', id: 'DD1', record: { id: 'DD1', pb: 'PBD', type: 'bill', fileId: up.body.id, status: 'ok' } }] }, token);
-  const res = await fetch(`${api.base}/documents/${up.body.id}`, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetch(`${api.base}/files/${up.body.id}`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(res.status, 200);
   assert.ok(Buffer.from(await res.arrayBuffer()).equals(original), 'the photo comes back byte for byte');
   assert.equal(res.headers.get('content-type'), 'image/png');
-  assert.equal((await fetch(`${api.base}/documents/${up.body.id}`)).status, 401);
+  assert.equal((await fetch(`${api.base}/files/${up.body.id}`)).status, 401);
 });

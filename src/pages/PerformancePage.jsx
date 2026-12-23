@@ -257,7 +257,7 @@ export function PerformancePage() {
               key: 'm',
               label: 'Margin %',
               num: true,
-              render: (e) => (e.sold ? `${e.marginPct.toFixed(1)}%` : '—'),
+              render: (e) => (e.sold && Number.isFinite(e.marginPct) ? `${e.marginPct.toFixed(1)}%` : '—'),
             },
             ...(r === 'period'
               ? [

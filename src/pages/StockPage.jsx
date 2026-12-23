@@ -10,6 +10,7 @@ import {
   SendIcon,
   SmartphoneIcon,
   SnowflakeIcon,
+  TruckIcon,
   TvIcon,
   Undo2Icon,
   WashingMachineIcon,
@@ -33,8 +34,9 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { can, seesCost } from '../lib/access.js';
-import { locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
+import { alive, locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
+import { ScanButton } from '../components/scan.jsx';
 import { ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList } from '../components/unitExtras.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
@@ -43,7 +45,7 @@ import { downloadCsv, textMatch, useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 function SendToDealerDialog({ unit, onClose }) {
   let { S, act } = useStore();
-  let i = S.contacts.filter((e) => e.types.includes('dealer'));
+  let i = alive(S.contacts).filter((e) => e.types.includes('dealer'));
   let [a, o] = useState(i[0]?.id || '');
   return (
     <Sheet
@@ -266,7 +268,7 @@ export function StockPage() {
     damaged: t.units.filter((e) => e.status === 'damaged'),
     returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned' || e.status === 'sent_back'),
     repair: t.units.filter((u) => (t.jobs || []).some((j) => j.unit === u.id && ['Pending', 'At shop'].includes(j.status))),
-    nobill: e.stockUnits().filter((u) => e.billStatusOf(u) !== 'received'),
+    nobill: e.unitsWithoutBill(),
   };
   let S = (x[a] || [])
     .filter((n) => {
@@ -397,7 +399,10 @@ export function StockPage() {
       <Card>
         <div className="flex flex-col gap-3">
           <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto_auto]">
-            <SearchInput value={s} onChange={c} placeholder="Search model, IMEI, seller, staff, stock no…" />
+            <div className="flex gap-2">
+              <SearchInput value={s} onChange={c} placeholder="Search model, IMEI, seller, staff, stock no…" className="flex-1" />
+              <ScanButton onRead={(v) => c(v)} className="shrink-0" />
+            </div>
             <Select
               value={l}
               onChange={(e) => u(e.target.value)}
@@ -429,12 +434,17 @@ export function StockPage() {
               ['sold', 'Sold', x.sold.length],
               ['damaged', 'Damaged', x.damaged.length, 'neg'],
               ['repair', 'In repair', x.repair.length],
-              ['nobill', 'No original bill', x.nobill.length, 'neg'],
+              ['nobill', 'Bill pending', x.nobill.length, 'neg'],
               ['returned', 'Returned', x.returned.length],
             ]}
           />
           {S.length > 0 && (
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
+              {b && ['in_stock', 'damaged', 'nobill'].includes(a) && (
+                <Button size="sm" variant="secondary" icon={TruckIcon} onClick={() => setMoving([])}>
+                  Move a lot
+                </Button>
+              )}
               <LabelButton units={S.slice(0, 60)}>{`Print labels (${Math.min(S.length, 60)})`}</LabelButton>
             </div>
           )}
@@ -634,7 +644,7 @@ export function StockPage() {
         </div>
       </Card>
       {h && <SendToDealerDialog unit={h} onClose={() => g(null)} />}
-      {moving && <MoveSheet unitIds={[moving]} onClose={() => setMoving(null)} />}
+      {moving && <MoveSheet unitIds={[].concat(moving)} onClose={() => setMoving(null)} />}
       {_ && e.U(_) && (
         <UnitDetail
           id={_}

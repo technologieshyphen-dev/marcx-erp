@@ -1,0 +1,46 @@
+// Bill numbers when two people save at the same moment.
+//
+// Every browser gives the next number from the counters it knows (state.n). When the server's counter has
+// already moved on, the numbers this browser gave are shifted up by the difference — in the record ids and
+// everywhere they are mentioned — so both bills are kept, each with its own number.
+
+const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})/g;
+
+/** { 'PB/26-27': { after: 4, by: 1 } } : numbers above 4 that this browser gave become +1. */
+export function shiftsFor(clientBase = {}, clientNow = {}, server = {}) {
+  const out = {};
+  for (const [series, now] of Object.entries(clientNow || {})) {
+    const base = +clientBase?.[series] || 0;
+    const srv = +server?.[series] || 0;
+    if (+now > base && srv > base) out[series] = { after: base, by: srv - base };
+  }
+  return out;
+}
+
+export const hasShifts = (shifts) => !!shifts && Object.keys(shifts).length > 0;
+
+/** Renames numbers inside one text. */
+export function renameText(text, shifts) {
+  if (typeof text !== 'string' || !text.includes('/')) return text;
+  return text.replace(NUM_RE, (all, series, num) => {
+    const s = shifts[series];
+    if (!s || +num <= s.after) return all;
+    return `${series}/${String(+num + s.by).padStart(4, '0')}`;
+  });
+}
+
+/** Deep copy with every number renamed (values and object keys). */
+export function renameDeep(value, shifts) {
+  if (typeof value === 'string') return renameText(value, shifts);
+  if (Array.isArray(value)) return value.map((v) => renameDeep(v, shifts));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [renameText(k, shifts), renameDeep(v, shifts)]));
+  return value;
+}
+
+/** The whole local book after the server renamed numbers this browser gave. */
+export function renameState(state, shifts) {
+  const next = renameDeep(state, shifts);
+  next.n = { ...(state.n || {}) };
+  for (const [series, s] of Object.entries(shifts)) next.n[series] = (+next.n[series] || 0) + s.by;
+  return next;
+}

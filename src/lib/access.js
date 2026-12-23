@@ -30,10 +30,10 @@ export const ROLES = {
     desc: 'Own team price list & purchases, views stock, own payslip — no profit or investor data',
   },
   billing: {
-    label: 'Billing – tax only',
+    label: 'Billing – GST bills only',
     short: 'Billing',
     tone: 'accent',
-    desc: 'Creates and sees only tax invoices (and their notes / returns); no purchase prices, profit or partners',
+    desc: 'Creates and sees only GST bills (and their notes / returns); no purchase prices, profit or partners',
   },
   investor: {
     label: 'Investor',
@@ -167,6 +167,8 @@ PERMISSIONS.admin = { ...PERMISSIONS.owner };
 export const ADMIN_ROLES = ['owner', 'admin'];
 export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
 /** Purchase cost, profit and partner figures are hidden from these roles (also removed by the server). */
+/** Staff logins do not carry the receipts, so what a dealer paid or still owes is not shown to them (it would be wrong). */
+export const seesDues = (u) => !!u && !['staff', 'investor'].includes(u.role);
 export const seesCost = (u) => !!u && !['staff', 'billing', 'investor'].includes(u.role);
 export const can = (e, t, n = 'view') => {
   if (!e) {
@@ -231,3 +233,6 @@ export const passwordProblem = (e) =>
     : !/[A-Za-z]/.test(e) || !/\d/.test(e)
       ? 'Use letters and numbers'
       : '';
+
+/** May correct or void money records here: directly (admins) or as a request that Hawas or Rifan approves. */
+export const canAsk = (user, area) => can(user, area, 'full') || (user?.role === 'ops' && can(user, area));

@@ -1,25 +1,11 @@
-import { MessageCircleIcon, PencilIcon, PhoneIcon, PlusIcon } from 'lucide-react';
+import { PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import {
-  Badge,
-  Button,
-  Card,
-  DataTable,
-  DefList,
-  Field,
-  Hint,
-  Input,
-  Modal,
-  PageHeader,
-  SearchInput,
-  Select,
-  Tabs,
-  cx,
-} from '../components/ui.jsx';
-import { can } from '../lib/access.js';
-import { saveContact } from '../lib/actions.js';
-import { MOBILE_RE, STATE_CODES, fmtDate, inr, waLink } from '../lib/format.js';
+import { KycBadge } from '../components/documents.jsx';
+import { Badge, Button, Card, DataTable, Field, Hint, Input, Modal, PageHeader, SearchInput, Select, Tabs, cx } from '../components/ui.jsx';
+import { can, seesDues } from '../lib/access.js';
+import { alive, saveContact } from '../lib/actions.js';
+import { MOBILE_RE, STATE_CODES, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 const CONTACT_TYPES = {
@@ -27,7 +13,7 @@ const CONTACT_TYPES = {
   dealer: ['Dealer', 'brand'],
   customer: ['Direct buyer', 'ok'],
 };
-function ContactForm({ contact, onClose }) {
+export function ContactForm({ contact, onClose }) {
   let { S, act } = useStore();
   let [i, a] = useState(() =>
     contact
@@ -148,7 +134,7 @@ function ContactForm({ contact, onClose }) {
               options={STATE_CODES.map((e) => e[1])}
             />
           </Field>
-          <Field label="GSTIN (buyers, optional)" hint="Prints in 'Bill to' on their tax invoices">
+          <Field label="GSTIN (buyers, optional)" hint="Prints on their GST bills · sets the state">
             <Input
               value={i.gstin}
               onChange={(e) =>
@@ -171,132 +157,18 @@ function ContactForm({ contact, onClose }) {
             />
           </Field>
           {i.types.includes('seller') && (
-            <Field label="Aadhaar / ID (sellers)" required className="sm:col-span-2">
-              <Input
-                value={i.idno}
-                onChange={(e) =>
-                  o({
-                    idno: e.target.value,
-                  })
-                }
-              />
-            </Field>
+            <>
+              <Field label="Aadhaar (last 4 digits) or other ID" hint="Only the last 4 digits of an Aadhaar number are kept">
+                <Input value={i.idno} onChange={(e) => o({ idno: e.target.value })} placeholder="1234" autoComplete="off" />
+              </Field>
+              <Field label="PAN">
+                <Input value={i.pan || ''} onChange={(e) => o({ pan: e.target.value.toUpperCase().slice(0, 10) })} className="font-mono" placeholder="ABCDE1234F" />
+              </Field>
+              <Field label="Address" className="sm:col-span-2">
+                <Input value={i.address || ''} onChange={(e) => o({ address: e.target.value })} />
+              </Field>
+            </>
           )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
-function ContactDetail({ id, onClose, onEdit }) {
-  let { c: r, S, user } = useStore();
-  let o = useNavigate();
-  let s = r.byId(S.contacts, id);
-  let c = r.purchases().filter((t) => t.contact === id);
-  let l = r.sales().filter((t) => t.contact === id);
-  let u = [
-    ...c.map((e) => ({
-      id: e.id,
-      date: e.date,
-      t: 'Purchase',
-      amt: r.pbNet(e),
-      go: `/purchases?open=${e.id}`,
-    })),
-    ...l.map((e) => ({
-      id: e.id,
-      date: e.date,
-      t: 'Sale',
-      amt: r.saleNet(e),
-      go: `/sales?open=${e.id}`,
-    })),
-  ].sort((e, t) => t.date.localeCompare(e.date));
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={s.name}
-      sub={`${s.place || ''} · ${s.state}`}
-      badge={s.types.map((e) => (
-        <Badge key={e} tone={CONTACT_TYPES[e][1]}>
-          {CONTACT_TYPES[e][0]}
-        </Badge>
-      ))}
-      footer={
-        <>
-          <a href={`tel:${s.phone}`}>
-            <Button variant="secondary" icon={PhoneIcon}>
-              Call
-            </Button>
-          </a>
-          <a href={waLink(s.phone, `Hi ${s.name}, `)} target="_blank" rel="noreferrer">
-            <Button variant="secondary" icon={MessageCircleIcon}>
-              WhatsApp
-            </Button>
-          </a>
-          {can(user, 'contacts', 'full') && (
-            <Button icon={PencilIcon} onClick={onEdit}>
-              Edit
-            </Button>
-          )}
-        </>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        <div className="grid grid-cols-2 gap-2">
-          {[
-            ["Bought from", c.reduce((e, t) => e + r.pbNet(t), 0)],
-            ["Sold to", l.reduce((e, t) => e + r.saleNet(t), 0)],
-            ['We owe', c.reduce((e, t) => e + r.pbDue(t), 0), 'neg'],
-            ['They owe', l.reduce((e, t) => e + r.saleDue(t), 0), 'neg'],
-          ].map(([e, t, n]) => (
-            <div key={e} className="rounded-xl border border-line p-3">
-              <div className="text-[12px] text-muted">{e}</div>
-              <b className={cx('num font-display text-[17px]', n && t ? 'text-neg' : '')}>{inr(t)}</b>
-            </div>
-          ))}
-        </div>
-        <DefList
-          rows={[
-            ['Mobile', s.phone],
-            ['GSTIN', s.gstin || '— (B2C)'],
-            ['Aadhaar / ID', s.idno || '—'],
-            ['Payment days', s.days],
-          ]}
-        />
-        <div>
-          <h3 className="mb-2 text-[13.5px] font-bold">Documents</h3>
-          <DataTable
-            dense
-            rows={u}
-            onRow={(e) => o(e.go)}
-            empty="No documents"
-            columns={[
-              {
-                key: 'id',
-                label: 'No',
-                mobile: 'title',
-                render: (e) => <b className="text-brand">{e.id}</b>,
-              },
-              {
-                key: 't',
-                label: 'Type',
-                mobile: 'sub',
-                render: (e) => e.t,
-              },
-              {
-                key: 'd',
-                label: 'Date',
-                mobile: 'sub',
-                render: (e) => fmtDate(e.date),
-              },
-              {
-                key: 'a',
-                label: 'Amount',
-                num: true,
-                mobile: 'amount',
-                render: (e) => inr(e.amt),
-              },
-            ]}
-          />
         </div>
       </div>
     </Modal>
@@ -308,13 +180,14 @@ export function ContactsPage() {
   let [r, i] = useFilterParam('all');
   let [a, o] = useState('');
   let { isNew, setNew } = useOpenParams();
-  let [l, u] = useState('');
-  let [d, f] = useState(null);
+  let people = alive(S.contacts);
+  let gone = S.contacts.filter((e) => e.deleted);
   let p = {
-    all: S.contacts,
-    seller: S.contacts.filter((e) => e.types.includes('seller')),
-    dealer: S.contacts.filter((e) => e.types.includes('dealer')),
-    customer: S.contacts.filter((e) => e.types.includes('customer')),
+    all: people,
+    seller: people.filter((e) => e.types.includes('seller')),
+    dealer: people.filter((e) => e.types.includes('dealer')),
+    customer: people.filter((e) => e.types.includes('customer')),
+    deleted: gone,
   };
   let m = (t) => {
     let n = c.purchases().filter((e) => e.contact === t.id);
@@ -326,7 +199,7 @@ export function ContactsPage() {
       they: r.reduce((t, n) => t + c.saleDue(n), 0),
     };
   };
-  let h = p[r]
+  let h = (p[r] || p.all)
     .filter((e) => textMatch(a, [e.name, e.phone, e.place, e.gstin]))
     .map((e) => ({
       ...e,
@@ -356,11 +229,13 @@ export function ContactsPage() {
               ['seller', 'Sellers (we buy)', p.seller.length],
               ['dealer', 'Dealers', p.dealer.length],
               ['customer', 'Direct buyers', p.customer.length],
+              ...(gone.length ? [['deleted', 'Deleted', gone.length]] : []),
             ]}
           />
           <DataTable
             rows={h}
             exportName="contacts"
+            hide={seesDues(user) ? [] : ['b', 's', 'owe', 'they']}
             onRow={(e) => nav(`/party/${e.id}`)}
             columns={[
               {
@@ -394,6 +269,11 @@ export function ContactsPage() {
                 label: 'Place',
                 mobile: 'sub',
                 render: (e) => e.place,
+              },
+              {
+                key: 'kyc',
+                label: 'Seller ID',
+                render: (e) => (e.types.includes('seller') ? <KycBadge contact={e.id} /> : ''),
               },
               {
                 key: 'gstin',
@@ -430,20 +310,11 @@ export function ContactsPage() {
           />
           <Hint>
             A 10-digit mobile number is required for every contact. A buyer's GSTIN, entered once, prints on
-            all their tax invoices.
+            all their GST bills.
           </Hint>
         </div>
       </Card>
-      {(isNew || d) && (
-        <ContactForm
-          contact={d}
-          onClose={() => {
-            setNew(false);
-            f(null);
-          }}
-        />
-      )}
-      {l && !d && <ContactDetail id={l} onClose={() => u('')} onEdit={() => f(c.byId(S.contacts, l))} />}
+      {isNew && <ContactForm onClose={() => setNew(false)} />}
     </>
   );
 }

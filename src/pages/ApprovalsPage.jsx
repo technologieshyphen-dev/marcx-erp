@@ -174,6 +174,25 @@ export function ApprovalsPage() {
                   </Badge>
                 ),
               },
+              {
+                key: 'x',
+                label: '',
+                render: (r) =>
+                  r.status === 'pending' && (
+                    <span className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant={open === r.id ? 'ghost' : admin ? undefined : 'secondary'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpen(open === r.id ? null : r.id);
+                        }}
+                      >
+                        {open === r.id ? 'Close' : admin ? 'Check & decide' : 'See details'}
+                      </Button>
+                    </span>
+                  ),
+              },
             ]}
           />
         ) : (

@@ -2,7 +2,9 @@ import { ArrowDownLeftIcon, ArrowUpRightIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Badge, Button, Card, DataTable, PageHeader, PromptDialog, SearchInput, Stat, Tabs } from '../components/ui.jsx';
-import { can } from '../lib/access.js';
+import { ReceiptDetail } from '../components/receipts.jsx';
+import { canAsk } from '../lib/access.js';
+import { isApprover } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
@@ -13,6 +15,7 @@ export function PaymentsPage() {
   let r = useNavigate();
   let change = useChange();
   let [voiding, setVoiding] = useState(null);
+  let [rid, setRid] = useState('');
   let live = (t) => t.status !== 'cancelled' && t.type !== 'realloc';
   let TYPE = { refund: 'Refund to buyer', sellerRefund: 'Refund from seller', realloc: 'Moved between invoices' };
   let [i, a] = useFilterParam('all');
@@ -20,7 +23,7 @@ export function PaymentsPage() {
   let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
   let l = (t) => e.C(t.contact || (e.SL(t.doc) || e.P(t.doc))?.contact);
   let u = c.filter(
-    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, e.ref])
+    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, e.ref, e.utr])
   );
   let d = S.pay.filter((t) => live(t) && t.kind === 'in' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
   let f = S.pay.filter((t) => live(t) && t.kind === 'out' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
@@ -36,7 +39,7 @@ export function PaymentsPage() {
       </div>
       <Card>
         <div className="flex flex-col gap-3">
-          <SearchInput value={o} onChange={s} placeholder="Search number, bill, party, mode, reference…" />
+          <SearchInput value={o} onChange={s} placeholder="Search number, bill, party, mode, UTR…" />
           <Tabs
             value={i}
             onChange={a}
@@ -50,7 +53,9 @@ export function PaymentsPage() {
             rows={u}
             exportName="payments"
             onRow={(t) =>
-              t.doc
+              t.rcpt && (S.receipts || []).some((x) => x.id === t.rcpt)
+                ? setRid(t.rcpt)
+                : t.doc
                 ? r((e.SL(t.doc) ? '/sales?open=' : '/purchases?open=') + encodeURIComponent(t.doc))
                 : r('/receipts')
             }
@@ -91,7 +96,7 @@ export function PaymentsPage() {
                 render: (e) => (
                   <Badge tone={e.kind === 'in' ? 'ok' : 'warn'}>
                     {e.mode}
-                    {e.ref ? ` · ${e.ref}` : ''}
+                    {e.utr || e.ref ? ` · ${e.utr || e.ref}` : ''}
                   </Badge>
                 ),
               },
@@ -111,7 +116,7 @@ export function PaymentsPage() {
                 key: 'x',
                 label: '',
                 render: (t) =>
-                  can(user, 'payments', 'full') &&
+                  canAsk(user, 'payments') &&
                   t.status !== 'cancelled' && (
                     <Button
                       size="sm"
@@ -122,7 +127,7 @@ export function PaymentsPage() {
                         setVoiding(t);
                       }}
                     >
-                      Void
+                      {isApprover(user) ? 'Void' : 'Ask to void'}
                     </Button>
                   ),
               },
@@ -142,12 +147,13 @@ export function PaymentsPage() {
           />
         </div>
       </Card>
+      {rid && <ReceiptDetail id={rid} onClose={() => setRid('')} />}
       <PromptDialog
         open={!!voiding}
         onClose={() => setVoiding(null)}
         title={`Void ${voiding?.rcpt && voiding.rcpt !== voiding.id ? `receipt ${voiding.rcpt}` : voiding?.id}?`}
         label="Reason (kept in the audit log)"
-        okText="Void"
+        okText={isApprover(user) ? 'Void' : 'Send for approval'}
         tone="danger"
         hint={voiding?.rcpt ? 'The whole receipt (all its allocations) is voided; invoices become due again.' : 'The payment stays in the book marked void; the bill becomes due again.'}
         onOk={(reason) => change('voidPayment', { id: voiding.id, rcpt: voiding.rcpt, reason }, { ref: voiding.rcpt || voiding.id, okMessage: 'Payment voided' }) && setVoiding(null)}

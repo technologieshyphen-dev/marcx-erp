@@ -35,6 +35,7 @@ import {
   YAxis,
 } from 'recharts';
 import { PositionCard } from '../components/shared.jsx';
+import { TodayList } from '../components/today.jsx';
 import { Button, Card, DataTable, DefList, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { CATEGORIES } from '../lib/catalog.js';
@@ -67,20 +68,23 @@ function ChartTooltip({ active, payload, label }) {
 }
 /** v3 · M8: what needs the owner today — overdue dealers, missing bills, old stock, approvals, low cash. */
 function AttentionStrip() {
-  let { c, S, user } = useStore();
+  let { c, S, user, system } = useStore();
   let nav = useNavigate();
   let overdue = c.sales().filter((s) => c.saleDue(s) > 0 && c.overdueDays(s) > 0);
-  let noBill = c.stockUnits().filter((u) => c.billStatusOf(u) === 'pending');
-  let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > 15);
+  let noBill = c.unitsWithoutBill();
+  let noId = c.purchases().filter((p) => p.contact && !c.kycOf(p.contact).length);
+  let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > S.settings.stockDays);
   let pend = pendingChanges(S, user);
   let cash = c.closing();
   let low = cash < (+S.settings.minCash || 0);
   let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
   let items = [
+    ...(system?.alerts || []).map((a) => ({ t: a.t, v: a.lvl === 'crit' ? 'Urgent' : 'Check', s: a.d, go: a.go || '/settings#storage', tone: a.lvl === 'crit' ? 'neg' : 'warn' })),
     overdue.length && { t: 'Dealer payment overdue', v: inr(overdue.reduce((a, s) => a + c.saleDue(s), 0)), s: `${new Set(overdue.map((s) => s.contact)).size} dealer(s) · ${overdue.length} invoice(s)`, go: '/receipts', tone: 'neg' },
     pend.length && { t: 'Pending approvals', v: pend.length, s: 'Edits / voids waiting', go: '/approvals', tone: 'warn' },
     noBill.length && { t: 'Units without bill', v: noBill.length, s: 'Collect from sellers', go: '/bills', tone: 'warn' },
-    old.length && { t: 'Older than 15 days', v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
+    noId.length && { t: 'Purchases without seller ID', v: noId.length, s: 'Aadhaar / PAN photo', go: '/bills?f=kyc', tone: 'warn' },
+    old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
     due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
     low && { t: 'Low cash', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
   ].filter(Boolean);
@@ -92,7 +96,7 @@ function AttentionStrip() {
           key={x.t}
           type="button"
           onClick={() => nav(x.go)}
-          className={cx('min-w-[160px] shrink-0 rounded-2xl border px-3.5 py-2.5 text-left transition hover:-translate-y-0.5', x.tone === 'neg' ? 'border-neg/30 bg-neg-soft' : 'border-warn/30 bg-warn-soft')}
+          className={cx('min-w-[160px] max-w-[240px] shrink-0 rounded-2xl border px-3.5 py-2.5 text-left transition hover:-translate-y-0.5', x.tone === 'neg' ? 'border-neg/30 bg-neg-soft' : 'border-warn/30 bg-warn-soft')}
         >
           <span className={cx('block text-[11px] font-bold uppercase tracking-wide', x.tone === 'neg' ? 'text-neg' : 'text-warn')}>{x.t}</span>
           <b className="num block font-display text-[19px] leading-tight">{x.v}</b>
@@ -103,7 +107,7 @@ function AttentionStrip() {
   );
 }
 function OwnerHome() {
-  let { c: e, S, month, user, taxOk } = useStore();
+  let { c: e, S, month, user, taxOk, alerts } = useStore();
   let a = useNavigate();
   let o = e.stockUnits();
   let s = e.incomingUnits();
@@ -112,8 +116,7 @@ function OwnerHome() {
   let u = e.sales().reduce((t, n) => t + e.saleDue(n), 0);
   let d = e.purchases().reduce((t, n) => t + e.pbDue(n), 0);
   let f = e.months().map(e.monthPL);
-  let p = e
-    .alerts()
+  let p = alerts
     .filter((e) => e.lvl !== 'info')
     .slice(0, 6);
   let m = CATEGORIES.map((t) => {
@@ -200,6 +203,7 @@ function OwnerHome() {
       />
       <PeriodChip />
       <AttentionStrip />
+      {user.staffId && <TodayList compact />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Stat
           label="In stock now"
@@ -467,11 +471,17 @@ function StaffHome() {
         title={`${greeting()}, ${a.name}`}
         sub={TODAY_LABEL}
         actions={
-          <Button icon={ShoppingCartIcon} onClick={() => i('/purchases?new=1')}>
-            New purchase
-          </Button>
+          <>
+            <Button icon={ShoppingCartIcon} onClick={() => i('/purchases?new=1')}>
+              New purchase
+            </Button>
+            <Button variant="secondary" icon={BoxesIcon} onClick={() => i('/stock')}>
+              Find in stock
+            </Button>
+          </>
         }
       />
+      <TodayList />
       <PeriodChip />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat

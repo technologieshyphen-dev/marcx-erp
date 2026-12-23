@@ -51,13 +51,13 @@ export function buildSheets(c, S, f) {
     {
       name: 'Sales',
       rows: [
-        ['Invoice', 'Date', 'Type', 'Buyer', 'GSTIN', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST (net margin)', 'Received', 'Due', 'Stage', 'Payment'],
+        ['Invoice', 'Date', 'Type', 'Buyer', 'GSTIN', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST', 'Received', 'Due', 'Stage', 'Payment'],
         ...sales.map((s) => {
           const st = c.saleState(s);
           return [
             s.id,
             s.date,
-            s.tax === 'bos' ? 'Bill of supply' : s.tax === 'full' ? 'Tax invoice (full)' : 'Tax invoice (margin)',
+            s.tax === 'bos' ? 'Normal bill' : s.tax === 'full' ? 'GST bill (full price)' : 'GST bill (margin)',
             party(s.contact).name,
             party(s.contact).gstin || '',
             s.lines.map((l) => `${c.uname(c.U(l.unit))} (${c.U(l.unit)?.serial})`).join(' | '),
@@ -66,7 +66,7 @@ export function buildSheets(c, S, f) {
             c.saleNet(s),
             r2(c.saleCost(s)),
             r2(c.saleProfit(s)),
-            r2(c.gstMarginNet(s).tax),
+            r2(c.gstNet(s)),
             st.received,
             st.due,
             st.stage,
@@ -119,6 +119,22 @@ export function buildSheets(c, S, f) {
         ...S.contacts
           .filter((k) => (k.types || []).includes('dealer') && (!f.party || k.id === f.party))
           .flatMap((k) => c.ledger(k.id).rows.filter((r) => inRange(r.date)).map((r) => [k.name, r.date, r.type, r.ref, r.debit, r.credit, r2(r.bal)])),
+      ],
+    },
+    {
+      name: 'Receipts',
+      rows: [
+        ['Receipt', 'Date', 'Dealer', 'Phone', 'Amount', 'How', 'App / bank', 'UTR / transaction ID', 'Paid by', 'Set against', 'Screenshot', 'Status'],
+        ...(S.receipts || [])
+          .filter((r) => inRange(r.date) && (!f.party || r.contact === f.party))
+          .map((r) => [r.id, r.date, party(r.contact).name, party(r.contact).phone, r.amount, r.mode, r.app || '', r.utr || '', r.payer || (r.payers || []).map((p) => p.name).join(', '), S.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled').map((p) => p.doc || 'Advance').join(', '), r.shot?.id ? 'yes' : '', r.status === 'cancelled' ? 'Void' : 'OK']),
+      ],
+    },
+    {
+      name: 'No seller ID',
+      rows: [
+        ['Bill', 'Date', 'Seller', 'Phone', 'Bought by', 'Value', 'Reason'],
+        ...purchases.filter((p) => p.status !== 'cancelled' && p.contact && !c.kycOf(p.contact).length).map((p) => [p.id, p.date, party(p.contact).name, party(p.contact).phone, c.staffName(p.staff), p.total, p.kycSkip?.reason || '']),
       ],
     },
     {

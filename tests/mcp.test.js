@@ -70,12 +70,13 @@ test('MCP: initialize, list tools, read and draft', async () => {
   const s0 = (await api.call('GET', '/data', undefined, token)).body.state;
   await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'AcDAI1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, token);
   const call = (name, args) => rpc('tools/call', { name, arguments: args });
-  const d = await call('create_purchase', { seller_name: 'Shibin', seller_phone: '9847000111', seller_id_number: 'AAD1', seller_place: 'Kannur', items: [{ model: 'Daikin 1 ton 3 star', serial: 'DK-777', price: 25800 }], paid_now: 25800, mode: 'Cash' });
+  const d = await call('create_purchase', { seller_name: 'Shibin', seller_phone: '9847000111', seller_id_number: '1234 5678 9012', no_id_reason: 'Will send by WhatsApp', seller_place: 'Kannur', items: [{ model: 'Daikin 1 ton 3 star', serial: 'DK-777', price: 25800 }], paid_now: 25800, mode: 'Cash' });
   assert.equal(d.body.result.isError, false, d.body.result.content[0].text);
   const st = (await api.call('GET', '/data', undefined, token)).body.state;
   assert.equal(st.purchases.length, 0); // nothing posted yet
   assert.equal(st.changes[0].action, 'confirmDraft');
   assert.equal(st.changes[0].via, 'Claude');
+  assert.equal(st.changes[0].args.args.seller.idno, 'XXXX XXXX 9012', 'only the last 4 digits are kept');
   assert.ok(st.audit.some((a) => /via Claude/.test(a.action)));
   const sum = await call('period_summary', {});
   assert.equal(sum.body.result.isError, false, sum.body.result.content[0].text);
@@ -84,7 +85,7 @@ test('MCP: initialize, list tools, read and draft', async () => {
   assert.equal(srch.body.result.structuredContent.items.length, 1);
   const ex = await call('export_report', { report: 'sales' });
   assert.equal(ex.body.result.isError, false, ex.body.result.content[0].text);
-  assert.equal(s0.version, 8);
+  assert.equal(s0.version, 9);
 });
 
 test('MCP v3: units_without_bill and attach_purchase_document', async () => {
@@ -105,6 +106,21 @@ test('MCP v3: units_without_bill and attach_purchase_document', async () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const at = await call('attach_purchase_document', { serial: 'SN-X1', type: 'bill', file_base64: png, mime: 'image/png', original_shop: 'Flipkart', original_bill_no: 'FK-1' });
   assert.equal(at.body.result.isError, false, at.body.result.content[0].text);
+  // the file is a draft until it is confirmed in the app
+  const st2 = (await api.call('GET', '/data', undefined, token)).body.state;
+  const ch = st2.changes[0];
+  assert.equal(ch.args.draft, 'addDocument');
+  assert.equal(st2.docs.length, 0);
+  const { decideChange } = await import('../src/lib/approvals.js');
+  const { diffState } = await import('../src/sync/diff.js');
+  const next = structuredClone(st2);
+  decideChange(next, { id: ch.id, approve: true }, next.users[0]);
+  const d = diffState(st2, next);
+  assert.equal((await api.call('POST', '/sync', { ops: d.ops, meta: d.meta }, token)).status, 200);
+  const bad = await call('attach_purchase_document', { serial: 'SN-X1', type: 'aadhaar_front', file_base64: png, mime: 'image/png' });
+  assert.equal(bad.body.result?.isError ?? true, true);
+  const kyc = await call('seller_kyc_status', { party: '9847000222' });
+  assert.equal(kyc.body.result.structuredContent.kyc_on_file, false);
   const after = await call('units_without_bill', {});
   assert.ok(!after.body.result.structuredContent.units.some((u) => u.serial === 'SN-X1'));
 });

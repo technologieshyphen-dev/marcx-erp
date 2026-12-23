@@ -147,7 +147,7 @@ export function SetupPage() {
             <Field label="State">
               <Select value={company.state} onChange={(e) => c({ state: e.target.value })} options={STATE_CODES.map(([, name]) => name)} />
             </Field>
-            <Field label="GSTIN" hint="Optional — prints on tax invoices">
+            <Field label="GSTIN" hint="Needed before the first GST bill">
               <Input value={company.gstin} maxLength={15} onChange={(e) => c({ gstin: e.target.value.toUpperCase() })} />
             </Field>
             <Field label="Office phone">

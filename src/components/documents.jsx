@@ -1,10 +1,12 @@
 // v3 · L. Seller's original bill and other documents on purchases / units.
-import { CameraIcon, ExternalLinkIcon, FileIcon, FileTextIcon, Share2Icon, Trash2Icon } from 'lucide-react';
+import { BadgeCheckIcon, CameraIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileTextIcon, LockIcon, Share2Icon, Trash2Icon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BILL_STATUS, DOC_TYPES, SHAREABLE_DOCS, addDocument, setBillStatus } from '../lib/actions.js';
 import { TODAY, fmtDate, fmtDateTime, inr, waLink } from '../lib/format.js';
 import { useChange } from '../lib/useChange.js';
-import { api, docUrl, prepareBill } from '../sync/client.js';
+import { AADHAAR_TYPES, KYC_TYPES, canOpenKyc, isKycType, maskId, showPan } from '../lib/kyc.js';
+import { api, downloadFile, fileUrl, prepareFile, uploadFile } from '../sync/client.js';
+import { FileButtons, MaskEditor } from './capture.jsx';
 import { useStore } from '../store.jsx';
 import { Badge, Button, Callout, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, Toggle, cx } from './ui.jsx';
 
@@ -17,13 +19,13 @@ export function BillBadge({ unit, short }) {
 }
 
 // Photos just uploaded from this phone are shown at once (the server learns about them at the next sync).
-const localPreviews = new Map();
+export const localPreviews = new Map();
 /** Opens a document: the just-uploaded copy if we have it, otherwise from the server (retrying while it syncs). */
-async function openUrl(fileId, tries = 1) {
+export async function openUrl(fileId, tries = 1) {
   if (localPreviews.has(fileId)) return localPreviews.get(fileId);
   for (let i = 0; ; i++) {
     try {
-      return await docUrl(fileId);
+      return await fileUrl(fileId);
     } catch (e) {
       if (i >= tries - 1) throw e;
       await new Promise((r) => setTimeout(r, 1500));
@@ -32,12 +34,13 @@ async function openUrl(fileId, tries = 1) {
 }
 
 /** Small preview of a photo. */
-function Thumb({ doc }) {
+export function Thumb({ doc }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
     let url = '';
     let alive = true;
-    if (doc.mime?.startsWith('image/'))
+    // ID photos are not loaded for a preview: every opening is written to the audit log.
+    if (doc.mime?.startsWith('image/') && doc.fileId && (!isKycType(doc.type) || localPreviews.has(doc.fileId)))
       openUrl(doc.fileId, 4)
         .then((u) => {
           if (!alive) return;
@@ -49,74 +52,134 @@ function Thumb({ doc }) {
       alive = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [doc.fileId, doc.mime]);
+  }, [doc.fileId, doc.mime, doc.type]);
   return (
     <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-surface2 ring-1 ring-line">
-      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : doc.mime === 'application/pdf' ? <FileTextIcon className="h-6 w-6 text-muted" /> : <FileIcon className="h-6 w-6 text-muted" />}
+      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : isKycType(doc.type) ? <LockIcon className="h-5 w-5 text-muted" /> : doc.mime === 'application/pdf' ? <FileTextIcon className="h-6 w-6 text-muted" /> : <FileIcon className="h-6 w-6 text-muted" />}
     </div>
   );
 }
 
-export function AddDocSheet({ pb, unit, onClose, defaultType = 'bill' }) {
-  const { c, act, user, toast } = useStore();
-  const purchase = c.P(pb);
-  const [f, setF] = useState({ type: defaultType, unit: unit || '', note: '', original: { shop: '', billNo: '', billDate: '', price: '', warrantyTill: '' }, warrantyTill: '' });
+/** Opens a file in a new tab (ID files are logged by the server). */
+function useOpenFile() {
+  const { toast } = useStore();
+  return async (d) => {
+    const w = window.open('', '_blank');
+    try {
+      const url = await openUrl(d.fileId, 3);
+      if (w) w.location.href = url;
+      else window.location.href = url;
+    } catch (e) {
+      w?.close();
+      toast(e.message, 'neg');
+    }
+  };
+}
+
+/**
+ * Adds files to a purchase, or — with `contact` — a seller's ID to their profile.
+ * Aadhaar photos go through the cover editor first.
+ */
+export function AddDocSheet({ pb, unit, contact, onClose, defaultType = 'bill' }) {
+  const { c, act, user, toast, saveNow } = useStore();
+  const purchase = pb ? c.P(pb) : null;
+  const owner = contact || purchase?.contact || '';
+  const [f, setF] = useState({ type: contact ? 'aadhaar_front' : defaultType, unit: unit || '', note: '', original: { shop: '', billNo: '', billDate: '', price: '', warrantyTill: '' }, warrantyTill: '' });
   const [files, setFiles] = useState([]);
-  const [busy, setBusy] = useState(false);
+  const [mask, setMask] = useState(null);
+  const [busy, setBusy] = useState('');
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const so = (o) => setF((x) => ({ ...x, original: { ...x.original, ...o } }));
+  const kyc = isKycType(f.type);
+  const aadhaar = AADHAAR_TYPES.includes(f.type);
+  const pick = async (list) => {
+    if (aadhaar) {
+      if (list[0].type === 'application/pdf') return toast('Take a photo or screenshot of the Aadhaar — a PDF cannot be covered', 'neg');
+      return setMask(list[0]);
+    }
+    setBusy('Preparing…');
+    for (const x of list.slice(0, 15)) {
+      try {
+        const ready = await prepareFile(x);
+        setFiles((l) => [...l, ready]);
+      } catch (e) {
+        toast(e.message, 'neg');
+      }
+    }
+    setBusy('');
+  };
   const save = async () => {
-    if (!files.length) return toast('Choose a photo or PDF', 'neg');
-    setBusy(true);
+    if (!files.length) return toast('Take a photo or choose a file', 'neg');
+    setBusy('Uploading…');
     try {
+      await saveNow();
       const up = [];
-      for (const file of files) {
-        const prepared = await prepareBill(file);
-        const saved = await api.uploadDoc({ pb, ...prepared });
-        localPreviews.set(saved.id, `data:${prepared.mime};base64,${prepared.data}`);
+      for (const [i, file] of files.entries()) {
+        setBusy(files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : 'Uploading…');
+        const saved = await uploadFile({ target: kyc ? { kind: 'kyc', contact: owner, pb } : { kind: 'purchase', pb }, type: f.type, file, masked: file.masked, onProgress: (p) => setBusy(`Uploading… ${Math.round(p * 100)}%`) });
+        if (file.url) localPreviews.set(saved.id, file.url);
         up.push(saved);
       }
       const ok = act(
-        (s) => up.forEach((file) => addDocument(s, { pb, unit: f.unit, type: f.type, file, note: f.note, original: f.original, warrantyTill: f.warrantyTill }, user)),
-        { action: 'Added purchase document', ref: pb, detail: `${DOC_TYPES[f.type]} · ${up.map((x) => x.name).join(', ')}${f.unit ? ` · ${c.U(f.unit)?.serial}` : ''}` },
-        `${up.length} file${up.length === 1 ? '' : 's'} saved`
+        (s) => up.forEach((file) => addDocument(s, { pb, contact: owner, unit: kyc ? '' : f.unit, type: f.type, file, note: f.note, original: f.original, warrantyTill: f.warrantyTill }, user)),
+        { action: kyc ? 'Added seller ID' : 'Added purchase document', ref: pb || c.C(owner).name, detail: `${DOC_TYPES[f.type]} · ${up.length} file${up.length === 1 ? '' : 's'}${f.unit && !kyc ? ` · ${c.U(f.unit)?.serial}` : ''}` },
+        `${up.length} file${up.length === 1 ? '' : 's'} saved in Google Drive`
       );
       if (ok) onClose();
     } catch (e) {
       toast(e.message, 'neg');
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
+  const types = contact ? KYC_TYPES.map((k) => [k, DOC_TYPES[k]]) : Object.entries(DOC_TYPES);
   return (
     <Sheet
       open
       onClose={onClose}
-      title={`Add document · ${pb}`}
+      title={contact ? `Add ID · ${c.C(contact).name}` : `Add document · ${pb}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={busy}>
-            {busy ? 'Uploading…' : 'Save'}
+          <Button onClick={save} disabled={!!busy || !files.length}>
+            {busy || 'Save'}
           </Button>
         </>
       }
     >
       <div className="grid gap-3">
         <Field label="Document type">
-          <Select value={f.type} onChange={(e) => set({ type: e.target.value })} options={Object.entries(DOC_TYPES)} />
+          <Select
+            value={f.type}
+            onChange={(e) => {
+              set({ type: e.target.value });
+              setFiles([]);
+            }}
+            options={types}
+          />
         </Field>
-        {f.type === 'seller_id' && <Callout tone="warn">Seller ID stays private — it is never shared with a dealer.</Callout>}
-        {purchase?.lines.length > 1 && (
+        {kyc && <Callout tone="warn">ID files stay private: only the owner, an admin and the CA can open them, every opening is logged, and they are never shared with a dealer.</Callout>}
+        {!kyc && purchase?.lines.length > 1 && (
           <Field label="For which unit">
             <Select value={f.unit} onChange={(e) => set({ unit: e.target.value })} options={[['', 'Whole purchase'], ...purchase.lines.map((u) => [u, `${c.uname(c.U(u))} · ${c.U(u)?.serial}`])]} />
           </Field>
         )}
-        <Field label="Photos or PDF" hint="Up to 10 files per purchase · photos are shrunk to about 1 MB">
-          <Input type="file" accept="image/*,application/pdf" capture="environment" multiple className="!py-2 text-[12px]" onChange={(e) => setFiles([...e.target.files].slice(0, 10))} />
-        </Field>
+        <FileButtons onFiles={pick} busy={!!busy} multiple={!aadhaar} accept={aadhaar ? 'image/*' : undefined} />
+        {files.length > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {files.map((x, i) => (
+              <li key={i} className="relative">
+                <span className="grid h-20 w-20 place-items-center overflow-hidden rounded-xl bg-surface2 ring-1 ring-line">{x.url ? <img src={x.url} alt="" className="h-full w-full object-cover" /> : <FileTextIcon className="h-7 w-7 text-muted" />}</span>
+                <button type="button" aria-label="Remove" className="absolute -right-1.5 -top-1.5 grid h-6 w-6 place-items-center rounded-full bg-ink text-surface" onClick={() => setFiles(files.filter((_, n) => n !== i))}>
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Hint>{contact ? 'Photos are shrunk before saving.' : 'Up to 15 files per purchase · photos about 300–500 KB, PDF up to 5 MB'}</Hint>
         {f.type === 'bill' && (
           <div className="grid grid-cols-2 gap-3 rounded-xl bg-surface2 p-3">
             <b className="col-span-2 text-[12.5px]">From the original bill (all optional)</b>
@@ -146,33 +209,109 @@ export function AddDocSheet({ pb, unit, onClose, defaultType = 'bill' }) {
           <Input value={f.note} onChange={(e) => set({ note: e.target.value })} />
         </Field>
       </div>
+      {mask && (
+        <MaskEditor
+          file={mask}
+          title={`${DOC_TYPES[f.type]} · cover the number`}
+          onCancel={() => setMask(null)}
+          onDone={(file) => {
+            setFiles([file]);
+            setMask(null);
+          }}
+        />
+      )}
     </Sheet>
+  );
+}
+
+/** Small "KYC on file ✓" / "ID missing" mark for a seller. */
+export function KycBadge({ contact }) {
+  const { c } = useStore();
+  if (!contact) return null;
+  const n = c.kycOf(contact).length;
+  if (n) return <Badge tone="ok">KYC on file ✓</Badge>;
+  const k = c.C(contact);
+  return <Badge tone="warn">{k.idno || k.pan ? 'ID number only' : 'No seller ID'}</Badge>;
+}
+
+/** Seller's ID on their profile: files, last digits, add / open / replace. */
+export function KycCard({ contact, pb, compact }) {
+  const { c, user, toast } = useStore();
+  const change = useChange();
+  const open = useOpenFile();
+  const [add, setAdd] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const k = c.C(contact);
+  const docs = c.kycOf(contact);
+  const mayOpen = canOpenKyc(user);
+  return (
+    <div className="flex flex-col gap-2.5 rounded-2xl border border-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <BadgeCheckIcon className={cx('h-5 w-5', docs.length ? 'text-ok' : 'text-warn')} />
+        <b className="text-[13.5px]">Seller ID (KYC)</b>
+        <KycBadge contact={contact} />
+        <Button size="sm" variant="soft" icon={CameraIcon} className="ml-auto" onClick={() => setAdd(true)}>
+          Add ID
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12.5px]">
+        <span>
+          <span className="text-muted">Aadhaar / ID</span> <b className="font-mono">{maskId(k.idno) || '—'}</b>
+        </span>
+        <span>
+          <span className="text-muted">PAN</span> <b className="font-mono">{showPan(k.pan, user) || '—'}</b>
+        </span>
+      </div>
+      {docs.length > 0 && (
+        <ul className={cx('grid grid-cols-1 gap-2', !compact && 'sm:grid-cols-2')}>
+          {docs.map((d) => (
+            <li key={d.id} className="flex min-w-0 items-center gap-2.5 rounded-xl bg-surface2 px-3 py-2 text-[12.5px]">
+              <LockIcon className="h-4 w-4 shrink-0 text-muted" />
+              <span className="min-w-0 flex-1">
+                <b className="block">{DOC_TYPES[d.type] || 'Seller ID'}</b>
+                <span className="text-[11.5px] text-muted">
+                  {d.byName} · {fmtDateTime(d.at)}
+                </span>
+                {AADHAAR_TYPES.includes(d.type) && d.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
+              </span>
+              {mayOpen && (
+                <>
+                  <Button size="icon-sm" variant="ghost" icon={ExternalLinkIcon} aria-label="Open ID file" onClick={() => open(d)} />
+                  <Button size="icon-sm" variant="ghost" icon={DownloadIcon} aria-label="Download ID file" onClick={() => downloadFile(d.fileId).catch((e) => toast(e.message, 'neg'))} />
+                </>
+              )}
+              <Button size="icon-sm" variant="ghost" className="text-neg" icon={Trash2Icon} aria-label="Remove ID file" onClick={() => setRemoving(d)} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {!mayOpen && docs.length > 0 && <Hint>Only the owner, an admin and the CA can open ID files.</Hint>}
+      {add && <AddDocSheet contact={contact} pb={pb} onClose={() => setAdd(false)} />}
+      <PromptDialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        title="Remove this ID file?"
+        label="Reason (an admin approves removals)"
+        okText="Remove"
+        tone="danger"
+        onOk={(reason) => change('removeDocument', { id: removing.id, reason }, { ref: k.name, okMessage: 'ID file removed' }) && setRemoving(null)}
+      />
+    </div>
   );
 }
 
 /** Documents of a purchase (or of one unit of it) with add / open / remove and bill status. */
 export function DocsPanel({ pb, unit, compact }) {
-  const { c, act, user, toast } = useStore();
+  const { c, act, user } = useStore();
   const change = useChange();
   const [add, setAdd] = useState(false);
   const [removing, setRemoving] = useState(null);
-  const docs = c.docsOf(pb, unit);
+  const docs = c.docsOf(pb, unit).filter((d) => !isKycType(d.type));
+  const openFile = useOpenFile();
   const purchase = c.P(pb);
   const units = (unit ? [unit] : purchase?.lines || []).map((u) => c.U(u)).filter(Boolean);
   const canAdd = !!purchase?.contact || ['owner', 'admin', 'accountant', 'ops'].includes(user.role);
-  const open = async (d) => {
-    const w = window.open('', '_blank');
-    try {
-      const url = await openUrl(d.fileId, 3);
-      if (w) {
-        if (url.startsWith('data:')) w.document.write(`<title>${DOC_TYPES[d.type]}</title><img src="${url}" style="max-width:100%">`);
-        else w.location.href = url;
-      }
-    } catch (e) {
-      w?.close();
-      toast(e.message, 'neg');
-    }
-  };
+  const open = openFile;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -231,6 +370,7 @@ export function DocsPanel({ pb, unit, compact }) {
       ) : (
         <Hint>No files yet. Add the seller&apos;s original bill, warranty card and condition photos — any time, even weeks later.</Hint>
       )}
+      {purchase?.contact && <KycCard contact={purchase.contact} pb={pb} compact={compact} />}
       {add && <AddDocSheet pb={pb} unit={unit} onClose={() => setAdd(false)} />}
       <PromptDialog
         open={!!removing}
@@ -289,7 +429,7 @@ export function ShareDocsSheet({ unitIds, phone, title, onClose }) {
               ]}
             />
           </Field>
-          <Hint>Seller ID (Aadhaar) is never included. The dealer can only view the files.</Hint>
+          <Hint>Only the bill, warranty card and product photos can be shared. Seller ID is never included.</Hint>
           {!link ? (
             <Button icon={Share2Icon} disabled={busy || !uniq.some((d) => pick[d.id])} onClick={make}>
               {busy ? 'Making the link…' : 'Make view-only link'}
@@ -306,7 +446,7 @@ export function ShareDocsSheet({ unitIds, phone, title, onClose }) {
           )}
         </div>
       ) : (
-        <Callout tone="warn">No shareable file (bill, warranty card, product photo, box sticker) on {unitIds.length === 1 ? 'this unit' : 'these units'} yet.</Callout>
+        <Callout tone="warn">No shareable file (bill, warranty card, product photo) on {unitIds.length === 1 ? 'this unit' : 'these units'} yet.</Callout>
       )}
     </Sheet>
   );

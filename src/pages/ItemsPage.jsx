@@ -10,14 +10,15 @@ import {
   Input,
   Modal,
   PageHeader,
+  PromptDialog,
   SearchInput,
   Select,
   Sheet,
   Tabs,
   Textarea,
 } from '../components/ui.jsx';
-import { can } from '../lib/access.js';
-import { addItem, importItems, setBrandCode } from '../lib/actions.js';
+import { can, isAdmin } from '../lib/access.js';
+import { addItem, deleteRecord, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
 import { BRAND_CODES, CATEGORIES, brandCode, categoryOf, makeSku } from '../lib/catalog.js';
 import { inr } from '../lib/format.js';
 import { downloadCsv, textMatch } from '../lib/hooks.js';
@@ -323,7 +324,8 @@ function BrandCodes() {
   );
 }
 export function ItemsPage() {
-  let { S, c: t, user } = useStore();
+  let { S, c: t, user, act } = useStore();
+  let [removing, setRemoving] = useState(null);
   let [r, i] = useState('');
   let [a, o] = useState('');
   let [s, c] = useState(undefined);
@@ -333,8 +335,9 @@ export function ItemsPage() {
   let m = (t) =>
     S.units.filter((e) => e.item === t && (e.status === 'in_stock' || e.status === 'at_dealer')).length;
   let h = (t) => S.units.filter((e) => e.item === t && e.status === 'sold').length;
+  let gone = S.items.filter((e) => e.deleted);
   let g = S.items
-    .filter((e) => (!a || e.cat === a) && textMatch(r, [e.sku, e.brand, e.model, e.cat, e.hsn]))
+    .filter((e) => (d === 'deleted' ? e.deleted : !e.deleted) && (!a || e.cat === a) && textMatch(r, [e.sku, e.brand, e.model, e.cat, e.hsn]))
     .sort((e, t) => e.cat.localeCompare(t.cat) || e.sku.localeCompare(t.sku));
   return (
     <>
@@ -383,8 +386,9 @@ export function ItemsPage() {
         value={d}
         onChange={f}
         items={[
-          ['items', 'Items', S.items.length],
+          ['items', 'Items', S.items.length - gone.length],
           ['brands', 'Brand codes'],
+          ...(gone.length ? [['deleted', 'Deleted', gone.length]] : []),
         ]}
       />
       {d === 'brands' ? (
@@ -408,7 +412,7 @@ export function ItemsPage() {
             </div>
             <DataTable
               rows={g}
-              onRow={(e) => p && c(e)}
+              onRow={(e) => p && !e.deleted && c(e)}
               columns={[
                 {
                   key: 'sku',
@@ -461,6 +465,24 @@ export function ItemsPage() {
                     return n ? inr(n.u.price) : '—';
                   },
                 },
+                {
+                  key: 'x',
+                  label: '',
+                  render: (e) =>
+                    isAdmin(user) && (
+                      <span className="flex justify-end" onClick={(x) => x.stopPropagation()}>
+                        {e.deleted ? (
+                          <Button size="sm" variant="secondary" onClick={() => act((n) => restoreRecord(n, { collection: 'items', id: e.id }), { action: 'Restored item', ref: e.sku }, 'Item restored')}>
+                            Restore
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="ghost" className="text-neg" onClick={() => setRemoving(e)}>
+                            Delete
+                          </Button>
+                        )}
+                      </span>
+                    ),
+                },
               ]}
               footMobile={`${g.length} items`}
             />
@@ -472,6 +494,16 @@ export function ItemsPage() {
         </Card>
       )}
       {s !== undefined && <ItemForm item={s} onClose={() => c(undefined)} />}
+      <PromptDialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        title={`Delete ${removing?.sku}?`}
+        label="Reason"
+        okText="Delete"
+        tone="danger"
+        hint="Not possible while units of this item are in stock. It can be restored."
+        onOk={(reason) => act((n) => deleteRecord(n, { collection: 'items', id: removing.id, reason }, user), { action: 'Deleted item', ref: removing.sku, detail: reason }, 'Item deleted') && setRemoving(null)}
+      />
       {l && <ItemImport onClose={() => u(false)} />}
     </>
   );

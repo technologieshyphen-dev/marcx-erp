@@ -1,13 +1,24 @@
 // ERP data repository on top of a storage backend.
 // Layout: "meta" document { version, settings, n, ack, rev, collections[], updatedAt, updatedBy }
 //         plus one document per collection holding an array of records with a string `id`.
+//
+// Saving (data safety): the meta document names a reserved "slot" for the next save. A save first creates
+// the slot file — Google Drive lets only one request do that — and only then writes. Everyone else waits,
+// loads the newer data and applies their change again, so nothing is overwritten and no bill number is
+// given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
+import crypto from 'node:crypto';
 import { isAdmin } from '../src/lib/access.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
+import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
 import { authorizeOp, authorizeSettings, mergeHidden, redactFor } from './policy.js';
 import { assertDocName } from './storage.js';
 
 const META = 'meta';
 const META_KEYS = ['version', 'settings', 'n', 'ack'];
+const RESERVED = new Set([META, 'auth', 'system']);
+const WAIT_MS = 45_000; // a save that has not finished after this long is taken over
+const BUDGET_MS = 24_000; // give up (the browser tries again) before the server's own time limit
+const KEEP_BATCHES = 80;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const setupRequired = () => Object.assign(new Error('The company is not set up yet.'), { status: 409, code: 'setup_required' });
 
@@ -29,6 +40,60 @@ export function sanitize(state, user) {
   return redactFor(state, user);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const conflict = (message) => Object.assign(new Error(message), { status: 409, code: 'conflict' });
+
+// Saves inside one server process queue up here, so they rarely have to compete for a slot.
+let queue = Promise.resolve();
+const inOrder = (fn) => {
+  const run = queue.then(fn, fn);
+  queue = run.then(
+    () => null,
+    () => null
+  );
+  return run;
+};
+
+/** Fields where the latest value simply wins when two devices write them together. */
+const LAST_WINS = new Set(['lastLogin', 'updatedAt', 'updatedBy']);
+
+/** Puts two people's changes to one field together, or returns undefined when that is not possible. */
+function mergeField(key, base, current, wanted) {
+  if (same(current, base) || same(current, wanted)) return { value: wanted };
+  if (LAST_WINS.has(key)) return { value: wanted };
+  if (Array.isArray(current) && Array.isArray(wanted)) {
+    const b = Array.isArray(base) ? base : [];
+    const grows = (list) => list.length >= b.length && b.every((x, i) => same(x, list[i]));
+    if (grows(current) && grows(wanted)) return { value: [...current, ...wanted.slice(b.length)] };
+    if (key === 'types') return { value: [...new Set([...current, ...wanted])] };
+  }
+  return undefined;
+}
+
+const NAMES = { units: 'Unit', contacts: 'Contact', sales: 'Invoice', purchases: 'Purchase', pay: 'Payment', receipts: 'Receipt', notes: 'Note', items: 'Item', users: 'Login', expenses: 'Expense', settings: 'Settings' };
+
+/** Applies one browser's changed fields on top of the stored record. */
+function mergeRecord(collection, existing, op) {
+  if (!op.was || !existing) return op.record;
+  const out = { ...existing };
+  for (const key of Object.keys(op.was)) {
+    const wanted = op.record[key];
+    const m = mergeField(key, op.was[key], existing[key] ?? null, wanted ?? null);
+    if (!m) {
+      if (collection === 'units' && key === 'status') throw conflict(`${existing.serial || existing.id} was just changed by someone else (now ${String(existing.status).replace('_', ' ')}${existing.sale ? ` on ${existing.sale}` : ''}). Check the stock and try again.`);
+      if (collection === 'units' && ['sale', 'dealer', 'location'].includes(key)) throw conflict(`${existing.serial || existing.id} was just moved or sold by someone else. Check the stock and try again.`);
+      throw conflict(`${NAMES[collection] || 'Record'} ${existing.name || existing.id} was changed by someone else at the same moment. The latest copy is loaded — please do your change again.`);
+    }
+    if (wanted === undefined) delete out[key];
+    else out[key] = key in op.record && m.value === wanted ? wanted : m.value;
+  }
+  out.id = existing.id;
+  return out;
+}
+
+const refKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
 export class Repo {
   constructor(storage, { onChange } = {}) {
     this.storage = storage;
@@ -39,44 +104,126 @@ export class Repo {
     return this.storage.read(META);
   }
 
-  /** Writes a complete state (seed, reset or import). */
+  /**
+   * One safe save. `prepare(meta)` works out the change from the stored data and returns
+   *   { writes: { collection: rows }, next: metaDocument, ops, result } — or { result } when nothing changes.
+   * It runs again from the newest data whenever someone else saved first.
+   */
+  async commit(by, prepare) {
+    return inOrder(async () => {
+      const started = Date.now();
+      for (;;) {
+        let meta = await this.meta();
+        if (!meta) throw setupRequired();
+        if (!meta.slot) meta = await this.#openSlots(meta);
+        const plan = await prepare(meta);
+        if (!plan.writes && !plan.next) return plan.result;
+        const next = { ...(plan.next || meta), rev: (meta.rev || 0) + 1, slot: await this.storage.newSlot(), updatedAt: new Date().toISOString(), updatedBy: by };
+        const claim = await this.storage.claimSlot(meta.slot, { token: crypto.randomUUID(), rev: next.rev, at: Date.now(), by, ops: plan.ops || null, docs: plan.full ? plan.writes : null, next });
+        if (claim.ok) {
+          await Promise.all(Object.entries(plan.writes || {}).map(([name, rows]) => this.storage.write(name, rows)));
+          await this.storage.write(META, next);
+          this.onChange(this, Object.keys(plan.writes || {}), plan.ops || []);
+          return typeof plan.result === 'function' ? plan.result(next) : plan.result;
+        }
+        if (claim.bad) {
+          // The reserved id cannot be used (another Google account was connected): reserve a new one.
+          await this.storage.write(META, { ...meta, slot: await this.storage.newSlot() });
+          continue;
+        }
+        await this.#waitFor(meta, claim.journal, started);
+      }
+    });
+  }
+
+  async #openSlots(meta) {
+    await this.storage.write(META, { ...meta, slot: await this.storage.newSlot() });
+    await sleep(this.storage.kind === 'drive' ? 900 : 20);
+    return this.meta();
+  }
+
+  /** Waits until the save that holds the slot is finished; finishes it from its journal if it died. */
+  async #waitFor(meta, journal, started) {
+    const taken = journal?.at || Date.now();
+    for (let i = 0; ; i++) {
+      await sleep(Math.min(250 + i * 150, 1200) + Math.random() * 150);
+      const now = await this.meta();
+      if ((now?.rev || 0) > (meta.rev || 0) || now?.slot !== meta.slot) return;
+      if (journal && Date.now() - taken > WAIT_MS) return this.#finish(journal);
+      if (!journal) journal = await this.storage.readSlot(meta.slot);
+      if (Date.now() - started > BUDGET_MS) throw Object.assign(new Error('Someone else is saving right now — your change will be sent again in a moment.'), { status: 503, code: 'busy' });
+    }
+  }
+
+  async #finish(journal) {
+    if (journal.docs) await Promise.all(Object.entries(journal.docs).map(([name, rows]) => this.storage.write(name, rows)));
+    else {
+      const ops = journal.ops || [];
+      const names = [...new Set(ops.map((o) => o.collection))];
+      const docs = await this.storage.readMany(names);
+      for (const name of names) {
+        const rows = Array.isArray(docs[name]) ? docs[name] : [];
+        ops.filter((o) => o.collection === name).forEach((o) => putRow(rows, o));
+        await this.storage.write(name, rows);
+      }
+    }
+    await this.storage.write(META, journal.next);
+    this.onChange(this, [], []);
+  }
+
+  /** Writes a complete state (first set-up, restored backup or upgrade). */
   async writeState(state, by = 'System') {
     const { meta, collections } = splitState(state);
-    const prev = await this.meta();
     Object.keys(collections).forEach(assertDocName);
+    const prepare = async (prev) => ({
+      writes: collections,
+      full: true,
+      next: { ...meta, collections: Object.keys(collections), batches: prev?.batches || [] },
+      result: (next) => next,
+    });
+    if (await this.meta()) return this.commit(by, prepare);
+    const plan = await prepare(null);
     await Promise.all(Object.entries(collections).map(([name, rows]) => this.storage.write(name, rows)));
-    const next = {
-      ...meta,
-      rev: (prev?.rev || 0) + 1,
-      collections: Object.keys(collections),
-      updatedAt: new Date().toISOString(),
-      updatedBy: by,
-    };
+    const next = { ...plan.next, rev: 1, slot: await this.storage.newSlot(), updatedAt: new Date().toISOString(), updatedBy: by };
     await this.storage.write(META, next);
-    this.onChange(this);
+    this.onChange(this, Object.keys(collections), []);
     return next;
+  }
+
+  async #stateFrom(meta) {
+    const docs = await this.storage.readMany(meta.collections || []);
+    const state = {};
+    for (const k of META_KEYS) if (k in meta) state[k] = meta[k];
+    for (const name of meta.collections || []) state[name] = docs[name] || [];
+    return state;
   }
 
   /** Loads the full state. Throws 409 setup_required before the first-run setup. */
   async loadState() {
     const meta = await this.meta();
     if (!meta) throw setupRequired();
-    const docs = await this.storage.readMany(meta.collections || []);
-    const state = {};
-    for (const k of META_KEYS) if (k in meta) state[k] = meta[k];
-    for (const name of meta.collections || []) state[name] = docs[name] || [];
-    if ((state.version || 0) < DATA_VERSION) {
-      // One-time upgrade of an older book (kept as a backup copy first).
-      if (this.storage.saveFile) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        await this.storage
-          .saveFile('backup', `before-upgrade-v${state.version || 0}-${stamp}.json`, JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, data: state }), 'application/json')
-          .catch(() => null);
-      }
-      const next = await this.writeState(migrate(structuredClone(state)), 'System (upgrade)');
-      return this.loadState().then((r) => ({ ...r, rev: next.rev }));
+    if ((meta.version || 0) < DATA_VERSION) {
+      await this.#upgrade();
+      return this.loadState();
     }
-    return { state, rev: meta.rev || 0, updatedAt: meta.updatedAt, updatedBy: meta.updatedBy };
+    return { state: await this.#stateFrom(meta), rev: meta.rev || 0, updatedAt: meta.updatedAt, updatedBy: meta.updatedBy };
+  }
+
+  /** One-time upgrade of an older book. A backup copy is saved first. */
+  async #upgrade() {
+    let backed = false;
+    await this.commit('System (upgrade)', async (meta) => {
+      if ((meta.version || 0) >= DATA_VERSION) return { result: null };
+      const state = await this.#stateFrom(meta);
+      if (!backed) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        await this.storage.saveFile('backup', `before-upgrade-v${state.version || 0}-${stamp}.json`, JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, data: state }), 'application/json');
+        backed = true;
+      }
+      const { meta: m, collections } = splitState(migrate(structuredClone(state)));
+      return { writes: collections, full: true, next: { ...m, collections: Object.keys(collections), batches: meta.batches || [] }, result: null };
+    });
+    await this.storage.tidy?.().catch((e) => console.error('[tidy]', e.message));
   }
 
   async users() {
@@ -89,87 +236,117 @@ export class Repo {
     return users.find((u) => [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle));
   }
 
+  /** Adds a line to the audit log from the server itself (opened ID files, backups …). */
+  async log(user, action, ref = '', detail = '') {
+    const id = `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const record = { id, at: new Date().toISOString(), user: user?.name || 'System', action, ref, detail };
+    return this.applyOps(user || { id: 'system', name: 'System', role: 'owner' }, [{ op: 'create', collection: 'audit', id, index: 0, record }]);
+  }
+
   /**
    * Applies a batch of record operations.
-   * ops: [{ op: 'create'|'update'|'delete', collection, id, record?, index? }]
-   * metaPatch: { settings?, n?, ack?, version? }
+   * ops: [{ op: 'create'|'update'|'delete', collection, id, record?, index?, was? }]
+   * metaPatch: { settings?, n?, ack?, version?, nWas?, settingsWas? }
+   * batch: id of this batch — the same batch sent twice (lost answer) is applied once.
+   * → { rev, changed, renamed? }  renamed = number shifts the browser must apply to its own copy.
    */
-  async applyOps(user, ops = [], metaPatch = {}) {
+  async applyOps(user, ops = [], metaPatch = {}, batch = '') {
     if (!Array.isArray(ops)) throw httpError(400, 'ops must be an array');
-    const meta = await this.meta();
-    if (!meta) throw setupRequired();
-    const byCollection = new Map();
     for (const op of ops) {
       if (!op || typeof op !== 'object') throw httpError(400, 'Invalid operation');
       if (!['create', 'update', 'delete'].includes(op.op)) throw httpError(400, `Unknown op "${op.op}"`);
       assertDocName(op.collection);
-      if (op.collection === META || op.collection === 'auth') throw httpError(400, 'Reserved collection name');
+      if (RESERVED.has(op.collection)) throw httpError(400, 'Reserved collection name');
       const id = op.id ?? op.record?.id;
       if (typeof id !== 'string' || !id) throw httpError(400, 'Every record needs a string id');
       if (op.op !== 'delete' && (!op.record || typeof op.record !== 'object' || Array.isArray(op.record))) throw httpError(400, 'record must be an object');
       if (!user) throw httpError(401, 'Sign in first');
-      if (!byCollection.has(op.collection)) byCollection.set(op.collection, []);
-      byCollection.get(op.collection).push({ ...op, id });
     }
-    const metaChanges = this.authorizeMeta(user, metaPatch, meta);
-    if (!byCollection.size && !metaChanges) return { rev: meta.rev || 0, changed: 0 };
+    return this.commit(user?.name || 'System', async (meta) => {
+      const done = batch && (meta.batches || []).find((b) => b.id === batch);
+      if (done) return { result: { rev: meta.rev || 0, changed: 0, again: true, ...(done.renamed ? { renamed: done.renamed } : {}) } };
 
-    const names = [...byCollection.keys()];
-    const docs = await this.storage.readMany(names);
-    // Check every operation against the stored record before anything is written.
-    for (const name of names) {
-      const rows = Array.isArray(docs[name]) ? docs[name] : [];
-      const seen = new Map(rows.map((r) => [r?.id, r]));
-      for (const op of byCollection.get(name)) {
-        const existing = seen.get(op.id) || null;
-        authorizeOp(user, op, existing);
-        if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
-        if (op.op === 'create' && existing && !isAdmin(user)) op.op = 'update';
-        if (op.op !== 'delete') seen.set(op.id, op.record);
+      // 1 · bill numbers: shift the ones this browser gave if the counters have moved on meanwhile.
+      const shifts = metaPatch?.nWas ? shiftsFor(metaPatch.nWas, metaPatch.n, meta.n) : {};
+      const byCollection = new Map();
+      for (const raw of ops) {
+        const id = raw.id ?? raw.record?.id;
+        const op = hasShifts(shifts) ? { ...raw, id: renameText(id, shifts), record: raw.record && renameDeep(raw.record, shifts) } : { ...raw, id };
+        if (op.record) op.record = { ...op.record, id: op.id };
+        if (!byCollection.has(op.collection)) byCollection.set(op.collection, []);
+        byCollection.get(op.collection).push(op);
       }
-    }
-    let changed = 0;
-    const writes = [];
-    for (const name of names) {
-      const rows = Array.isArray(docs[name]) ? docs[name] : [];
-      for (const op of byCollection.get(name)) {
-        const at = rows.findIndex((r) => r && r.id === op.id);
-        if (op.op === 'delete') {
-          if (at >= 0) rows.splice(at, 1), changed++;
-          continue;
-        }
-        const record = { ...op.record, id: op.id };
-        if (at >= 0) {
+      const metaChanges = this.authorizeMeta(user, metaPatch, meta);
+      if (!byCollection.size && !metaChanges) return { result: { rev: meta.rev || 0, changed: 0 } };
+
+      // 2 · every operation is checked against the stored record before anything is written.
+      const names = [...byCollection.keys()];
+      const docs = await this.storage.readMany(names);
+      const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
+      if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
+      const writes = {};
+      const applied = [];
+      for (const name of names) {
+        const rows = Array.isArray(docs[name]) ? docs[name] : [];
+        const at = new Map(rows.map((r) => [r?.id, r]));
+        for (const op of byCollection.get(name)) {
+          const existing = at.get(op.id) || null;
+          if (op.op === 'create' && existing) {
+            if (same(existing, op.record)) continue; // the same record again
+            if (isAdmin(user) && !metaPatch?.nWas) op.op = 'update';
+            else throw conflict(`${op.id} already exists — the latest copy is loaded, please try again.`);
+          }
+          if (op.op === 'update' && !existing && op.was) throw conflict(`${op.id} is no longer there. The latest copy is loaded.`);
+          if (op.op === 'update' && existing) op.record = mergeRecord(name, existing, op);
+          authorizeOp(user, op, existing);
+          if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
           // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
-          if (name === 'users' && !('pass' in op.record) && rows[at].pass) record.pass = rows[at].pass;
-          rows[at] = record;
-        } else {
-          const index = Number.isInteger(op.index) ? Math.max(0, Math.min(op.index, rows.length)) : rows.length;
-          rows.splice(index, 0, record);
+          if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
+          if (op.op === 'create') checkUnique(name, op.record, rows);
+          const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };
+          putRow(rows, row);
+          if (op.op === 'delete') at.delete(op.id);
+          else at.set(op.id, op.record);
+          applied.push(row);
         }
-        changed++;
+        writes[name] = rows;
       }
-      writes.push(this.storage.write(name, rows));
-    }
-    await Promise.all(writes);
-    const next = { ...meta };
-    if (metaChanges) {
-      if (metaChanges.settings) next.settings = metaChanges.settings;
-      if (metaChanges.ack !== undefined) next.ack = metaChanges.ack;
-      if (metaChanges.version !== undefined) next.version = metaChanges.version;
-      if (metaChanges.n) {
-        // Document counters only move forward, even when two people save at the same time.
-        next.n = { ...(meta.n || {}) };
-        for (const [k, v] of Object.entries(metaChanges.n)) next.n[k] = Math.max(Number(next.n[k]) || 0, Number(v) || 0);
+
+      // 3 · counters, settings and the meta document.
+      const next = { ...meta };
+      if (metaChanges) {
+        if (metaChanges.settings) next.settings = metaChanges.settings;
+        if (metaChanges.ack !== undefined) next.ack = metaChanges.ack;
+        if (metaChanges.version !== undefined) next.version = metaChanges.version;
+        if (metaChanges.n) {
+          // Counters only move forward.
+          next.n = { ...(meta.n || {}) };
+          for (const [k, v] of Object.entries(metaChanges.n)) next.n[k] = Math.max(Number(next.n[k]) || 0, (Number(v) || 0) + (shifts[k]?.by || 0));
+        }
+      }
+      next.collections = [...new Set([...(meta.collections || []), ...names])];
+      const renamed = hasShifts(shifts) ? shifts : undefined;
+      if (batch) next.batches = [...(meta.batches || []), { id: batch, renamed }].slice(-KEEP_BATCHES);
+      return { writes, next, ops: applied, result: (n) => ({ rev: n.rev, changed: applied.length + (metaChanges ? 1 : 0), ...(renamed ? { renamed } : {}) }) };
+    });
+  }
+
+  /** A sale below cost + minimum profit can only be posted by an admin — also for logins that do not see costs. */
+  async #checkFloor(sales, settings, units) {
+    const min = +settings.minProfit || 0;
+    if (min <= 0) return;
+    const more = await this.storage.readMany([...(units ? [] : ['units']), 'jobs']);
+    const stock = new Map((units || more.units || []).map((u) => [u.id, u]));
+    const repair = {};
+    for (const j of more.jobs || []) if (j.status === 'Done') repair[j.unit] = (repair[j.unit] || 0) + (+j.cost || 0);
+    for (const op of sales) {
+      for (const l of op.record.lines || []) {
+        const u = stock.get(l.unit);
+        if (!u) continue;
+        const price = op.record.tax === 'full' ? (l.base ?? l.price / 1.18) : +l.price;
+        if (price < (+u.price || 0) + (repair[u.id] || 0) + min - 0.5) throw httpError(403, `${u.serial}: the price is below the minimum — use “Send for approval” (Hawas or Rifan)`);
       }
     }
-    next.collections = [...new Set([...(meta.collections || []), ...names])];
-    next.rev = (meta.rev || 0) + 1;
-    next.updatedAt = new Date().toISOString();
-    next.updatedBy = user?.name || 'System';
-    await this.storage.write(META, next);
-    this.onChange(this);
-    return { rev: next.rev, changed: changed + (metaChanges ? 1 : 0) };
   }
 
   authorizeMeta(user, patch, meta = {}) {
@@ -184,10 +361,42 @@ export class Repo {
     }
     if (out.settings) {
       authorizeSettings(user, meta.settings || {}, out.settings);
+      const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.
-      if (!isAdmin(user)) out.settings = { ...(meta.settings || {}), brandCodes: out.settings.brandCodes ?? meta.settings?.brandCodes };
+      if (!isAdmin(user)) out.settings = { ...current, brandCodes: { ...(current.brandCodes || {}), ...(out.settings.brandCodes || {}) } };
+      else if (patch.settingsWas) {
+        // Only what this admin changed; settings another admin saved meanwhile stay.
+        const merged = { ...current };
+        for (const k of new Set([...Object.keys(patch.settingsWas), ...Object.keys(out.settings)])) {
+          if (same(patch.settingsWas[k], out.settings[k])) continue;
+          if (out.settings[k] === undefined) delete merged[k];
+          else merged[k] = out.settings[k];
+        }
+        out.settings = merged;
+      }
     }
     if (out.version !== undefined && !isAdmin(user)) delete out.version;
     return Object.keys(out).length ? out : null;
+  }
+}
+
+/** Puts one applied operation into a list of rows (also used to finish an interrupted save). */
+function putRow(rows, op) {
+  const at = rows.findIndex((r) => r && r.id === op.id);
+  if (op.op === 'delete') {
+    if (at >= 0) rows.splice(at, 1);
+  } else if (at >= 0) rows[at] = op.record;
+  else rows.splice(Number.isInteger(op.index) ? Math.max(0, Math.min(op.index, rows.length)) : rows.length, 0, op.record);
+}
+
+/** Things two people must not enter twice, even in the same second. */
+function checkUnique(name, record, rows) {
+  if (name === 'units' && record.serial) {
+    const twin = rows.find((r) => r.id !== record.id && String(r.serial).toUpperCase() === String(record.serial).toUpperCase());
+    if (twin) throw conflict(`Serial / IMEI ${record.serial} is already in the system (${twin.pb})`);
+  }
+  if (name === 'receipts' && refKey(record.utr).length >= 6) {
+    const twin = rows.find((r) => r.id !== record.id && r.status !== 'cancelled' && refKey(r.utr) === refKey(record.utr));
+    if (twin) throw conflict(`This payment is already entered on ${twin.id}`);
   }
 }

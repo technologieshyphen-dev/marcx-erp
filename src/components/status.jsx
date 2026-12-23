@@ -65,7 +65,7 @@ const PAY_TONES = {
   Cancelled: 'muted',
 };
 export function PayStatus({ status }) {
-  return <Badge tone={PAY_TONES[status] || 'neg'}>{status}</Badge>;
+  return <Badge tone={PAY_TONES[status] || 'neg'}>{status === 'Unpaid' ? 'Payment due' : status}</Badge>;
 }
 export function PurchaseStatus({ pb }) {
   if (pb.status === 'cancelled') {
@@ -85,7 +85,7 @@ export function PurchaseStatus({ pb }) {
   );
 }
 export const TAX_LABELS = {
-  margin: 'Tax invoice · margin scheme',
-  full: 'Tax invoice · full value',
-  bos: 'Bill of supply',
+  margin: 'GST bill · margin scheme',
+  full: 'GST bill · full price + 18%',
+  bos: 'Normal bill',
 };

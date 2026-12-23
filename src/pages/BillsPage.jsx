@@ -1,7 +1,8 @@
 import { BellPlusIcon, CameraIcon, FileCheckIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { AddDocSheet, BillBadge } from '../components/documents.jsx';
+import { AddDocSheet, BillBadge, KycBadge } from '../components/documents.jsx';
+import { inr } from '../lib/format.js';
 import { Button, Card, DataTable, PageHeader, SearchInput, Select, Stat, Tabs } from '../components/ui.jsx';
 import { isAdmin, teamsOf } from '../lib/access.js';
 import { addFollowup, setBillStatus } from '../lib/actions.js';
@@ -23,12 +24,23 @@ export function BillsPage() {
   const [q, setQ] = useState('');
   const [team, setTeam] = useState('');
   const [adding, setAdding] = useState(null);
+  const [kyc, setKyc] = useState(null);
   const units = S.units
     .filter((u) => !['returned', 'sent_back'].includes(u.status))
     .filter((u) => c.P(u.pb)?.contact !== '' || isAdmin(user))
     .filter((u) => !team || c.P(u.pb)?.team === team);
   const by = (st) => units.filter((u) => c.billStatusOf(u) === st);
-  const rows = (tab === 'all' ? units : by(tab)).filter((u) => {
+  // The same count as the Stock room and the dashboard: units still with us. Sold ones are shown apart.
+  const withUs = (u) => ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status);
+  const pendingHere = by('pending').filter(withUs);
+  const pendingSold = by('pending').filter((u) => !withUs(u));
+  const noId = c
+    .purchases()
+    .filter((p) => p.contact && !c.kycOf(p.contact).length && (!team || p.team === team))
+    .filter((p) => textMatch(q, [p.id, c.C(p.contact).name, c.C(p.contact).phone, c.staffName(p.staff)]))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const idByStaff = Object.entries(noId.reduce((m, p) => ({ ...m, [p.staff]: (m[p.staff] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
+  const rows = (tab === 'all' ? units : tab === 'pending' ? pendingHere : tab === 'sold' ? pendingSold : by(tab)).filter((u) => {
     const pb = c.P(u.pb);
     const ob = c.originalBill(u);
     return textMatch(q, [u.serial, u.id, c.uname(u), pb?.id, c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
@@ -44,12 +56,12 @@ export function BillsPage() {
   };
   return (
     <>
-      <PageHeader title="Seller bills" sub="The customer's original bill (shop / Amazon / Flipkart invoice, warranty card) for every unit we buy — dealers ask for it when we sell." />
+      <PageHeader title="Seller bills & ID" sub="The customer's original bill (shop / Amazon / Flipkart invoice, warranty card) for every unit we buy — dealers ask for it when we sell." />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Bill pending" value={by('pending').length} tone="warn" onClick={() => setTab('pending')} />
+        <Stat label="In stock without bill" value={pendingHere.length} sub={pendingSold.length ? `+ ${pendingSold.length} already sold` : ''} tone="warn" onClick={() => setTab('pending')} />
         <Stat label="Bill received" value={by('received').length} tone="ok" onClick={() => setTab('received')} />
         <Stat label="Seller has no bill" value={by('none').length} onClick={() => setTab('none')} />
-        <Stat label="Open reminders" value={open.length} onClick={() => nav('/followups')} />
+        <Stat label="Purchases without seller ID" value={noId.length} tone={noId.length ? 'neg' : 'ok'} sub={`${open.length} open reminders`} onClick={() => setTab('kyc')} />
       </div>
       <Card>
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -57,15 +69,58 @@ export function BillsPage() {
             value={tab}
             onChange={setTab}
             items={[
-              ['pending', 'Bill pending', by('pending').length, 'neg'],
+              ['pending', 'In stock without bill', pendingHere.length, 'neg'],
+              ...(pendingSold.length ? [['sold', 'Sold without bill', pendingSold.length]] : []),
               ['none', 'No bill', by('none').length],
               ['received', 'Received', by('received').length],
               ['all', 'All', units.length],
+              ['kyc', 'Without seller ID', noId.length, 'neg'],
             ]}
           />
-          {isAdmin(user) && <Select value={team} onChange={(e) => setTeam(e.target.value)} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} className="ml-auto" />}
-          <SearchInput value={q} onChange={setQ} placeholder="Serial, seller, original bill no, shop" />
         </div>
+        <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_200px]">
+          <SearchInput value={q} onChange={setQ} placeholder="Serial, seller, original bill no, shop" />
+          {isAdmin(user) && <Select value={team} onChange={(e) => setTeam(e.target.value)} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} />}
+        </div>
+        {tab === 'kyc' ? (
+          <>
+            {idByStaff.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-2 text-[12.5px]">
+                {idByStaff.map(([id, n]) => (
+                  <span key={id} className="rounded-xl bg-surface2 px-3 py-1.5">
+                    {c.staffName(id)} <b>{n}</b>
+                  </span>
+                ))}
+              </div>
+            )}
+            <DataTable
+              exportName="purchases-without-seller-id"
+              rows={noId}
+              onRow={(p) => nav(`/purchases?open=${encodeURIComponent(p.id)}`)}
+              empty="Every seller's ID is on file"
+              columns={[
+                { key: 'k', label: 'Seller', mobile: 'title', render: (p) => <b>{c.C(p.contact).name}</b> },
+                { key: 'ph', label: 'Mobile', mobile: 'sub', render: (p) => c.C(p.contact).phone },
+                { key: 'pb', label: 'Bill', mobile: 'sub', render: (p) => `${p.id} · ${fmtDate(p.date)}` },
+                { key: 's', label: 'Bought by', render: (p) => c.staffName(p.staff) },
+                { key: 'r', label: 'Why', render: (p) => p.kycSkip?.reason || '' },
+                { key: 'st', label: 'ID', mobile: 'badge', render: (p) => <KycBadge contact={p.contact} /> },
+                { key: 'v', label: 'Value', num: true, mobile: 'amount', render: (p) => (p.total == null ? '' : inr(p.total)) },
+                {
+                  key: 'x',
+                  label: '',
+                  render: (p) => (
+                    <span className="flex justify-end" onClick={(e) => e.stopPropagation()}>
+                      <Button size="sm" icon={CameraIcon} onClick={() => setKyc(p)}>
+                        Add ID
+                      </Button>
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </>
+        ) : (
         <DataTable
           exportName={`units-${tab}-bill`}
           rows={rows}
@@ -103,7 +158,9 @@ export function BillsPage() {
             },
           ]}
         />
+        )}
       </Card>
+      {kyc && <AddDocSheet contact={kyc.contact} pb={kyc.id} onClose={() => setKyc(null)} />}
       {adding && <AddDocSheet pb={adding.pb} unit={adding.id} onClose={() => setAdding(null)} />}
       <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted">
         <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Removing a file needs Hawas or Rifan.

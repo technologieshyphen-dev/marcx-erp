@@ -17,6 +17,7 @@ import {
   Tabs,
   cx,
 } from '../components/ui.jsx';
+import { alive } from '../lib/actions.js';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { downloadCsv, useFilterParam } from '../lib/hooks.js';
 import { periodDays, periodName, periodShort, periodSpan } from '../lib/periods.js';
@@ -89,6 +90,18 @@ const plColumns = (e) => [
     render: (e) => <Money v={e.final} className="font-bold" />,
   },
   {
+    key: 'mg',
+    label: 'GST on margin',
+    num: true,
+    render: (e) => (e.marginGst ? inr(e.marginGst) : '—'),
+  },
+  {
+    key: 'ag',
+    label: 'After GST',
+    num: true,
+    render: (e) => <Money v={Math.round(e.afterGst)} />,
+  },
+  {
     key: 'bought',
     label: 'Bought',
     num: true,
@@ -107,6 +120,8 @@ const plTotals = (e) => {
     inr(t('opex')),
     inr(t('sal')),
     <Money key="f" v={t('final')} />,
+    inr(t('marginGst')),
+    <Money key="a" v={Math.round(t('afterGst'))} />,
     t('bought'),
   ];
 };
@@ -124,6 +139,8 @@ const plCsv = (e, t, n) =>
       'Office exp',
       'Salaries',
       'Final',
+      'GST on margin (to pay)',
+      'After GST',
       'Items bought',
     ],
     ...n.map((e) => [
@@ -138,6 +155,8 @@ const plCsv = (e, t, n) =>
       e.opex,
       e.sal,
       Math.round(e.final),
+      Math.round(e.marginGst),
+      Math.round(e.afterGst),
       e.bought,
     ]),
   ]);
@@ -147,7 +166,7 @@ function MonthlyPL() {
   return (
     <Card
       title="Profit & loss by accounting period"
-      sub="Period = 6th → 5th (named after the month it starts). Before Nov 2026: calendar months. Final = turnover − cost − sale exp − office exp − salaries"
+      sub="Period = 6th → 5th (named after the month it starts). Before Nov 2026: calendar months. Final = turnover − cost − sale exp − office exp − salaries. GST on the margin still has to be paid from it."
       actions={
         <Button
           variant="secondary"
@@ -492,7 +511,7 @@ function Ageing() {
       v: i.reduce((t, n) => t + c.pbDue(n), 0),
     };
   });
-  let o = S.contacts
+  let o = alive(S.contacts)
     .filter((e) => e.types.includes('dealer') || e.types.includes('customer'))
     .map((t) => {
       let n = c.sales().filter((e) => e.contact === t.id);

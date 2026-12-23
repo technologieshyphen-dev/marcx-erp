@@ -17,6 +17,7 @@ export async function startDriveMock() {
     let ok = true;
     let m;
     while ((m = take(/appProperties has \{ key='([^']+)' and value='([^']+)' \}/))) ok &&= f.appProperties?.[m[1]] === m[2];
+    while ((m = take(/mimeType!='([^']+)'/))) ok &&= f.mimeType !== m[1];
     while ((m = take(/mimeType='([^']+)'/))) ok &&= f.mimeType === m[1];
     while ((m = take(/name='([^']+)'/))) ok &&= f.name === m[1];
     while ((m = take(/'([^']+)' in parents/))) ok &&= (f.parents || []).includes(m[1]);
@@ -24,7 +25,11 @@ export async function startDriveMock() {
     if (rest.replace(/\band\b/g, '').trim()) throw new Error('unsupported query part: ' + rest);
     return ok;
   };
-  const pub = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
+  const sizeOf = (f) => (f.mimeType?.includes('folder') ? undefined : String(Buffer.byteLength(f.content || '')));
+  const uploads = new Map();
+  const quota = { limit: 15 * 1024 ** 3, usage: 0 };
+  const reserved = new Set();
+  const pub = (f) => ({ size: sizeOf(f), createdTime: f.createdTime || f.modifiedTime, id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -46,11 +51,35 @@ export async function startDriveMock() {
       }
       return json(400, { error: 'invalid_grant' });
     }
+    const up = url.pathname.match(/^\/resume\/(.+)$/);
+    if (up && req.method === 'PUT') {
+      const u = uploads.get(up[1]);
+      const [, start, , total] = req.headers['content-range'].match(/bytes (\d+)-(\d+)\/(\d+)/);
+      if (!u || +start !== u.buf.length || +total !== u.size) return json(400, { error: { message: 'bad range' } });
+      u.buf = Buffer.concat([u.buf, rawBuf]);
+      if (u.buf.length < u.size) {
+        if (rawBuf.length % 262144) return json(400, { error: { message: 'piece must be a multiple of 256 KB' } });
+        res.writeHead(308, { Range: `bytes=0-${u.buf.length - 1}` });
+        return res.end();
+      }
+      const f = { id: `f${++seq}`, ...u.meta, content: u.buf, modifiedTime: new Date().toISOString() };
+      files.set(f.id, f);
+      return json(200, pub(f));
+    }
     if (req.headers.authorization !== 'Bearer tok-1') return json(401, { error: { message: 'bad token' } });
     if (url.pathname === '/gmail/v1/users/me/messages/send' && req.method === 'POST') {
       const mime = Buffer.from(JSON.parse(raw).raw, 'base64url').toString('utf8');
-      mails.push({ to: mime.match(/^To: (.*)$/m)[1], subject: mime.match(/^Subject: (.*)$/m)[1], code: mime.match(/is (\d{6})/)[1] });
+      mails.push({ to: mime.match(/^To: (.*)$/m)[1], subject: mime.match(/^Subject: (.*)$/m)[1], code: mime.match(/is (\d{6})/)?.[1], text: mime });
       return json(200, { id: `m${mails.length}` });
+    }
+    if (url.pathname === '/drive/v3/files/generateIds') {
+      const ids = Array.from({ length: +url.searchParams.get('count') || 10 }, () => `gen-${++seq}-${Math.random().toString(36).slice(2, 8)}`);
+      ids.forEach((id) => reserved.add(id));
+      return json(200, { ids });
+    }
+    if (url.pathname === '/drive/v3/about') {
+      const used = quota.usage || [...files.values()].reduce((a, f) => a + (+sizeOf(f) || 0), 0);
+      return json(200, { storageQuota: { limit: String(quota.limit), usage: String(used), usageInDrive: String(used) }, user: { emailAddress: 'marcxerp@gmail.com' } });
     }
     if (url.pathname === '/drive/v3/files' && req.method === 'GET') {
       const list = [...files.values()].filter((f) => matches(f, url.searchParams.get('q')));
@@ -63,6 +92,19 @@ export async function startDriveMock() {
       return json(200, pub(f));
     }
     let m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/);
+    if (m && req.method === 'PATCH') {
+      const f = files.get(m[1]);
+      if (!f) return json(404, { error: { message: 'File not found' } });
+      Object.assign(f, JSON.parse(raw || '{}'));
+      const drop = (url.searchParams.get('removeParents') || '').split(',');
+      if (url.searchParams.get('addParents')) f.parents = [...(f.parents || []).filter((p) => !drop.includes(p)), url.searchParams.get('addParents')];
+      return json(200, pub(f));
+    }
+    if (m && req.method === 'DELETE') {
+      files.delete(m[1]);
+      res.writeHead(204);
+      return res.end();
+    }
     if (m && req.method === 'GET') {
       const f = files.get(m[1]);
       if (!f) return json(404, { error: { message: 'File not found' } });
@@ -83,9 +125,17 @@ export async function startDriveMock() {
       const meta = JSON.parse(Buffer.from(parts[0], 'latin1').toString('utf8'));
       const bytes = Buffer.from(parts[1], 'latin1');
       const text = /json|text|csv/.test(meta.mimeType || '');
+      if (meta.id && !reserved.has(meta.id)) return json(400, { error: { message: 'The provided file ID is not usable.' } });
+      if (meta.id && files.has(meta.id)) return json(409, { error: { message: 'A file already exists with the provided ID.' } });
       const f = { id: `f${++seq}`, ...meta, parents: meta.parents || [], content: text ? bytes.toString('utf8') : bytes, modifiedTime: new Date().toISOString() };
       files.set(f.id, f);
       return json(200, pub(f));
+    }
+    if (url.pathname === '/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'resumable') {
+      const key = `u${++seq}`;
+      uploads.set(key, { meta: JSON.parse(raw), size: +req.headers['x-upload-content-length'], buf: Buffer.alloc(0) });
+      res.writeHead(200, { Location: `http://${req.headers.host}/resume/${key}` });
+      return res.end();
     }
     m = url.pathname.match(/^\/upload\/drive\/v3\/files\/([^/]+)$/);
     if (m && req.method === 'PATCH') {
@@ -101,6 +151,7 @@ export async function startDriveMock() {
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     files,
+    quota,
     calls,
     mails,
     env: {

@@ -11,7 +11,7 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   const rows = [];
   if (+k.opening) rows.push({ date: S.settings.openingDate, type: 'Opening balance', ref: '', debit: k.opening > 0 ? +k.opening : 0, credit: k.opening < 0 ? -k.opening : 0 });
   // debit = they owe us more; credit = they owe us less (or we owe them)
-  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Bill of supply' : 'Tax invoice', ref: s.id, debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
+  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Normal bill' : 'GST bill', ref: s.id, debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
   notes.forEach((n) =>
     rows.push({
       date: n.date,
@@ -26,7 +26,7 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
     .filter((p) => p.kind === 'in' && !p.type && (p.contact === id || sales.some((s) => s.id === p.doc)))
     .forEach((p) => {
       const key = p.rcpt || p.id;
-      receipts[key] ||= { date: p.date, type: p.doc ? 'Receipt' : 'Receipt (advance)', ref: key, debit: 0, credit: 0, mode: p.mode };
+      receipts[key] ||= { date: p.date, type: p.doc ? 'Receipt' : 'Receipt (advance)', ref: key, debit: 0, credit: 0, mode: p.mode, utr: p.utr || '', shot: (S.receipts || []).find((r) => r.id === key)?.shot || null, rcpt: key };
       receipts[key].credit += p.amount;
     });
   rows.push(...Object.values(receipts));

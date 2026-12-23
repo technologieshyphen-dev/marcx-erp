@@ -5,6 +5,8 @@ import {
   MinusIcon,
   PencilIcon,
   PowerIcon,
+  TrashIcon,
+  Undo2Icon,
   UserPlusIcon,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -24,7 +26,7 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, teamsOf } from '../lib/access.js';
-import { saveUser, toggleUser } from '../lib/actions.js';
+import { deleteRecord, restoreRecord, saveUser, toggleUser } from '../lib/actions.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
 function UserForm({ user, onClose }) {
@@ -285,8 +287,11 @@ export function UsersPage() {
   let { S, act, user } = useStore();
   let [r, i] = useState(undefined);
   let [a, o] = useState(null);
+  let [removing, setRemoving] = useState(null);
   let s = can(user, 'users', 'full');
-  let c = S.users
+  let gone = S.users.filter((e) => e.deleted);
+  let live = S.users.filter((e) => !e.deleted);
+  let c = live
     .slice()
     .sort(
       (e, t) =>
@@ -298,7 +303,7 @@ export function UsersPage() {
     <>
       <PageHeader
         title="Users & roles"
-        sub="Create logins for partners, accountant, staff and investors. Users are switched off, never deleted — the audit log keeps who did what."
+        sub="Hawas (super admin) creates the logins, gives the roles, changes, switches off or deletes them. The audit log keeps who did what."
         actions={
           s && (
             <Button icon={UserPlusIcon} onClick={() => i(null)}>
@@ -315,7 +320,7 @@ export function UsersPage() {
           </div>
         ))}
       </div>
-      <Card title="Logins" sub={`${S.users.filter((e) => e.active).length} active of ${S.users.length}`}>
+      <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>
         <DataTable
           rows={c}
           onRow={s ? (e) => i(e) : undefined}
@@ -382,7 +387,7 @@ export function UsersPage() {
             {
               key: 'a',
               label: '',
-              mobile: 'hide',
+              mobile: 'actions',
               render: (e) =>
                 s && (
                   <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
@@ -400,6 +405,9 @@ export function UsersPage() {
                       aria-label="Reset password"
                       onClick={() => o(e)}
                     />
+                    {e.id !== user.id && (
+                      <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Delete login" className="text-neg" onClick={() => setRemoving(e)} />
+                    )}
                     {e.id === user.id && <span className="w-8" />}
                     {e.id !== user.id && (
                       <Button
@@ -426,10 +434,34 @@ export function UsersPage() {
           ]}
         />
         <Hint className="mt-3">
-          Owners and the accountant use two-step sign-in (code to mobile). The live system should use Supabase
-          Auth with row-level security.
+          Owners, admins and the CA need an e-mail: with two-step sign-in on (Settings → Security), a 6-digit code is
+          e-mailed after the password.
         </Hint>
       </Card>
+      {s && gone.length > 0 && (
+        <Card title="Deleted logins" sub="Kept only so that old entries still show who made them">
+          <ul className="flex flex-col gap-2">
+            {gone.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-surface2 px-3 py-2 text-[13px]">
+                <b>{e.name}</b> <span className="text-muted">@{e.username} · {e.deletedReason}</span>
+                <Button size="sm" variant="secondary" icon={Undo2Icon} className="ml-auto" onClick={() => act((t) => restoreRecord(t, { collection: 'users', id: e.id }), { action: 'Restored login', ref: e.username }, 'Login restored')}>
+                  Restore
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+      <PromptDialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        title={`Delete the login of ${removing?.name}?`}
+        label="Reason"
+        okText="Delete login"
+        tone="danger"
+        hint="They cannot sign in any more. Their old entries stay in the book. You can restore the login."
+        onOk={(reason) => act((t) => deleteRecord(t, { collection: 'users', id: removing.id, reason }, user), { action: 'Deleted login', ref: removing.username, detail: reason }, 'Login deleted') && setRemoving(null)}
+      />
       <Card
         title="Who can see what"
         sub="Edit = open + change · View = read only · Own = only their own records"

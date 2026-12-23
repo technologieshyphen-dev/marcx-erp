@@ -82,7 +82,10 @@ export function createEngine(e) {
       e.lines.filter((t) => !D(e, t)),
       (e) => C(u(e.unit))
     );
-  let j = (e) => k(e) - A(e) - e.exp - e.comm;
+  // GST charged on top of a full-price GST bill is the government's money: it is in what the buyer owes,
+  // but never in our sales value or profit.
+  let gstCollected = (e) => (e.tax === 'full' ? (k(e) * 18) / 118 : 0);
+  let j = (e) => k(e) - gstCollected(e) - A(e) - e.exp - e.comm;
   let ee = (e) => (v(e) ? Math.max(0, k(e) - b(e.id)) : 0);
   let te = (e) =>
     y(
@@ -96,8 +99,9 @@ export function createEngine(e) {
     }
     let n = O(e) || 1;
     let r = t.price / n;
+    let net = e.tax === 'full' ? 100 / 118 : 1;
     return (
-      t.price -
+      t.price * net -
       C(u(t.unit)) -
       (e.exp + e.comm) * r -
       (T(e.id) -
@@ -105,8 +109,9 @@ export function createEngine(e) {
           w(e.id).filter((e) => e.units?.length),
           (e) => e.amount
         )) *
-        r +
-      E(e.id) * r
+        r *
+        net +
+      E(e.id) * r * net
     );
   };
   let ie = () => e.sales.filter(v);
@@ -116,8 +121,13 @@ export function createEngine(e) {
     let n = l(t).state;
     return !!n && n !== e.settings.state;
   };
+  /** Place of supply is fixed on the bill when it is made (older bills: the buyer's state). */
+  let posOf = (s) => s.pos || l(s.contact).state || e.settings.state;
+  let saleInter = (s) => posOf(s) !== e.settings.state;
+  // Rule 32(5): the margin is sale price − purchase price. Repair cost is not part of the purchase price.
+  let buyPrice = (x) => +x?.price || 0;
   let ce = (e) => {
-    let t = y(e.lines, (e) => C(u(e.unit)));
+    let t = y(e.lines, (e) => buyPrice(u(e.unit)));
     let n = Math.max(0, O(e) - t);
     return {
       purchase: t,
@@ -133,7 +143,8 @@ export function createEngine(e) {
       tax: t - n,
     };
   };
-  let ue = (e) => (e.tax === 'margin' ? ce(e).tax : e.tax === 'full' ? le(e).tax : 0);
+  // A Normal bill prints no tax, but GST on its margin is counted like any margin-scheme bill.
+  let ue = (e) => (e.tax === 'full' ? le(e).tax : ce(e).tax);
   let de = (e) => e.tax !== 'bos';
   let fe = () => 'Company';
   let personName = (id) => (c(e.investors, id) || {}).name || '—';
@@ -166,17 +177,21 @@ export function createEngine(e) {
   let me = (e) => saleState(e).pay;
   /** Margin-scheme figures on the net value (after credit/debit notes and returns). */
   let gstMarginNet = (s) => {
-    let cost = y(s.lines.filter((t) => !D(s, t)), (t) => C(u(t.unit)));
+    let cost = y(s.lines.filter((t) => !D(s, t)), (t) => buyPrice(u(t.unit)));
     let margin = Math.max(0, k(s) - cost);
     return { purchase: cost, margin, tax: (margin * 18) / 118 };
   };
+  /** GST of a bill after its notes and returns, whatever its type. */
+  let gstNet = (s) => (s.tax === 'full' ? gstCollected(s) : gstMarginNet(s).tax);
+  /** Tax collected on full-price GST bills and not paid to the government yet. */
+  let gstCollectedDue = () => y(ie(), gstCollected) - y(e.expenses, (x) => +x.gstPart || 0);
   /**
    * GST effect of one credit/debit note (or sales return). Margin scheme: only the margin can move,
    * never below zero, so tax on a margin invoice can never go negative.
    */
   let noteGst = (note) => {
     let s = f(note.invoice);
-    if (!s || s.tax === 'bos') return { taxable: 0, tax: 0 };
+    if (!s) return { taxable: 0, tax: 0 };
     let sign = note.kind === 'credit' ? -1 : 1;
     if (s.tax === 'full') {
       let tax = (note.amount * 18) / 118;
@@ -190,7 +205,7 @@ export function createEngine(e) {
       let used = all.slice(0, upto);
       let value = O(s) + y(used, (n) => (n.kind === 'credit' ? -n.amount : n.amount));
       let back = new Set(used.filter((n) => n.kind === 'credit').flatMap((n) => n.units || []));
-      let cost = y(s.lines.filter((l) => !back.has(l.unit)), (l) => C(u(l.unit)));
+      let cost = y(s.lines.filter((l) => !back.has(l.unit)), (l) => buyPrice(u(l.unit)));
       return Math.max(0, value - cost);
     };
     let delta = at < 0 ? 0 : marginAfter(at + 1) - marginAfter(at);
@@ -418,15 +433,16 @@ export function createEngine(e) {
     let o = (e.notes || []).filter(
       (e) => e.status !== 'cancelled' && n(e) === t && f(e.invoice) && v(f(e.invoice))
     );
-    let s = y(r, O);
+    let exGst = (inv, v) => (inv?.tax === 'full' ? (v * 100) / 118 : v);
+    let s = y(r, (e) => exGst(e, O(e)));
     let c = y(r, (e) => y(e.lines, (e) => C(u(e.unit))));
     let l = y(
       o.filter((e) => e.kind === 'credit'),
-      (e) => e.amount
+      (e) => exGst(f(e.invoice), e.amount)
     );
     let d = y(
       o.filter((e) => e.kind === 'debit'),
-      (e) => e.amount
+      (e) => exGst(f(e.invoice), e.amount)
     );
     let p = y(
       o.filter((e) => e.kind === 'credit'),
@@ -437,8 +453,10 @@ export function createEngine(e) {
     let g = y(r, (e) => e.exp + e.comm);
     let _ = y(
       e.expenses.filter((e) => n(e) === t && !e.exclude),
-      (e) => e.amount
+      (e) => e.amount - (+e.gstPart || 0)
     );
+    // GST on the margin (margin-scheme and Normal bills) of this period, after notes: still inside the profit.
+    let marginGst = y(r.filter((e) => e.tax !== 'full'), ue) + y(o.filter((e) => f(e.invoice)?.tax !== 'full'), (e) => noteGst(e).tax);
     let b = t <= i() ? y(be(t), (e) => e.gross - e.leaveDed) : 0;
     let x = a(t);
     let S =
@@ -484,6 +502,8 @@ export function createEngine(e) {
       bought: y(w, (e) => e.lines.length),
       boughtVal: y(w, (e) => e.total),
       gst: T,
+      marginGst,
+      afterGst: m - h - g - _ - S - marginGst,
       margin: E,
       marginPct: m ? ((m - h) / m) * 100 : 0,
       recv: D,
@@ -492,6 +512,11 @@ export function createEngine(e) {
       withdrawn: j,
       credit: l,
       debit: d,
+      gstBills: y(r.filter(de), O),
+      normalBills: y(
+        r.filter((e) => !de(e)),
+        O
+      ),
       taxedSales: y(r.filter(de), O),
       untaxedSales: y(
         r.filter((e) => !de(e)),
@@ -651,6 +676,8 @@ export function createEngine(e) {
   }
   function Ie() {
     let t = [];
+    let c2 = (list, id) => (list || []).find((x) => x.id === id);
+    let kycOn = (id) => (e.docs || []).some((x) => x.contact === id && x.kyc !== false && ['aadhaar_front', 'aadhaar_back', 'pan', 'other_id'].includes(x.type) && x.status !== 'removed');
     let n = i();
     let e_settings = e.settings;
     let c = he().map(Te);
@@ -734,11 +761,11 @@ export function createEngine(e) {
           go: '/stock',
         })
       );
-    let noBill = De().filter((x) => billStatusOf(x) === 'pending');
+    let noBill = unitsWithoutBill();
     if (noBill.length) {
       t.push({
         lvl: 'warn',
-        t: `${noBill.length} unit${noBill.length === 1 ? '' : 's'} without the original bill`,
+        t: `${noBill.length} unit${noBill.length === 1 ? '' : 's'} in stock without the original bill`,
         d: `Collect from the sellers: ${noBill
           .slice(0, 4)
           .map((x) => x.serial)
@@ -771,6 +798,7 @@ export function createEngine(e) {
         go: '/banking',
       });
     }
+    let f2 = (id) => c2(e.sales, id);
     let f = a(n);
     let p = daysBetween(f.start, TODAY) + 1;
     if (daysBetween(TODAY, f.end) <= 3) {
@@ -804,11 +832,36 @@ export function createEngine(e) {
     }
     if (!e_settings.gstin) {
       t.push({
-        lvl: 'info',
+        lvl: 'warn',
         t: 'Company GSTIN not entered',
-        d: 'Confirm GST registration and margin-scheme use with your CA.',
+        d: 'GST bills cannot be made until it is in Settings → Company.',
         go: '/settings',
       });
+    }
+    (e.notes || [])
+      .filter((x) => x.kind === 'credit' && !x.units?.length && x.status !== 'cancelled' && !x.checkedPrice)
+      .forEach((x) => {
+        let inv = f2(x.invoice);
+        if (!inv || !v(inv) || k(inv) > 0.5 || !inv.lines.some((l) => !D(inv, l))) return;
+        t.push({
+          lvl: 'warn',
+          t: `Full credit note but the unit is still "sold" · ${x.id}`,
+          d: `${inv.id} · did the goods come back? Then change it to a sales return.`,
+          go: `/sales?open=${encodeURIComponent(inv.id)}`,
+        });
+      });
+    ie()
+      .filter((x) => !x.eway && x.status !== 'delivered' && O(x) > (+e_settings.ewayAbove || 50000))
+      .forEach((x) =>
+        t.push({ lvl: 'info', t: `E-way bill needed · ${x.id}`, d: `Goods worth ${inr(O(x))} — make the e-way bill before they move`, go: `/sales?open=${encodeURIComponent(x.id)}` })
+      );
+    let noKyc = ae().filter((x) => x.kycSkip && !x.kycSkip.addedLater && !kycOn(x.contact));
+    if (noKyc.length) {
+      t.push({ lvl: 'warn', t: `${noKyc.length} purchase${noKyc.length === 1 ? '' : 's'} without seller ID`, d: noKyc.slice(0, 3).map((x) => `${x.id} · ${l(x.contact).name}`).join(' · '), go: '/bills?f=kyc' });
+    }
+    let waiting = (e.changes || []).filter((x) => x.status === 'pending');
+    if (waiting.length) {
+      t.push({ lvl: 'warn', t: `${waiting.length} approval${waiting.length === 1 ? '' : 's'} waiting`, d: waiting.slice(0, 3).map((x) => `${x.label} · ${x.ref || x.id}`).join(' · '), go: '/approvals' });
     }
     return t;
   }
@@ -823,6 +876,7 @@ export function createEngine(e) {
         (e) =>
           e.pb &&
           v(e.pb) &&
+          e.u.price != null && // another team's price is hidden from staff
           ((n && e.u.item === n) || (!n && t && `${m(e.u)} ${e.u.cat} ${h(e.u)}`.toLowerCase().includes(t)))
       )
       .sort((e, t) => t.pb.date.localeCompare(e.pb.date))
@@ -855,6 +909,9 @@ export function createEngine(e) {
     if (docsOf(unit.pb, unit.id).some((d) => d.type === 'bill')) return 'received';
     return unit.billStatus === 'none' ? 'none' : 'pending';
   };
+  let kycOf = (contact) => (e.docs || []).filter((d) => d.contact === contact && d.status !== 'removed' && ['aadhaar_front', 'aadhaar_back', 'pan', 'other_id'].includes(d.type));
+  /** Units still with us whose original bill is not collected — the one count used on every screen. */
+  let unitsWithoutBill = () => De().concat(e.units.filter((x) => ['incoming', 'damaged'].includes(x.status))).filter((x) => billStatusOf(x) === 'pending');
   let originalBill = (unit) => docsOf(unit.pb, unit.id).find((d) => d.type === 'bill')?.original || null;
   let AGE_BUCKETS = [
     ['0–7 days', 0, 7],
@@ -929,6 +986,8 @@ export function createEngine(e) {
     docsOf,
     billStatusOf,
     originalBill,
+    kycOf,
+    unitsWithoutBill,
     stockAgeing,
     fastMovers,
     saleTotal: O,
@@ -948,6 +1007,11 @@ export function createEngine(e) {
     sales: ie,
     purchases: ae,
     isInterState: se,
+    posOf,
+    saleInter,
+    gstNet,
+    gstCollected,
+    gstCollectedDue,
     gstMargin: ce,
     gstFull: le,
     gstOf: ue,

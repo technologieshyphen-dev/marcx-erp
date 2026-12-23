@@ -2,7 +2,8 @@ import { DEFAULT_TEAMS } from './access.js';
 import { CAPITAL_KINDS } from './capital.js';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
 import { createEngine } from './engine.js';
-import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, nextDocNo } from './format.js';
+import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
+import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 const assert = (e, t) => {
   if (!e) {
@@ -37,9 +38,6 @@ function upsertContact(e, t, n) {
   } else if (t.id && i && i.id !== t.id) {
     throw Error('Another contact already uses this mobile number');
   }
-  if (n === 'seller' && !(i?.idno || t.idno)) {
-    throw Error('Seller Aadhaar / ID number is required (used-goods KYC)');
-  }
   if (!i) {
     i = {
       id: newId('K'),
@@ -54,15 +52,25 @@ function upsertContact(e, t, n) {
     };
     e.contacts.push(i);
   }
+  let pan = String(t.pan ?? '').trim().toUpperCase();
+  assert(!pan || /[•X*]/.test(pan) || PAN_RE.test(pan), 'PAN looks wrong (10 characters, e.g. ABCDE1234F)');
+  let gstin = (t.gstin ?? i.gstin ?? '').toUpperCase();
+  // The number decides the state: a Tamil Nadu GSTIN (33…) is always place of supply Tamil Nadu.
+  let stateName = (gstin && stateFromGstin(gstin)) || t.state || i.state || e.settings.state;
+  // Only the last 4 digits of an Aadhaar number are ever stored.
+  let id = t.idno != null && !/•/.test(t.idno) ? normalizeId(t.idno) : {};
   Object.assign(i, {
     name: t.name.trim(),
     phone: r,
     place: t.place ?? i.place,
-    state: t.state || i.state || e.settings.state,
-    gstin: (t.gstin ?? i.gstin ?? '').toUpperCase(),
-    idno: t.idno ?? i.idno ?? '',
+    address: String(t.address ?? i.address ?? '').trim(),
+    state: stateName,
+    gstin,
+    idno: id.idno ?? i.idno ?? '',
     days: t.days != null && t.days !== '' ? +t.days : i.days,
   });
+  if (id.pan || PAN_RE.test(pan)) i.pan = id.pan || pan;
+  if (i.deleted) Object.assign(i, { deleted: false, deletedReason: '', deletedAt: '' });
   if (t.types) {
     i.types = t.types;
   }
@@ -145,6 +153,15 @@ export function setBrandCode(e, t, n) {
     [t.trim()]: n.toUpperCase(),
   };
 }
+/** Units that left us for good (bill cancelled, sent back to the seller): the same item may be entered again. */
+const GONE = ['returned', 'sent_back'];
+
+/** Does this purchase need the seller's ID photo? → { need, level }. Rule: Settings → "Seller ID required above ₹". */
+export function kycNeed(e, contactId, total, newFiles = []) {
+  let level = newFiles.some((f) => isKycType(f.type)) ? 'files' : kycLevel(e, contactId);
+  let above = +e.settings.kycAbove || 0;
+  return { need: total > above && level !== 'files', level, above };
+}
 export function createPurchase(e, t, n) {
   assert(t.date, 'Date is required');
   assert(t.staff, 'Choose the staff member who bought it (needed for targets & incentive)');
@@ -158,7 +175,7 @@ export function createPurchase(e, t, n) {
     assert(r, `Item ${n + 1}: serial / IMEI is required`);
     assert(!i.has(r), `Item ${n + 1}: serial ${r} is entered twice`);
     assert(
-      !e.units.some((e) => e.serial.toUpperCase() === r),
+      !e.units.some((e) => e.serial.toUpperCase() === r && !GONE.includes(e.status)),
       `Serial / IMEI ${r} is already in the system — duplicate refused`
     );
     assert(t.item || (t.brand && t.model), `Item ${n + 1}: choose an SKU or type brand and model`);
@@ -168,6 +185,9 @@ export function createPurchase(e, t, n) {
   let a = t.lines.reduce((e, t) => e + +t.price, 0);
   let o = +t.payNow || 0;
   assert(o >= 0 && o <= a, 'Paid now cannot be more than the bill total');
+  let kyc = kycNeed(e, r, a, t.kycFiles || []);
+  let kycReason = String(t.kycReason || '').trim();
+  assert(!kyc.need || t.byAdmin || kycReason.length >= 4, `Seller ID photo is needed${kyc.above ? ` for purchases above ${inr(kyc.above)}` : ''} — add Aadhaar / PAN in step 5, or write why it is missing`);
   let s = nextDocNo(e, 'PB', t.date);
   let c = t.goods === 'received';
   let l = t.lines.map((t) => {
@@ -185,7 +205,7 @@ export function createPurchase(e, t, n) {
     }
     let r = byId(e.items, t_item);
     let i = {
-      id: newId('U'),
+      id: nextDocNo(e, 'U', t.date), // stock number, printed on the label: U/26-27/0001
       item: r.id,
       sku: r.sku,
       cat: r.cat,
@@ -233,6 +253,7 @@ export function createPurchase(e, t, n) {
     receivedOn: c ? t.date : '',
     notes: t.notes || '',
     by: n,
+    ...(kyc.need ? { kycSkip: { reason: kycReason || 'Allowed by an admin', by: n } } : {}),
     ...(checks.length
       ? {
           range: {
@@ -269,6 +290,23 @@ export function receivePurchase(e, t, n = TODAY) {
     }
   });
 }
+/** UTR / UPI transaction id / cheque no without spaces and signs. */
+export const refKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+/** The live receipt or payment that already carries this UTR (money in), or null. */
+export function findUtr(e, utr, exceptId = '') {
+  let k = refKey(utr);
+  if (k.length < 6) return null;
+  let r = (e.receipts || []).find((x) => x.id !== exceptId && x.status !== 'cancelled' && (refKey(x.utr) === k || (x.payers || []).some((p) => refKey(p.ref) === k)));
+  if (r) return r;
+  return e.pay.find((p) => p.kind === 'in' && !p.type && p.status !== 'cancelled' && (p.rcpt || p.id) !== exceptId && (refKey(p.utr) === k || refKey(p.ref) === k)) || null;
+}
+/** Same dealer, same amount, same day: probably the same payment entered twice (a warning only). */
+export const twinReceipt = (e, { contact, amount, date }, exceptId = '') =>
+  (e.receipts || []).find((x) => x.id !== exceptId && x.status !== 'cancelled' && x.contact === contact && x.date === date && Math.abs(x.amount - amount) < 0.5) || null;
+function assertNewUtr(e, utr, exceptId) {
+  let twin = findUtr(e, utr, exceptId);
+  assert(!twin, `This payment is already entered on ${twin?.rcpt || twin?.id}`);
+}
 export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
   amount = Number(amount);
   assert(amount > 0, 'Enter an amount');
@@ -290,6 +328,7 @@ export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
     let c = byId(e.sales, doc);
     assert(c && c.status !== 'cancelled', 'Invoice not found');
     assert(amount <= s.saleDue(c) + 0.5, 'More than the amount due on this invoice');
+    if (mode !== 'Cash') assertNewUtr(e, ref);
     let l = nextDocNo(e, 'PR', date || TODAY);
     e.pay.push({
       id: l,
@@ -301,9 +340,34 @@ export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
       amount: amount,
       mode: mode,
       ref: ref || '',
+      ...(mode !== 'Cash' && refKey(ref).length >= 6 ? { utr: ref } : {}),
     });
+    (e.receipts ||= []).push({ id: l, date: date || TODAY, contact: c.contact, amount, mode, alloc: 'invoice', payers: [], utr: mode !== 'Cash' ? ref || '' : '', note: '', status: 'ok' });
   }
   return e.pay.at(-1).id;
+}
+const r2 = (v) => Math.round(v * 100) / 100;
+/** GST on full price: the typed price is without tax, 18% goes on top. `base` keeps the price before tax. */
+const saleLines = (t) =>
+  t.lines.map((l) => (t.tax === 'full' && t.gstOnTop ? { unit: l.unit, base: +l.price, price: r2(+l.price * 1.18) } : { unit: l.unit, price: +l.price }));
+
+/**
+ * Minimum price check: floor = unit cost + minimum profit (Settings), compared with the price before tax.
+ * → [{ unit, serial, name, cost, floor, price }] for lines below the floor.
+ */
+export function belowFloor(e, { lines, tax, gstOnTop }) {
+  let min = +e.settings.minProfit || 0;
+  if (min <= 0) return [];
+  let eng = createEngine(e);
+  return saleLines({ lines, tax, gstOnTop })
+    .map((l) => {
+      let u = byId(e.units, l.unit);
+      if (!u || u.price == null || !(+l.price > 0)) return null;
+      let cost = eng.unitCost(u);
+      let price = tax === 'full' ? (l.base ?? l.price / 1.18) : l.price;
+      return { unit: u.id, serial: u.serial, name: `${u.brand} ${u.model}`, cost, floor: cost + min, price };
+    })
+    .filter((x) => x && x.price < x.floor - 0.5);
 }
 const checkSaleLines = (e, t, n = []) =>
   t.forEach((t) => {
@@ -323,10 +387,7 @@ export function createProforma(e, t) {
     date: t.date,
     contact: n,
     tax: t.tax,
-    lines: t.lines.map((e) => ({
-      unit: e.unit,
-      price: +e.price,
-    })),
+    lines: saleLines(t),
     note: t.note || '',
   };
   if (t.id) {
@@ -343,7 +404,7 @@ export function createProforma(e, t) {
   });
   return i;
 }
-export function convertProforma(e, t, n, r = TODAY) {
+export function convertProforma(e, t, n, r = TODAY, opts = {}) {
   let i = byId(e.proformas, t);
   assert(i && i.status === 'draft', 'This proforma is already converted or cancelled');
   let a = createSale(
@@ -353,11 +414,15 @@ export function convertProforma(e, t, n, r = TODAY) {
       buyer: {
         ...byId(e.contacts, i.contact),
       },
-      lines: i.lines,
+      lines: i.lines.map((l) => ({ unit: l.unit, price: l.base ?? l.price })),
       tax: i.tax,
+      gstOnTop: i.lines.some((l) => l.base != null),
       exp: 0,
       comm: 0,
       notes: `From ${i.id}`,
+      byAdmin: opts.byAdmin,
+      floorReason: opts.floorReason,
+      billOverride: opts.billOverride,
     },
     n
   );
@@ -365,20 +430,32 @@ export function convertProforma(e, t, n, r = TODAY) {
   i.invoice = a;
   return a;
 }
+/** Number series of a Normal bill. The CA decides; BOS/ stays until it is changed in Settings. */
+export const NORMAL_SERIES = ['BOS', 'NB', 'CM', 'SB'];
+export const normalSeries = (e) => (NORMAL_SERIES.includes(e.settings.normalSeries) ? e.settings.normalSeries : 'BOS');
 export function createSale(e, t, n) {
   assert(t.date, 'Sale date is required');
   assert(t.lines?.length, 'Pick at least one unit from stock');
+  assert(['margin', 'full', 'bos'].includes(t.tax), 'Choose GST bill or Normal bill');
+  assert(t.tax === 'bos' || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
   let r = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
   checkSaleLines(e, t.lines);
-  let i = nextDocNo(e, t.tax === 'bos' ? 'BOS' : 'INV', t.date);
+  // Below cost + minimum profit: a reason, and an admin's approval (staff send it as a request).
+  let low = belowFloor(e, t);
+  let floorReason = String(t.floorReason || '').trim();
+  if (low.length) {
+    let what = low.map((x) => `${x.serial}: ${inr(x.price)} is below the minimum ${inr(x.floor)}`).join('; ');
+    assert(floorReason.length >= 4, `${what} — write the reason`);
+    assert(t.byAdmin, `${what} — send it for approval (Hawas or Rifan)`);
+  }
+  let i = nextDocNo(e, t.tax === 'bos' ? normalSeries(e) : 'INV', t.date);
   let a = {
     id: i,
     date: t.date,
     contact: r,
-    lines: t.lines.map((e) => ({
-      unit: e.unit,
-      price: +e.price,
-    })),
+    pos: byId(e.contacts, r).state || e.settings.state,
+    lines: saleLines(t),
+    ...(low.length ? { floor: { reason: floorReason, approvedBy: t.floorApprovedBy || n, lines: low.map((x) => ({ unit: x.unit, floor: x.floor, price: x.price })) } } : {}),
     exp: +t.exp || 0,
     comm: +t.comm || 0,
     tax: t.tax,
@@ -390,7 +467,7 @@ export function createSale(e, t, n) {
     notes: t.notes || '',
   };
   let o = a.lines.reduce((e, t) => e + t.price, 0);
-  assert((+t.recvNow || 0) <= o, 'Received now cannot be more than the invoice total');
+  assert((+t.recvNow || 0) <= o + 0.5, 'Received now cannot be more than the invoice total');
   e.sales.push(a);
   a.lines.forEach((t) => {
     let n = byId(e.units, t.unit);
@@ -399,6 +476,7 @@ export function createSale(e, t, n) {
     n.dealer = n.dealer || '';
   });
   if (+t.recvNow > 0) {
+    if (t.mode !== 'Cash') assertNewUtr(e, t.ref);
     let n = nextDocNo(e, 'PR', t.date);
     e.pay.push({
       id: n,
@@ -410,7 +488,9 @@ export function createSale(e, t, n) {
       amount: +t.recvNow,
       mode: t.mode,
       ref: t.ref || '',
+      ...(t.mode !== 'Cash' && refKey(t.ref).length >= 6 ? { utr: t.ref } : {}),
     });
+    (e.receipts ||= []).push({ id: n, date: t.date, contact: r, amount: +t.recvNow, mode: t.mode, alloc: 'invoice', payers: [], utr: t.mode !== 'Cash' ? t.ref || '' : '', note: '', status: 'ok' });
   }
   if (t.useAdvance !== false) {
     applyAdvance(e, i);
@@ -525,104 +605,115 @@ export function setLineHold(e, t, n, r, i = '') {
   a.hold = !!r;
   a.holdNote = r ? i : '';
 }
+const RECEIPT_FIELDS = (t) => ({
+  utr: String(t.utr || '').trim(),
+  payer: String(t.payer || '').trim(),
+  app: String(t.app || '').trim(),
+  time: t.time || '',
+  note: String(t.note || '').trim(),
+  ...(t.shot?.id ? { shot: { id: t.shot.id, name: t.shot.name || '', mime: t.shot.mime || '' } } : {}),
+});
+/** Splits a receipt over what is due: oldest first, chosen invoices, or chosen units (serials). */
+export function allocateReceipt(e, t) {
+  let eng = createEngine(e);
+  let due = eng
+    .sales()
+    .filter((s) => s.contact === t.contact && eng.saleDue(s) > 0)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  let left = +t.amount || 0;
+  let rows = [];
+  if (t.alloc === 'manual') {
+    Object.entries(t.manual || {}).forEach(([doc, v]) => {
+      let amount = Number(v);
+      if (!amount) return;
+      let s = due.find((x) => x.id === doc);
+      assert(s, `${doc} has nothing due`);
+      assert(amount <= eng.saleDue(s) + 0.5, `${doc}: more than the amount due`);
+      rows.push({ doc, amount });
+      left -= amount;
+    });
+    assert(left >= -0.5, 'Allocated more than the amount received');
+  } else if (t.alloc === 'units') {
+    assert(t.units?.length, 'Tick the units this payment is for');
+    due.forEach((s) => {
+      let lines = s.lines.filter((l) => t.units.includes(l.unit) && !eng.isReturned(s, l));
+      if (!lines.length || left <= 0.5) return;
+      let amount = r2(Math.min(left, eng.saleDue(s), lines.reduce((a, l) => a + l.price, 0)));
+      rows.push({ doc: s.id, amount, units: lines.map((l) => l.unit) });
+      left -= amount;
+    });
+    assert(rows.length, 'Nothing is due on these units');
+  } else {
+    due.forEach((s) => {
+      if (left <= 0) return;
+      let amount = Math.min(left, Math.max(0, eng.saleDue(s) - eng.holdOf(s)));
+      if (amount > 0) {
+        rows.push({ doc: s.id, amount });
+        left -= amount;
+      }
+    });
+  }
+  return { rows, advance: left > 0.5 ? r2(left) : 0, due };
+}
+function postReceipt(e, id, t, payers, round = 0) {
+  let { rows, advance } = allocateReceipt(e, t);
+  let mark = round ? `-E${round}` : '';
+  let base = { rcpt: id, kind: 'in', contact: t.contact, date: t.date, mode: t.mode, payers };
+  let ref = String(t.utr || t.ref || '').trim();
+  rows.forEach((n, i) => e.pay.push({ ...base, id: id + mark + (i ? `-${i + 1}` : ''), doc: n.doc, amount: n.amount, ref, ...(t.utr ? { utr: String(t.utr).trim() } : {}), ...(n.units ? { units: n.units } : {}) }));
+  if (advance) e.pay.push({ ...base, id: `${id}${mark}-ADV`, doc: '', amount: advance, ref: ref ? `${ref} · advance` : 'Advance (not allocated)', ...(t.utr ? { utr: String(t.utr).trim() } : {}) });
+}
 export function recordDealerReceipt(e, t) {
   assert(t.contact, 'Choose the dealer');
-  let n = +t.amount;
-  assert(n > 0, 'Enter the amount received');
-  let r = (t.payers || [])
-    .filter((e) => String(e.name || '').trim() && +e.amount > 0)
-    .map((e) => ({
-      name: e.name.trim(),
-      amount: +e.amount,
-      ref: e.ref || '',
-    }));
-  if (r.length) {
-    assert(
-      Math.abs(r.reduce((e, t) => e + t.amount, 0) - n) < 1,
-      'Payer amounts must add up to the receipt total'
-    );
+  assert(byId(e.contacts, t.contact), 'Dealer not found');
+  let amount = r2(+t.amount);
+  assert(amount > 0, 'Enter the amount received');
+  let payers = (t.payers || [])
+    .filter((p) => String(p.name || '').trim() && +p.amount > 0)
+    .map((p) => ({ name: p.name.trim(), amount: +p.amount, ref: p.ref || '' }));
+  if (payers.length) {
+    assert(Math.abs(payers.reduce((a, p) => a + p.amount, 0) - amount) < 1, 'Payer amounts must add up to the receipt total');
   }
-  let i = createEngine(e);
-  let a = i
-    .sales()
-    .filter((e) => e.contact === t.contact && i.saleDue(e) > 0)
-    .sort((e, t) => e.date.localeCompare(t.date));
-  let o = t.date || TODAY;
-  let s = nextDocNo(e, 'PR', o);
-  let c = n;
-  let l = [];
-  if (t.alloc === 'manual') {
-    Object.entries(t.manual || {}).forEach(([e, t]) => {
-      t = Number(t);
-      if (!t) {
-        return;
-      }
-      let n = a.find((t) => t.id === e);
-      assert(n, `${e} has nothing due`);
-      assert(t <= i.saleDue(n) + 0.5, `${e}: more than the amount due`);
-      l.push({
-        doc: e,
-        amount: t,
-      });
-      c -= t;
-    });
-    assert(c >= -0.5, 'Allocated more than the amount received');
-  } else {
-    a.forEach((e) => {
-      if (c <= 0) {
-        return;
-      }
-      let t = Math.max(0, i.saleDue(e) - i.holdOf(e));
-      let n = Math.min(c, t);
-      if (n > 0) {
-        l.push({
-          doc: e.id,
-          amount: n,
-        });
-        c -= n;
-      }
-    });
-  }
-  l.forEach((n, i) =>
-    e.pay.push({
-      id: s + (i ? `-${i + 1}` : ''),
-      rcpt: s,
-      kind: 'in',
-      doc: n.doc,
-      contact: t.contact,
-      date: o,
-      amount: n.amount,
-      mode: t.mode,
-      ref: t.ref || '',
-      payers: r,
-    })
-  );
-  if (c > 0.5) {
-    e.pay.push({
-      id: `${s}-ADV`,
-      rcpt: s,
-      kind: 'in',
-      doc: '',
-      contact: t.contact,
-      date: o,
-      amount: c,
-      mode: t.mode,
-      ref: 'Advance (not allocated)',
-      payers: r,
-    });
-  }
-  (e.receipts ||= []).push({
-    id: s,
-    date: o,
-    contact: t.contact,
-    amount: n,
-    mode: t.mode,
-    alloc: t.alloc || 'fifo',
-    payers: r,
-    note: t.note || '',
-  });
-  return s;
+  if (t.utr) assertNewUtr(e, t.utr);
+  payers.forEach((p) => p.ref && assertNewUtr(e, p.ref));
+  let date = t.date || TODAY;
+  assert(date <= TODAY, 'The payment date is in the future');
+  let id = nextDocNo(e, 'PR', date);
+  postReceipt(e, id, { ...t, amount, date }, payers);
+  (e.receipts ||= []).push({ id, date, contact: t.contact, amount, mode: t.mode, alloc: t.alloc || 'fifo', payers, ...RECEIPT_FIELDS(t), status: 'ok' });
+  return id;
 }
+
+/** Correct a receipt (needs approval): the old split is cancelled and made again with the new values. */
+export function editReceipt(e, t) {
+  let r = byId(e.receipts, t.id);
+  assert(r && r.status !== 'cancelled', 'Receipt not found');
+  reasonOk(t.reason);
+  let amount = r2(+t.amount);
+  assert(amount > 0, 'Enter the amount received');
+  let date = t.date || r.date;
+  assert(date <= TODAY, 'The payment date is in the future');
+  if (t.utr) assertNewUtr(e, t.utr, r.id);
+  let round = (r.history || []).length + 1;
+  let money = Math.abs(amount - r.amount) > 0.005 || (t.contact && t.contact !== r.contact) || (t.alloc && t.alloc !== r.alloc) || t.manual || t.units;
+  r.history = [...(r.history || []), { at: new Date().toISOString(), amount: r.amount, date: r.date, mode: r.mode, utr: r.utr || '', contact: r.contact, reason: String(t.reason).trim() }];
+  let live = e.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled');
+  // Same way of splitting as before; a split by hand cannot be kept when the amount changes, so oldest first.
+  let units = t.units || live.flatMap((p) => p.units || []);
+  let alloc = t.alloc || r.alloc || 'fifo';
+  if (alloc === 'units' && !units.length) alloc = 'fifo';
+  if (alloc === 'manual' && !t.manual) alloc = 'fifo';
+  let next = { ...r, ...t, id: r.id, amount, date, units, mode: t.mode || r.mode, contact: t.contact || r.contact, alloc, utr: t.utr ?? r.utr ?? '' };
+  if (money) {
+    live.forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: `Receipt corrected: ${String(t.reason).trim()}` }));
+    postReceipt(e, r.id, next, r.payers?.length === 1 ? [{ ...r.payers[0], amount }] : [], round);
+  } else {
+    live.forEach((p) => Object.assign(p, { date, mode: next.mode, ref: next.utr || p.ref, ...(next.utr ? { utr: next.utr } : {}) }));
+  }
+  Object.assign(r, { date, amount, mode: next.mode, contact: next.contact, alloc: next.alloc, utr: next.utr, payer: t.payer ?? r.payer ?? '', app: t.app ?? r.app ?? '', note: t.note ?? r.note ?? '' });
+  return r.id;
+}
+
 export function sendToDealer(e, t, n, r = TODAY) {
   let i = byId(e.units, t);
   assert(i.status === 'in_stock', 'Only in-stock items can be sent');
@@ -647,8 +738,11 @@ export function addExpense(e, t) {
   let limit = +e.settings.expenseLimit || 0;
   // Above the limit, an expense by anyone but an admin waits for approval before it counts.
   let pending = limit > 0 && +t.amount > limit && !t.byAdmin;
+  // Paying GST first settles the tax collected on GST bills (it was never our income); the rest is a cost.
+  let gstPart = t.cat === 'GST payment' ? Math.min(+t.amount, Math.max(0, createEngine(e).gstCollectedDue())) : 0;
   e.expenses.push({
     id: n,
+    ...(gstPart ? { gstPart } : {}),
     date: t.date,
     cat: t.cat,
     desc: (t.desc || '').trim() || t.cat,
@@ -808,8 +902,10 @@ export function saveContact(e, t) {
 export function saveSettings(e, t) {
   if (t.gstin) {
     assert(GSTIN_RE.test(String(t.gstin).toUpperCase()), 'Company GSTIN format looks wrong (15 characters)');
+    let st = stateFromGstin(t.gstin);
+    assert(!st || !t.state || st === t.state, `This GSTIN is from ${st}, but the company state is ${t.state}`);
   }
-  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit', 'billRequiredAbove'];
+  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit', 'billRequiredAbove', 'minProfit', 'kycAbove', 'ewayAbove'];
   if (Array.isArray(t.locations)) {
     t.locations = [...new Set(t.locations.map((x) => String(x).trim()).filter(Boolean))];
     assert(t.locations.length >= 5, 'Keep at least 5 stock locations (the 4th is “with dealer”, the 5th “damaged / repair”)');
@@ -858,9 +954,9 @@ export function saveUser(e, t, n, r) {
   assert(String(t.name || '').trim(), 'Name is required');
   assert(/^[a-z0-9._-]{3,20}$/.test(i), 'Username: 3–20 letters/numbers, no spaces');
   assert(!t.phone || LOGIN_PHONE_RE.test(t.phone), 'Mobile: 10 digits starting 6–9, or + country code (e.g. +966501234567)');
-  assert(!e.users.some((e) => e.username === i && e.id !== t.id), 'This username is taken');
+  assert(!e.users.some((e) => e.username === i && e.id !== t.id && !e.deleted), 'This username is taken');
   assert(
-    !t.phone || !e.users.some((e) => e.phone === t.phone && e.id !== t.id),
+    !t.phone || !e.users.some((e) => e.phone === t.phone && e.id !== t.id && !e.deleted),
     'Another user has this mobile number'
   );
   assert(t.role, 'Choose a role');
@@ -1192,12 +1288,13 @@ export function reissueSale(e, t) {
   reasonOk(t.reason);
   let toBos = t.tax === 'bos';
   assert(['bos', 'margin', 'full'].includes(t.tax), 'Choose the correct document type');
-  assert(toBos !== (s.tax === 'bos'), toBos ? 'It is already a bill of supply' : 'It is already a tax invoice');
+  assert(toBos !== (s.tax === 'bos'), toBos ? 'It is already a Normal bill' : 'It is already a GST bill');
   assert(
     !(e.notes || []).some((n) => n.invoice === s.id && n.status !== 'cancelled'),
     'Void the credit/debit notes and returns on this invoice first'
   );
-  let nid = nextDocNo(e, toBos ? 'BOS' : 'INV', s.date);
+  assert(toBos || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
+  let nid = nextDocNo(e, toBos ? normalSeries(e) : 'INV', s.date);
   let copy = structuredClone(s);
   e.sales.push({ ...copy, id: nid, tax: t.tax, replaces: s.id, notes: `${copy.notes ? `${copy.notes} · ` : ''}Re-issued from ${s.id}` });
   s.lines.forEach((l) => {
@@ -1214,12 +1311,25 @@ export function editPurchase(e, t) {
   let pb = byId(e.purchases, t.id);
   assert(pb && pb.status !== 'cancelled', 'Bill not found');
   reasonOk(t.reason);
-  let before = { date: pb.date, notes: pb.notes, prices: pb.lines.map((u) => byId(e.units, u).price) };
+  let before = { date: pb.date, notes: pb.notes, staff: pb.staff, prices: pb.lines.map((u) => byId(e.units, u).price), serials: pb.lines.map((u) => byId(e.units, u).serial) };
   (t.lines || []).forEach((l) => {
     assert(pb.lines.includes(l.unit), 'That unit is not on this bill');
     assert(+l.price > 0, 'Price must be more than zero');
-    byId(e.units, l.unit).price = +l.price;
+    let u = byId(e.units, l.unit);
+    u.price = +l.price;
+    if (l.serial != null) {
+      let serial = String(l.serial).trim().toUpperCase();
+      assert(serial, 'Serial / IMEI is required');
+      assert(!e.units.some((x) => x.id !== u.id && x.serial.toUpperCase() === serial && !GONE.includes(x.status)), `Serial / IMEI ${serial} is already in the system`);
+      u.serial = serial;
+    }
+    if (l.cond) u.cond = l.cond;
   });
+  if (t.staff) {
+    assert(byId(e.staff, t.staff), 'Staff not found');
+    pb.staff = t.staff;
+    pb.team = teamForStaff(e, t.staff) || pb.team || '';
+  }
   pb.total = pb.lines.reduce((a, u) => a + byId(e.units, u).price, 0);
   if (t.date) pb.date = t.date;
   if (t.notes != null) pb.notes = t.notes;
@@ -1240,7 +1350,12 @@ export function editExpense(e, t) {
     desc: (t.desc ?? x.desc).trim() || x.cat,
     amount: +t.amount,
     mode: t.mode || x.mode,
+    remarks: t.remarks != null ? String(t.remarks).trim() : x.remarks || '',
   });
+  if (x.cat === 'GST payment') {
+    x.gstPart = 0;
+    x.gstPart = Math.min(x.amount, Math.max(0, createEngine(e).gstCollectedDue()));
+  } else delete x.gstPart;
   return x.id;
 }
 
@@ -1291,6 +1406,7 @@ export function reopenMonth(e, t) {
 
 /** Entries made through Claude (MCP) wait as drafts; confirming runs the real action. */
 export const DRAFT_ACTIONS = {
+  addDocument: (s, a) => addDocument(s, a.args, { id: a.by, name: a.byName || '' }),
   createPurchase: (s, a) => createPurchase(s, a.args, a.by),
   recordDealerReceipt: (s, a) => recordDealerReceipt(s, a.args),
   createSalesReturn: (s, a) => createSalesReturn(s, a.args),
@@ -1552,26 +1668,34 @@ export function markRepaired(e, id) {
 export const DOC_TYPES = {
   bill: 'Original purchase bill',
   warranty: 'Warranty card',
-  seller_id: 'Seller ID (Aadhaar / other)',
-  photo: 'Product photo / condition',
-  box: 'Box / serial sticker',
+  aadhaar_front: 'Aadhaar – front',
+  aadhaar_back: 'Aadhaar – back',
+  pan: 'PAN card',
+  other_id: 'Other ID',
+  photo: 'Product / condition photo',
+  box: 'Serial / box sticker',
   other: 'Other',
 };
 /** Only these may ever leave the company (shared with a dealer). Seller ID never. */
-export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo', 'box'];
-export const MAX_DOCS_PER_PURCHASE = 10;
+export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo'];
+export const MAX_DOCS_PER_PURCHASE = 15;
 export const BILL_STATUS = { received: 'Bill received', pending: 'Bill pending', none: 'No bill (seller does not have)' };
 
 const liveDocs = (e, pb) => (e.docs || []).filter((d) => d.pb === pb && d.status !== 'removed');
 
-/** Adds a file to a purchase (or one unit of it). Only adds — never changes money, so no approval. */
+/** Adds a file to a purchase (or one unit of it), or a seller's ID to their profile. No money changes, so no approval. */
 export function addDocument(e, t, user) {
-  let pb = byId(e.purchases, t.pb);
-  assert(pb, 'Purchase not found');
+  let pb = t.pb ? byId(e.purchases, t.pb) : null;
+  assert(!t.pb || pb, 'Purchase not found');
   assert(DOC_TYPES[t.type], 'Choose the document type');
   assert(t.file?.id, 'Upload the file first');
+  let kyc = isKycType(t.type);
+  let contact = kyc ? byId(e.contacts, t.contact || pb?.contact) : null;
+  assert(!kyc || contact, 'Choose whose ID this is');
+  assert(kyc || pb, 'Purchase not found');
+  if (AADHAAR_TYPES.includes(t.type)) assert(t.file.masked || t.masked, 'Cover the first 8 digits and the QR code before saving an Aadhaar photo');
   if (t.unit) assert(pb.lines.includes(t.unit), 'That unit is not on this purchase');
-  assert(liveDocs(e, pb.id).length < MAX_DOCS_PER_PURCHASE, `A purchase can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
+  if (pb) assert(liveDocs(e, pb.id).length < MAX_DOCS_PER_PURCHASE, `A purchase can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
   let o = t.type === 'bill' ? t.original || {} : {};
   let original =
     t.type === 'bill'
@@ -1586,12 +1710,14 @@ export function addDocument(e, t, user) {
   let id = newId('D');
   (e.docs ||= []).push({
     id,
-    pb: pb.id,
+    pb: pb?.id || '',
     unit: t.unit || '',
     type: t.type,
+    ...(kyc ? { contact: contact.id, kyc: true, masked: AADHAAR_TYPES.includes(t.type) } : {}),
     fileId: t.file.id,
     name: t.file.name || '',
     mime: t.file.mime || '',
+    size: +t.file.size || 0,
     note: String(t.note || '').trim(),
     original,
     at: new Date().toISOString(),
@@ -1599,14 +1725,15 @@ export function addDocument(e, t, user) {
     byName: user?.name || '',
     status: 'ok',
   });
-  let units = (t.unit ? [t.unit] : pb.lines).map((u) => byId(e.units, u)).filter(Boolean);
+  if (kyc && pb?.kycSkip) pb.kycSkip = { ...pb.kycSkip, addedLater: TODAY };
+  let units = kyc ? [] : (t.unit ? [t.unit] : pb.lines).map((u) => byId(e.units, u)).filter(Boolean);
   if (t.type === 'bill') units.forEach((u) => (u.billStatus = 'received'));
   let till = original?.warrantyTill || (t.type === 'warranty' ? t.warrantyTill : '');
   if (till) units.forEach((u) => (u.warrantyTill = till));
   return id;
 }
 
-/** Removing a file needs an admin (approval flow). The file stays in Drive; the entry is marked removed. */
+/** Removing a file needs an admin (approval flow). The entry is marked removed; an ID file then goes to the Drive bin, other files stay in their folder. */
 export function removeDocument(e, t) {
   let d = byId(e.docs, t.id);
   assert(d && d.status !== 'removed', 'Document not found');
@@ -1782,4 +1909,90 @@ export function snoozeFollowup(e, { id, due }) {
   assert(f && f.status === 'open', 'Follow-up not found');
   assert(due, 'Choose the new date');
   f.due = due;
+}
+
+// ---------------------------------------------------------------------------------------------
+// FINAL · 2. Credit note used by mistake: turn it into a sales return
+// ---------------------------------------------------------------------------------------------
+/** Full credit notes where the unit is still "sold": either a gift / write-off, or a return entered wrongly. */
+export const wrongCreditNotes = (e) => {
+  let eng = createEngine(e);
+  return (e.notes || []).filter((n) => {
+    if (n.kind !== 'credit' || n.units?.length || n.status === 'cancelled' || n.checkedPrice) return false;
+    let s = byId(e.sales, n.invoice);
+    return s && s.status !== 'cancelled' && eng.saleNet(s) <= 0.5 && s.lines.some((l) => !eng.isReturned(s, l));
+  });
+};
+/** The goods did come back: void the credit note and make the sales return (unit to stock, cost and profit reversed). */
+export function convertNoteToReturn(e, t) {
+  let n = byId(e.notes, t.id);
+  assert(n && n.kind === 'credit' && n.status !== 'cancelled' && !n.units?.length, 'Choose a live credit note without returned units');
+  let s = byId(e.sales, n.invoice);
+  let eng = createEngine(e);
+  let units = t.units?.length ? t.units : s.lines.filter((l) => !eng.isReturned(s, l)).map((l) => ({ unit: l.unit, cond: t.cond || 'good' }));
+  voidNote(e, { id: n.id, reason: String(t.reason || '').trim() || 'Goods came back — changed to a sales return' });
+  let id = createSalesReturn(e, { invoice: s.id, units, reason: t.reason || n.reason, date: t.date || n.date, refund: t.refund || { mode: 'adjust' } });
+  Object.assign(byId(e.notes, id), { fromNote: n.id });
+  n.replacedBy = id;
+  return id;
+}
+/** The admin confirms the full credit note really is a price reduction. */
+export function confirmPriceNote(e, id) {
+  let n = byId(e.notes, id);
+  assert(n, 'Note not found');
+  n.checkedPrice = true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// FINAL · delete and restore (nothing is ever wiped: the record is hidden with a reason)
+// ---------------------------------------------------------------------------------------------
+const IN_USE = {
+  contacts: (e, id) => e.purchases.some((p) => p.contact === id && p.status !== 'cancelled') || e.sales.some((s) => s.contact === id && s.status !== 'cancelled') || e.pay.some((p) => p.contact === id && p.status !== 'cancelled'),
+  items: (e, id) => e.units.some((u) => u.item === id && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status)),
+  staff: () => false,
+};
+export function deleteRecord(e, { collection, id, reason }, user) {
+  assert(['contacts', 'items', 'users', 'proformas'].includes(collection), 'This record is cancelled from its own screen');
+  let r = byId(e[collection], id);
+  assert(r && !r.deleted, 'Not found or already deleted');
+  reasonOk(reason);
+  if (collection === 'proformas') assert(r.status === 'draft', 'Only a draft proforma can be deleted');
+  if (collection === 'contacts') assert(!IN_USE.contacts(e, id), `${r.name} has bills or payments in the book — it cannot be deleted`);
+  if (collection === 'items') assert(!IN_USE.items(e, id), `${r.sku} has units in stock — sell or return them first`);
+  if (collection === 'users') {
+    assert(user && ['owner', 'admin'].includes(user.role), 'Only an admin can delete a login');
+    assert(r.id !== user.id, 'You cannot delete your own login');
+    assert(user.role === 'owner' || !['owner', 'admin'].includes(r.role), 'Only the super admin can delete an owner / admin login');
+    r.active = false;
+    assert(e.users.some((u) => u.role === 'owner' && u.active), 'Keep at least one active owner');
+  }
+  Object.assign(r, { deleted: true, deletedReason: String(reason).trim(), deletedAt: new Date().toISOString(), deletedBy: user?.name || '' });
+  if (collection === 'proformas') r.status = 'cancelled';
+  return r.name || r.sku || r.id;
+}
+export function restoreRecord(e, { collection, id }) {
+  let r = byId(e[collection], id);
+  assert(r?.deleted, 'Not found');
+  if (collection === 'users') {
+    assert(!e.users.some((u) => u.id !== r.id && !u.deleted && u.username === r.username), `Another login now uses @${r.username} — rename that one first`);
+    r.active = true;
+  }
+  Object.assign(r, { deleted: false, deletedReason: '', deletedAt: '', deletedBy: '' });
+  if (collection === 'proformas') r.status = 'draft';
+  return r.name || r.sku || r.id;
+}
+/** Records people can still pick: not deleted. */
+export const alive = (list) => (list || []).filter((r) => !r.deleted);
+
+// ---------------------------------------------------------------------------------------------
+// FINAL · 3d. E-way bill reminder
+// ---------------------------------------------------------------------------------------------
+/** Consignment above the limit → the app reminds to make an e-way bill (number can be noted). */
+export const needsEway = (e, value) => value > (+e.settings.ewayAbove || 50000);
+export function setEway(e, { sale, unit, no }) {
+  let r = sale ? byId(e.sales, sale) : byId(e.units, unit);
+  assert(r, 'Not found');
+  let v = String(no || '').replace(/\s/g, '');
+  assert(v === 'NA' || /^\d{12}$/.test(v), 'An e-way bill number has 12 digits');
+  r.eway = v;
 }

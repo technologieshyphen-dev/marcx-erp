@@ -1,9 +1,11 @@
-import { PrinterIcon, Share2Icon, UserCheckIcon } from 'lucide-react';
+import { UserCheckIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { PAY_MODES } from '../lib/constants.js';
-import { MOBILE_RE, STATE_CODES, TODAY, fmtDate, inr, waLink } from '../lib/format.js';
+import { GSTIN_RE, MOBILE_RE, STATE_CODES, TODAY, inr, stateFromGstin } from '../lib/format.js';
+import { maskId } from '../lib/kyc.js';
+import { KycBadge } from './documents.jsx';
 import { useStore } from '../store.jsx';
-import { Badge, Button, DataTable, DefList, Field, Input, Logo, Money, Select, Sheet, cx } from './ui.jsx';
+import { Button, DefList, Field, Input, Select, Sheet, cx } from './ui.jsx';
 /** Balance check summary: what the business has − what it owes = capital + retained profit. */
 export function PositionCard({ compact }) {
   let { c } = useStore();
@@ -55,6 +57,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
         state: c.state,
         gstin: c.gstin,
         idno: c.idno || '',
+        pan: c.pan || '',
         type: value.type || c.types.find((e) => e !== 'seller') || 'dealer',
         _filled: c.id,
       });
@@ -98,6 +101,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
             <UserCheckIcon className="h-3.5 w-3.5" />
             {' Known contact · '}
             {c.name}
+            {kind === 'seller' && <KycBadge contact={c.id} />}
           </span>
         )}
       </Field>
@@ -116,17 +120,14 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
         />
       </Field>
       {kind === 'seller' ? (
-        <Field label="Aadhaar / ID number" required hint="Used-goods KYC — prints on the purchase voucher">
-          <Input
-            value={value.idno || ''}
-            onChange={(e) => o('idno', e.target.value)}
-            placeholder="XXXX-XXXX-1234"
-          />
+        <Field label="Aadhaar (last 4 digits) or PAN" hint="Only the last 4 digits of an Aadhaar number are kept. The ID photo goes in step 5.">
+          <Input value={c && value.idno === c.idno ? maskId(value.idno || value.pan) : value.idno || ''} onChange={(e) => onChange({ ...value, idno: e.target.value, pan: '' })} placeholder="1234" autoComplete="off" />
         </Field>
       ) : (
-        <Field label="State" hint="Outside Kerala → IGST">
+        <Field label="State" hint={GSTIN_RE.test(value.gstin || '') ? 'From the GSTIN' : 'Place of supply · another state → IGST'}>
           <Select
-            value={value.state || S.settings.state}
+            disabled={GSTIN_RE.test(value.gstin || '')}
+            value={(GSTIN_RE.test(value.gstin || '') && stateFromGstin(value.gstin)) || value.state || S.settings.state}
             onChange={(e) => o('state', e.target.value)}
             options={STATE_CODES.map((e) => e[1])}
           />
@@ -145,7 +146,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
         </Field>
       )}
       {showGstin && (
-        <Field label="Buyer GSTIN (optional)" hint="Entered once — prints on their tax invoices (B2B)">
+        <Field label="Buyer GSTIN (GST dealers)" hint="Entered once — prints on their GST bills (B2B)" error={(value.gstin || '').length === 15 && !GSTIN_RE.test(value.gstin) ? 'GSTIN format looks wrong' : ''}>
           <Input
             value={value.gstin || ''}
             onChange={(e) => o('gstin', e.target.value.toUpperCase().slice(0, 15))}

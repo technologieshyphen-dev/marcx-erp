@@ -30,13 +30,11 @@ function DocHeader({ title, subtitle, no, date, extra }) {
         <div className="mt-2 text-[11.5px] leading-relaxed text-ink/80">
           <b className="text-ink">{a_settings.company}</b>
           <br />
-          {a_settings.address}
-          <br />
-          {'Ph '}
-          {a_settings.phone}
-          {' · '}
-          {a_settings.email}
-          <br />
+          {[a_settings.address, [a_settings.phone && `Ph ${a_settings.phone}`, a_settings.email].filter(Boolean).join(' · ')].filter(Boolean).map((line) => (
+            <span key={line} className="block">
+              {line}
+            </span>
+          ))}
           <b>GSTIN:</b> {a_settings.gstin || <span className="text-neg">not entered (Settings)</span>}
           {' · State: '}
           {a_settings.state}

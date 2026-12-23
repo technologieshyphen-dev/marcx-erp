@@ -84,6 +84,7 @@ export const api = {
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
   googleConnect: (payload) => request('POST', '/google/connect', { body: payload }),
   system: () => request('GET', '/system', { timeout: 30000 }),
+  startReal: (payload) => request('POST', '/start', { body: payload, timeout: 90000 }),
   storage: () => request('GET', '/storage', { timeout: 60000 }),
   backups: () => request('GET', '/backups', { timeout: 30000 }),
   backupNow: (payload) => request('POST', '/backups', { body: payload, timeout: 90000 }),

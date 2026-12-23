@@ -167,7 +167,7 @@ function MonthlyPL() {
   return (
     <Card
       title="Profit & loss by accounting period"
-      sub="Period = 6th → 5th (named after the month it starts). Before Nov 2026: calendar months. Final = turnover − cost − sale exp − office exp − salaries. GST on the margin still has to be paid from it."
+      sub="Period = 6th → 5th (named after the month it starts). Final = turnover − cost − sale exp − office exp − salaries. GST on the margin still has to be paid from it."
       actions={
         <Button
           variant="secondary"

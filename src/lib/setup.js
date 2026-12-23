@@ -9,11 +9,18 @@ export const COLLECTIONS = [
   'capital', 'closings', 'changes', 'priceList', 'purchaseReturns', 'docs', 'jobs', 'followups',
 ];
 
+/** Example details that came with the first demo page. They are never used on a real bill. */
+export const OLD_DEMO = {
+  address: 'Mavoor Road, Kozhikode, Kerala 673004',
+  terms: 'Goods once sold will not be taken back except under the written warranty. Subject to Kozhikode jurisdiction.',
+};
+export const DEFAULT_TERMS = 'Goods once sold will not be taken back except under the written warranty. Subject to Kerala jurisdiction.';
+
 export const DEFAULT_COMPANY = {
   company: 'INMARKX DIGI HUB PRIVATE LIMITED',
   brand: 'MARCX',
   tagline: 'Rebuy the Resold.',
-  address: 'Mavoor Road, Kozhikode, Kerala 673004',
+  address: '',
   phone: '',
   email: '',
   gstin: '',
@@ -28,7 +35,7 @@ export function defaultSettings(company = {}) {
     cin: '',
     bank: '',
     upi: '',
-    terms: 'Goods once sold will not be taken back except under the written warranty. Subject to Kozhikode jurisdiction.',
+    terms: DEFAULT_TERMS,
     costBasis: 'agreed',
     minCash: 25000,
     stockDays: 15,

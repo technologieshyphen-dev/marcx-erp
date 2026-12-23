@@ -24,12 +24,20 @@ async function updateSystem(r, change) {
   return s;
 }
 
-async function zipJson(name, state, rev) {
+export async function zipJson(name, state, rev) {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   zip.file(name, JSON.stringify({ format: 'MARCX_ERP_BACKUP', version: 1, createdAt: new Date().toISOString(), rev, data: state }));
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
+
+/** The content of a backup ZIP: { format, data, … }. */
+export async function openZip(buffer) {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(buffer);
+  return JSON.parse(await Object.values(zip.files).find((f) => f.name.endsWith('.json')).async('string'));
+}
+export const addBackupEntry = (r, entry) => updateSystem(r, (s) => (s.backups = [entry, ...(s.backups || [])].slice(0, 200)));
 
 /** Makes a backup and notes the result (OK / Failed) in the backups list. */
 export async function runBackup(r, kind, { period, by = 'System' } = {}) {
@@ -71,7 +79,8 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
       old = daily.slice(KEEP_DAYS);
       list = list.filter((b) => !old.includes(b));
     }
-    s.backups = list.slice(0, 200);
+    // the trial entries from before the real start are never dropped from the list
+    s.backups = [...list.filter((b) => b.kind !== 'start').slice(0, 199), ...list.filter((b) => b.kind === 'start')];
   });
   for (const b of old) for (const f of b.files || []) await r.storage.trash(f.id).catch(() => null);
   return entry;
@@ -89,10 +98,7 @@ async function readBackup(r, id) {
   if (!file) throw httpError(404, 'Backup not found');
   const raw = await r.storage.readById(file.id);
   if (!raw) throw httpError(404, 'The backup file is missing from Drive');
-  const { default: JSZip } = await import('jszip');
-  const zip = await JSZip.loadAsync(raw.buffer);
-  const inner = Object.values(zip.files).find((f) => f.name.endsWith('.json'));
-  return { b, pack: JSON.parse(await inner.async('string')) };
+  return { b, pack: await openZip(raw.buffer) };
 }
 
 export async function downloadBackup(r, id, name) {

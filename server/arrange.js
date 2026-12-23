@@ -55,17 +55,28 @@ export function planOf(state, { files, folders }) {
 
 const readSystem = async (r) => (await r.storage.read('system')) || {};
 
+/** Only one job at a time may move files in Drive. → token, or null when another one is running. */
+export async function takeLock(r) {
+  const sys = await readSystem(r);
+  if (sys.arrange?.lock && Date.now() - sys.arrange.lock.at < LOCK_MS) return null;
+  // Two servers can start together: whoever is still noted after a moment goes on.
+  const token = crypto.randomUUID();
+  await r.storage.write('system', { ...sys, arrange: { ...sys.arrange, lock: { at: Date.now(), token } } });
+  if (r.storage.kind === 'drive') await wait(900);
+  return (await readSystem(r)).arrange?.lock?.token === token ? token : null;
+}
+export async function freeLock(r, token, last) {
+  const now = await readSystem(r);
+  if (now.arrange?.lock && now.arrange.lock.token !== token) return;
+  await r.storage.write('system', { ...now, arrange: { last: last ? { ...last, at: new Date().toISOString() } : now.arrange?.last || null, lock: null } });
+}
+
 /** @returns {{ left, done, moved, made, failed, missing, busy? }} */
 export async function arrange(r, { budgetMs = 40_000 } = {}) {
   if (r.storage.kind !== 'drive') return { left: 0, done: 0 };
   const start = Date.now();
-  const sys = await readSystem(r);
-  if (sys.arrange?.lock && Date.now() - sys.arrange.lock.at < LOCK_MS) return { ...sys.arrange.last, busy: true };
-  // Two servers can start together: whoever is still noted after a moment goes on.
-  const token = crypto.randomUUID();
-  await r.storage.write('system', { ...sys, arrange: { ...sys.arrange, lock: { at: Date.now(), token } } });
-  await wait(900);
-  if ((await readSystem(r)).arrange?.lock?.token !== token) return { ...sys.arrange?.last, busy: true };
+  const token = await takeLock(r);
+  if (!token) return { ...(await readSystem(r)).arrange?.last, busy: true };
 
   const { state } = await r.loadState();
   const { jobs, missing } = planOf(state, await r.storage.inventory());
@@ -90,8 +101,7 @@ export async function arrange(r, { budgetMs = 40_000 } = {}) {
   await Promise.all([worker(), worker(), worker()]);
   out.left = jobs.length - out.done;
   if (!queue.length && !out.failed) await r.storage.dropEmpty(['bills', 'documents']).catch((e) => console.error('[arrange]', e.message));
-  const now = await readSystem(r);
-  await r.storage.write('system', { ...now, arrange: { last: { ...out, ...(error ? { error } : {}), at: new Date().toISOString() }, lock: null } });
+  await freeLock(r, token, { ...out, ...(error ? { error } : {}) });
   return { ...out, ...(error ? { error } : {}) };
 }
 

@@ -790,7 +790,7 @@ export function createEngine(e) {
       .forEach((j) =>
         t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, TODAY)} days · ${j.id}`, d: `${m(u(j.unit) || {})} · ${j.shop || j.status}`, go: '/stock?f=repair' })
       );
-    if (Ce() < e_settings.minCash) {
+    if (Se().length && Ce() < e_settings.minCash) {
       t.push({
         lvl: 'warn',
         t: 'Low cash',
@@ -830,12 +830,20 @@ export function createEngine(e) {
         });
       }
     }
+    if (!e_settings.address || !e_settings.phone) {
+      t.push({
+        lvl: 'warn',
+        t: `Company ${[!e_settings.address && 'address', !e_settings.phone && 'phone'].filter(Boolean).join(' and ')} not entered`,
+        d: 'It is printed on every bill. Enter it in Settings → Company.',
+        go: '/settings#company',
+      });
+    }
     if (!e_settings.gstin) {
       t.push({
         lvl: 'warn',
         t: 'Company GSTIN not entered',
         d: 'GST bills cannot be made until it is in Settings → Company.',
-        go: '/settings',
+        go: '/settings#company',
       });
     }
     (e.notes || [])
@@ -1031,6 +1039,8 @@ export function createEngine(e) {
     activeStaff: ge,
     cashEntries: Se,
     closing: Ce,
+    /** False in a new book, where no money has been entered yet. */
+    hasMoney: () => Se().length > 0,
     accountBalances: we,
     monthPL: Te,
     yearPL: Ee,

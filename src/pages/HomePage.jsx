@@ -35,6 +35,7 @@ import {
   YAxis,
 } from 'recharts';
 import { PositionCard } from '../components/shared.jsx';
+import { StartList } from '../components/realStart.jsx';
 import { TodayList } from '../components/today.jsx';
 import { Button, Card, DataTable, DefList, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
@@ -76,7 +77,7 @@ function AttentionStrip() {
   let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > S.settings.stockDays);
   let pend = pendingChanges(S, user);
   let cash = c.closing();
-  let low = cash < (+S.settings.minCash || 0);
+  let low = c.hasMoney() && cash < (+S.settings.minCash || 0);
   let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
   let items = [
     ...(system?.alerts || []).map((a) => ({ t: a.t, v: a.lvl === 'crit' ? 'Urgent' : 'Check', s: a.d, go: a.go || '/settings#storage', tone: a.lvl === 'crit' ? 'neg' : 'warn' })),
@@ -202,6 +203,7 @@ function OwnerHome() {
         }
       />
       <PeriodChip />
+      <StartList />
       <AttentionStrip />
       {user.staffId && <TodayList compact />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
@@ -251,7 +253,7 @@ function OwnerHome() {
       <div className="grid gap-5 xl:grid-cols-3">
         <Card
           title="Period by period"
-          sub="Gross vs final profit by accounting period (6th → 5th; Nov 2026 = 1 Nov – 5 Dec)"
+          sub="Gross and final profit of each accounting period (6th → 5th)"
           className="xl:col-span-2"
           actions={
             <div className="flex items-center gap-3 text-[12px] font-semibold text-muted">
@@ -270,6 +272,9 @@ function OwnerHome() {
             </div>
           }
         >
+          {!f.some((x) => x.gross || x.final) ? (
+            <Empty text="The chart starts with the first sale." />
+          ) : (
           <div className="h-[260px] w-full sm:h-[300px]">
             <ResponsiveContainer>
               <BarChart
@@ -326,6 +331,7 @@ function OwnerHome() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+          )}
         </Card>
         {can(user, 'partners') && (
           <Card title="Balance check" sub={`${e.partners().map((x) => x.name).join(' · ')} and investors`}>
@@ -383,6 +389,7 @@ function OwnerHome() {
             </Button>
           }
         >
+          {!m.length && <Empty text="Nothing in stock yet." />}
           <ul className="flex flex-col gap-3.5">
             {m.map((e) => {
               let T = _[e.k] || BoxesIcon;
@@ -425,6 +432,7 @@ function OwnerHome() {
           }
           className="lg:col-span-2 xl:col-span-1"
         >
+          {!g.length && <Empty text="No sale yet." />}
           <ul className="divide-y divide-line">
             {g.map((t) => (
               <li key={t.id}>
@@ -631,6 +639,7 @@ function OpsHome() {
           </Button>
         }
       >
+        {!r.some((e) => e.sal.target > 0) && <Empty text="No staff with a target yet. Set it in Payroll." />}
         <ul className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2">
           {r
             .filter((e) => e.sal.target > 0)

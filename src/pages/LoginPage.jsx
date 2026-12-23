@@ -119,7 +119,7 @@ export function AuthShell({ children, wide = false }) {
         <p className="relative mt-10 text-[12px] text-nav-muted">
           {'© '}
           {new Date().getFullYear()}
-          {' INMARKX DIGI HUB PRIVATE LIMITED · Kozhikode, Kerala'}
+          {' INMARKX DIGI HUB PRIVATE LIMITED · Kerala, India'}
         </p>
       </aside>
       <main className="relative flex flex-col justify-center px-5 py-10 sm:px-10">

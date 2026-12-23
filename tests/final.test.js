@@ -513,3 +513,126 @@ test('older files and bills are put into the month folders, once, and the rest i
   assert.equal(again.moved + again.made, 0, JSON.stringify(again));
   assert.equal((await api.call('GET', '/storage', undefined, token)).body.arrange.left, 0);
 });
+
+// ---- starting with real data ---------------------------------------------------------------------
+test('real book: logins, partners and settings stay, the demo address goes, chosen lists can be kept', async () => {
+  const { realBook } = await import('../server/start.js');
+  const { OLD_DEMO } = await import('../src/lib/setup.js');
+  const s = book({ opening: 150000, address: OLD_DEMO.address, terms: OLD_DEMO.terms, phone: '9000000001' });
+  s.staff.push({ id: 'S2', name: 'Nimisha', history: [] }, { id: 'S3', name: 'Trial person', history: [] });
+  s.users.push({ id: 'U2', name: 'Nimisha', role: 'staff', staffId: 'S2', active: true, pass: 'y' });
+  s.investors.push({ id: 'I9', name: 'Outside investor', kind: 'investor', terms: [] });
+  const u = buy(s, 25000);
+  sell(s, [u], 29000);
+  const before = structuredClone(s);
+  const r = realBook(s, { by: 'Hawas' });
+  assert.deepEqual(s, before, 'the trial book itself is not touched');
+  for (const c of ['purchases', 'sales', 'units', 'pay', 'contacts', 'items', 'capital', 'docs']) assert.equal(r[c].length, 0, c);
+  assert.deepEqual(r.users, s.users);
+  assert.deepEqual(r.staff.map((x) => x.id), ['S1', 'S2'], 'staff with a login stay');
+  assert.deepEqual(r.investors.map((x) => x.name).sort(), ['Hawaz', 'Momi (Muhammed)', 'Rifan']);
+  assert.deepEqual(r.settings.profitSplits, s.settings.profitSplits);
+  assert.equal(r.settings.address, '');
+  assert.ok(!/Kozhikode/.test(r.settings.terms));
+  assert.equal(r.settings.phone, '9000000001');
+  assert.equal(r.settings.gstin, '32ABCDE1234F1Z5');
+  assert.equal(r.audit.length, 1);
+  const e = createEngine(r);
+  assert.equal(e.balanceCheck().difference, 0);
+  assert.equal(e.closing(), 0);
+  assert.ok(!e.alerts().some((a) => a.t === 'Low cash'), 'an empty book has no low-cash alarm');
+  assert.ok(e.alerts().some((a) => /address not entered/.test(a.t)));
+  assert.equal(A.createPurchase(r, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1').slice(-4), '0001');
+  assert.equal(realBook(s, { keep: ['contacts', 'items'] }).contacts.length, s.contacts.length);
+});
+
+test('start real business: checked backup, trial files archived, numbers from 0001, only once', async () => {
+  const { getStorage } = await import('../server/storage.js');
+  const storage = await getStorage();
+  const live = (re) => paths().filter((p) => re.test(p));
+  const trial = await data(token);
+  assert.ok(trial.state.purchases.length && trial.state.sales.length);
+  assert.ok(live(/^MARCX ERP Data\/Periods\//).length > 5);
+  const kyc = live(/^MARCX ERP Data\/KYC/).length;
+  // another server that has been working with the same folders
+  const other = new (await import('../server/storage.js?server=start')).DriveStorage();
+  const { purchaseFolder } = await import('../server/layout.js');
+  await other.read('meta');
+  await other.ensurePath(purchaseFolder(trial.state, trial.state.purchases.at(-1)));
+
+  const start = (t, body = { confirm: 'START' }) => api.call('POST', '/start', body, t);
+  assert.equal((await start(tok2)).status, 403, 'a partner / admin cannot');
+  assert.equal((await start(token, { confirm: 'yes' })).status, 400);
+
+  // Drive does not answer while the folders are moved: nothing is lost
+  const archive = storage.archive.bind(storage);
+  storage.archive = async () => {
+    throw Object.assign(new Error('Drive is down'), { status: 502 });
+  };
+  assert.equal((await start(token)).status, 502);
+  assert.equal((await data(token)).state.purchases.length, trial.state.purchases.length);
+  // somebody saves in the same moment: stopped, folders go back
+  storage.archive = async (into) => {
+    const moved = await archive(into);
+    const now = await data(token);
+    await save(token, now.state, (n) => n.audit.unshift({ id: 'LX1', at: new Date().toISOString(), user: 'Hawas', action: 'Test', ref: '', detail: '' }));
+    return moved;
+  };
+  assert.equal((await start(token)).status, 409);
+  assert.ok(live(/^MARCX ERP Data\/Periods\//).length > 5, 'folders are back');
+  storage.archive = archive;
+
+  const old = await data(token);
+  const r = await start(token);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const now = await data(token);
+  for (const [k, v] of Object.entries(now.state)) if (Array.isArray(v) && !['users', 'staff', 'investors', 'audit'].includes(k)) assert.equal(v.length, 0, k);
+  assert.equal(now.state.users.length, old.state.users.length);
+  assert.ok(now.state.settings.startedOn);
+  assert.equal(now.state.audit[0].action, 'Started the real book');
+
+  // Drive: nothing of the trial is left outside the archive, and nothing was thrown away
+  assert.equal(live(/^MARCX ERP Data\/(Periods|KYC|Exports)/).length, 0, live(/Periods|KYC/).slice(0, 5).join('\n'));
+  assert.ok(live(/Backups\/Before the start .*\/Periods\//).length > 5);
+  assert.equal(live(/Backups\/Before the start .*\/KYC/).length, kyc);
+  assert.ok(live(/Before the start .*\/MARCX-trial-.*\.xlsx$/).length >= 1);
+  const list = (await api.call('GET', '/backups', undefined, token)).body.backups;
+  const entry = list.find((b) => b.kind === 'start');
+  assert.ok(entry?.ok);
+  const test1 = await api.call('POST', `/backups/${encodeURIComponent(entry.id)}/test`, {}, token);
+  assert.equal(test1.body.ok, true, JSON.stringify(test1.body));
+  assert.equal(test1.body.counts.find((c) => c.name === 'purchases').backup, old.state.purchases.length);
+
+  // the filler of older files leaves the archive alone
+  const arr = (await api.call('POST', '/storage/arrange', {}, token)).body;
+  assert.equal(arr.moved + arr.made + arr.left + arr.missing, 0, JSON.stringify(arr));
+
+  // a page still showing the trial cannot save into the real book
+  const stale = structuredClone(old.state);
+  A.createPurchase(stale, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'LG', model: '1 ton', serial: 'STALE1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1');
+  const { DATA_VERSION } = await import('../src/lib/migrate.js');
+  const d = diffState(old.state, stale);
+  const refused = await api.call('POST', '/sync', { v: DATA_VERSION, baseRev: old.rev, batch: 'stale', ops: d.ops, meta: d.meta }, token);
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /new book/);
+
+  // the first real bill: number 0001, its files in a new month folder — also from the other server
+  const w = await save(token, now.state, (n) => A.createPurchase(n, { date: day(0), staff: 'S1', seller: { name: 'First seller', phone: '9847000055' }, goods: 'received', byAdmin: true, idReason: 'Will send', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 5000, mode: 'Cash' }, 'USR1'));
+  assert.equal(w.res.status, 200, JSON.stringify(w.res.body));
+  const pb = (await data(token)).state.purchases;
+  assert.equal(pb.length, 1);
+  assert.match(pb[0].id, /^PB\/\d\d-\d\d\/0001$/);
+  const file = pb[0].id.replace(/\//g, '-');
+  assert.ok(await waitFor(() => live(new RegExp(`^MARCX ERP Data/Periods/[^/]+/Purchases/${file} - First seller/.*PV.*\\.pdf$`)).length), live(/^MARCX ERP Data\/Periods/).join('\n'));
+  await other.read('meta');
+  const seen = await other.ensurePath(purchaseFolder((await data(token)).state, pb[0]));
+  assert.ok(!pathOf(seen.id).join('/').includes('Before the start'), pathOf(seen.id).join('/'));
+
+  // never a second time, not even after an old backup is restored
+  assert.equal((await start(token)).status, 409);
+  await api.call('POST', '/admin/import', { format: 'MARCX_ERP_BACKUP', version: 1, data: { ...old.state, users: (await storage.read('users')) } }, token);
+  assert.ok((await data(token)).state.settings.startedOn, 'the book remembers that it was started');
+  assert.equal((await start(token)).status, 409);
+  const h = (await api.call('GET', '/health')).body;
+  assert.equal(typeof h.backup, 'object');
+});

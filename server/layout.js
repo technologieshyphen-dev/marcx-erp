@@ -3,14 +3,15 @@
 //   MARCX ERP Data/
 //     Live/                                   current data + MARCX ERP Data.xlsx
 //     Periods/2026-12 (06 Dec 2026 - 05 Jan 2027)/
-//       Purchases/PB-26-27-0001 - Habb/       bill, warranty, photos
+//       Purchases/PB-26-27-0001 - Seller/      bill, warranty, photos
 //       Sales/INV-26-27-0001 - Dealer/        invoice and challan PDF
-//       Receipts/PR-26-27-0001 - Hbbb/        payment screenshots, receipt PDF
-//       Returns/SR-26-27-0001 - Hbbb/         credit / debit note PDF
+//       Receipts/PR-26-27-0001 - Anil/        payment screenshots, receipt PDF
+//       Returns/SR-26-27-0001 - Anil/         credit / debit note PDF
 //       Expenses/                             expense bills
 //       Backup/                               monthly Excel + JSON zip
-//     KYC (private)/Seller 7025737172 - Hbbb/ masked Aadhaar, PAN
+//     KYC (private)/Seller 9000000000 - Anil/ masked Aadhaar, PAN
 //     Backups/Daily/                          last 30 days
+//     Backups/Before the start 2026-12-23/    the trial entries: backup, Excel and their files
 //
 // A folder is a list of { name, key }: `key` is kept on the Drive folder, so renaming a party never makes a second folder.
 import { DEFAULT_PERIOD_RULES, periodOf, periodRange } from '../src/lib/periods.js';
@@ -33,6 +34,9 @@ export const EXPORTS = [{ name: 'Exports', key: 'exports' }];
 export const BACKUPS = [{ name: 'Backups', key: 'backups' }];
 export const DAILY = [...BACKUPS, { name: 'Daily', key: 'backups-daily' }];
 export const RESTORE_TEST = [...BACKUPS, { name: 'Restore test', key: 'backups-test' }];
+/** What was entered before the real business started (server/start.js). */
+export const archiveFolder = (day) => [...BACKUPS, { name: `Before the start ${day}`, key: `archive:${day}` }];
+export const ARCHIVE_ROLES = ['periods', 'kyc', 'exports'];
 const PERIODS = { name: 'Periods', key: 'periods' };
 const KYC = { name: 'KYC (private)', key: 'kyc' };
 

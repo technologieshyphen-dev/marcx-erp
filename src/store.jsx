@@ -514,6 +514,27 @@ export function StoreProvider({ children }) {
     [adoptServerState, flush]
   );
 
+  /** Super admin, once: archives the trial entries and opens the empty real book. → { ok } or { error } */
+  const startReal = useCallback(
+    async (payload) => {
+      const saved = await saveNow();
+      if (saved.error) return saved;
+      // While the month folders in Drive are being filled the server asks to wait: try again until they are free.
+      for (let i = 0; ; i++) {
+        try {
+          await api.startReal(payload);
+          const { state: fresh, rev } = await api.data();
+          adoptServerState(fresh, rev);
+          return { ok: true };
+        } catch (e) {
+          if (e.status !== 503 || i >= 14) return { error: e.message };
+          await new Promise((ok) => setTimeout(ok, 7000));
+        }
+      }
+    },
+    [adoptServerState, saveNow]
+  );
+
   const value = {
     S: state,
     c: engine,
@@ -547,6 +568,7 @@ export function StoreProvider({ children }) {
     renamed,
     syncNow: () => (mode === 'server' ? flush().then(() => pull(true)) : Promise.resolve()),
     restoreBackup,
+    startReal,
   };
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

@@ -484,7 +484,7 @@ const TOOLS = [
   {
     name: 'create_purchase',
     title: 'Draft a purchase bill',
-    description: 'Drafts a purchase (e.g. "Daikin 1 ton 3 star from Shibin Kannur ₹25,800 cash"). Checks the team price range. The bill is posted only after the user confirms the draft in the app.',
+    description: 'Drafts a purchase (e.g. "Daikin 1 ton 3 star from Anil Thrissur ₹25,800 cash"). Checks the team price range. The bill is posted only after the user confirms the draft in the app.',
     inputSchema: {
       type: 'object',
       properties: {

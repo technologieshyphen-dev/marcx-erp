@@ -22,6 +22,9 @@ const KEEP_BATCHES = 80;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const setupRequired = () => Object.assign(new Error('The company is not set up yet.'), { status: 409, code: 'setup_required' });
 
+/** Facts about the book itself that stay when its content is replaced or upgraded. */
+const lasting = (meta) => Object.fromEntries(['startedAt', 'bookRev'].filter((k) => meta?.[k]).map((k) => [k, meta[k]]));
+
 export const isCollection = (key, value) => Array.isArray(value);
 
 /** Splits a full ERP state object into the meta document and collection arrays. */
@@ -171,16 +174,20 @@ export class Repo {
     this.onChange(this, [], []);
   }
 
-  /** Writes a complete state (first set-up, restored backup or upgrade). */
-  async writeState(state, by = 'System') {
+  /**
+   * Writes a complete state (first set-up, restored backup, start of the real book).
+   * `guard(meta)` may stop it, looking at the newest stored book; `extra` goes into the meta document.
+   */
+  async writeState(state, by = 'System', { extra = {}, guard = null } = {}) {
     const { meta, collections } = splitState(state);
     Object.keys(collections).forEach(assertDocName);
-    const prepare = async (prev) => ({
-      writes: collections,
-      full: true,
-      next: { ...meta, collections: Object.keys(collections), batches: prev?.batches || [] },
-      result: (next) => next,
-    });
+    const prepare = async (prev) => {
+      if (prev) guard?.(prev);
+      const next = { ...meta, ...lasting(prev), ...extra, collections: Object.keys(collections), batches: prev?.batches || [] };
+      if (prev) next.bookRev = (prev.rev || 0) + 1; // pages that still show the older book may not save into this one
+      if (next.startedAt && !next.settings?.startedOn) next.settings = { ...next.settings, startedOn: next.startedAt.slice(0, 10) };
+      return { writes: collections, full: true, next, result: (saved) => saved };
+    };
     if (await this.meta()) return this.commit(by, prepare);
     const plan = await prepare(null);
     await Promise.all(Object.entries(collections).map(([name, rows]) => this.storage.write(name, rows)));
@@ -221,7 +228,7 @@ export class Repo {
         backed = true;
       }
       const { meta: m, collections } = splitState(migrate(structuredClone(state)));
-      return { writes: collections, full: true, next: { ...m, collections: Object.keys(collections), batches: meta.batches || [] }, result: null };
+      return { writes: collections, full: true, next: { ...m, ...lasting(meta), collections: Object.keys(collections), batches: meta.batches || [] }, result: null };
     });
     await this.storage.tidy?.().catch((e) => console.error('[tidy]', e.message));
   }

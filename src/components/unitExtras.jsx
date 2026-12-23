@@ -159,7 +159,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
           <Input type="date" value={date} max={TODAY} onChange={(e) => setDate(e.target.value)} />
         </Field>
         <Field label="Note">
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Lorry KL-13 / Shibin" />
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Lorry number / who takes it" />
         </Field>
         <Hint>“With dealer” is set by Send to dealer; “Damaged / Repair” by a job card or a damaged return.</Hint>
       </div>

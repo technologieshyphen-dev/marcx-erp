@@ -66,3 +66,14 @@ Test: open a purchase → “Voucher on WhatsApp”. Settings → Storage & back
 
 ## Needs the CA's word
 1. Normal bill: no tax printed, GST on the margin counted. 2. Its number series. 3. Repair cost is not taken off the margin.
+
+## Starting with real data (23 December 2026)
+
+- **Settings → Start real business** (super admin only, once): makes a full backup (ZIP and Excel) in `Backups/Before the start <date>`, opens it again and counts every record, moves the trial's month, KYC and export folders into the same archive, and empties the book. Bill numbers start at 0001.
+- Stays: logins, company settings, partners and their profit split, and staff that a login belongs to. Items, price ranges, contacts and staff can be kept with a switch.
+- If Drive does not answer, or somebody saves in the same moment, nothing is changed. A page that still shows the trial cannot save into the real book.
+- After that, records are only cancelled with a reason. The step cannot be done again, also not after restoring an old backup.
+- The example address and jurisdiction of the first demo are no longer used. Alerts ask for the company address and phone.
+- **Home → Before daily work**: what is still missing (address, GSTIN, money in hand, logins, items, price ranges, stock, e-mail codes).
+- `/api/health` shows when the last backup was made and whether it worked.
+

@@ -159,7 +159,7 @@ function StaffForm({ staff, onClose }) {
         <Field
           label="Effective from (period)"
           className="col-span-2"
-          hint="e.g. ₹12,000 till October, ₹15,000 from November 2026"
+          hint="An earlier period keeps its old salary; the new one counts from the period you choose"
         >
           <Select
             value={o.effectiveFrom}

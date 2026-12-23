@@ -1,0 +1,99 @@
+// "Start real business": done once, by the super admin, when the trial entries are over.
+//
+//   1. everything in the book goes into a backup (ZIP and Excel) that is opened again and counted
+//   2. the month, KYC and export folders of the trial move into the same archive folder in Drive
+//   3. the book is emptied; bill numbers start again at 0001
+//
+// Logins, company settings, the partners and their profit split stay. Nothing is deleted from Drive.
+// It can never be done a second time: from then on records are only cancelled, never removed.
+import { indiaDate } from '../src/lib/format.js';
+import { periodOf, periodRange } from '../src/lib/periods.js';
+import { OLD_DEMO, DEFAULT_TERMS } from '../src/lib/setup.js';
+import { freeLock, takeLock } from './arrange.js';
+import { addBackupEntry, openZip, zipJson } from './backup.js';
+import { buildWorkbook } from './excel.js';
+import { archiveFolder, rulesOf } from './layout.js';
+
+const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+/** The word that must be typed, so that one wrong tap never empties the book. */
+export const START_WORD = 'START';
+/** Lists the owner may carry over into the real book. */
+export const CAN_KEEP = ['items', 'priceList', 'contacts', 'staff'];
+
+const lists = (state) => Object.entries(state).filter(([, v]) => Array.isArray(v));
+const count = (state) => lists(state).reduce((n, [, v]) => n + v.length, 0);
+
+/** The empty book made from the trial book. Pure, so it can be checked in a test. */
+export function realBook(state, { keep = [], by = 'System', at = new Date().toISOString(), detail = '' } = {}) {
+  const day = indiaDate(new Date(at));
+  const out = { ...structuredClone(state), n: {} };
+  for (const [name] of lists(state)) if (name !== 'users' && !keep.includes(name)) out[name] = [];
+  const logins = state.users || [];
+  // A person or partner that a login belongs to stays, otherwise that login would stop working.
+  if (!keep.includes('staff')) out.staff = structuredClone((state.staff || []).filter((s) => s.office || logins.some((u) => u.staffId === s.id)));
+  out.investors = structuredClone((state.investors || []).filter((i) => i.kind === 'partner' || logins.some((u) => u.investorId === i.id)));
+  const s = out.settings;
+  s.startedOn = day;
+  s.opening = 0; // the money in hand on the real first day is entered again
+  s.openingDate = periodRange(periodOf(day, rulesOf(state)), rulesOf(state)).start;
+  // The first version came with the example address of the demo. It must not be printed on a real bill.
+  if (s.address === OLD_DEMO.address) s.address = '';
+  if (s.terms === OLD_DEMO.terms) s.terms = DEFAULT_TERMS;
+  out.audit = [{ id: `L${Date.parse(at).toString(36)}start`, at, user: by, action: 'Started the real book', ref: day, detail }];
+  return out;
+}
+
+export async function startReal(r, user, { confirm = '', keep = [] } = {}) {
+  if (user?.role !== 'owner') throw httpError(403, 'Only the super admin can do this');
+  if (String(confirm).trim().toUpperCase() !== START_WORD) throw httpError(400, `Type ${START_WORD} to confirm`);
+  const before = await r.meta();
+  if (before?.startedAt) throw httpError(409, `The real book was already started on ${before.startedAt.slice(0, 10)}. Records are cancelled with a reason from now on.`);
+  const wanted = CAN_KEEP.filter((k) => Array.isArray(keep) && keep.includes(k));
+  // Files are not moved while the month folders are being filled.
+  const lock = await takeLock(r);
+  if (!lock) throw httpError(503, 'Drive folders are being arranged. Please try again in one minute.');
+  let moved = null;
+  try {
+    const { state, rev } = await r.loadState();
+    const at = new Date().toISOString();
+    const day = indiaDate();
+    const folder = archiveFolder(day);
+    const zipName = `MARCX-trial-${day}.json.zip`;
+    const zip = await zipJson(`MARCX-trial-${day}.json`, state, rev);
+    const a = await r.storage.saveTo(folder, { name: zipName, content: zip, mime: 'application/zip' });
+    const xlsx = await buildWorkbook(state, { company: state.settings?.company, rev });
+    const b = await r.storage.saveTo(folder, { name: `MARCX-trial-${day}.xlsx`, content: xlsx, mime: XLSX });
+    // Opened again from Drive: the book is emptied only when every record is really in the backup.
+    const file = await r.storage.readById(a.id);
+    const back = file && (await openZip(file.buffer)).data;
+    const lost = back ? lists(state).filter(([k, v]) => back[k]?.length !== v.length).map(([k]) => k) : ['file'];
+    if (lost.length) throw httpError(502, `The backup could not be checked (${lost.join(', ')}). Nothing was changed.`);
+    moved = await r.storage.archive(folder);
+    const detail = `${count(state)} trial records kept in Drive › Backups › ${folder.at(-1).name}${wanted.length ? ` · carried over: ${wanted.join(', ')}` : ''}`;
+    const next = realBook(state, { keep: wanted, by: user.name, at, detail });
+    const meta = await r.writeState(next, user.name, {
+      extra: { startedAt: at },
+      guard: (now) => {
+        if (now.startedAt) throw httpError(409, 'The real book was already started.');
+        if ((now.rev || 0) !== rev) throw httpError(409, 'Somebody saved something at the same moment. Nothing was changed — please try again.');
+      },
+    });
+    moved = null;
+    const files = [
+      { id: a.id, name: zipName, size: zip.length },
+      { id: b.id, name: b.name, size: xlsx.length },
+    ];
+    await addBackupEntry(r, {
+      id: `start-${day}-${Date.now().toString(36)}`, kind: 'start', period: day, at, by: user.name, ok: true, rev, files,
+      size: files.reduce((n, f) => n + f.size, 0),
+      records: Object.fromEntries(['purchases', 'sales', 'units', 'contacts', 'pay', 'expenses'].map((c) => [c, (state[c] || []).length])),
+    }).catch((e) => console.error('[start] backup list', e.message));
+    return { rev: meta.rev, archived: count(state), folder: folder.map((f) => f.name).join(' › ') };
+  } catch (e) {
+    if (moved) await r.storage.unarchive(moved).catch((x) => console.error('[start] folders back', x.message));
+    throw e;
+  } finally {
+    await freeLock(r, lock, { left: 0, done: 0, moved: 0, made: 0, failed: 0, missing: 0 }).catch((e) => console.error('[start] lock', e.message));
+  }
+}

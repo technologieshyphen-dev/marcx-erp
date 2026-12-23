@@ -8,7 +8,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { resolveStorageMode } from './credentials.js';
 import * as drive from './google.js';
-import { BACKUPS, EXPORTS, JOURNAL, LIVE } from './layout.js';
+import { ARCHIVE_ROLES, BACKUPS, EXPORTS, JOURNAL, LIVE } from './layout.js';
 
 const DOC_RE = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
 export const assertDocName = (name) => {
@@ -29,6 +29,7 @@ export class DriveStorage {
   #binary = new Map();
   #quota = null;
   #writing = new Map(); // key → the write that is running
+  #book = 0; // number of the save that last replaced the whole book (see startReal)
 
   async folder() {
     // one request for everybody who asks at the same time
@@ -91,7 +92,13 @@ export class DriveStorage {
     if (!file) file = (await this.#index(true)).get(name);
     if (!file) return null;
     try {
-      return JSON.parse(await drive.downloadText(file.id));
+      const doc = JSON.parse(await drive.downloadText(file.id));
+      // Another server started a new book: the month folders this one remembers belong to the old one.
+      if (name === 'meta' && (doc.bookRev || 0) !== this.#book) {
+        this.#forget();
+        this.#book = doc.bookRev || 0;
+      }
+      return doc;
     } catch (e) {
       if (e.status === 404) {
         this.#files = null;
@@ -289,10 +296,44 @@ export class DriveStorage {
     return loose.length;
   }
 
-  /** Every file and folder of this app (the app can only see what it made itself). */
+  #forget() {
+    for (const at of [...this.#folders.keys()]) if (!at.startsWith(`/${LIVE[0].key}`)) this.#folders.delete(at);
+    this.#binary.clear();
+    this.#quota = null;
+  }
+  /** Moves the month, KYC and export folders into an archive folder. → what was moved, for unarchive() */
+  async archive(into) {
+    const [root, to] = await Promise.all([this.folder(), this.ensurePath(into)]);
+    const moved = [];
+    try {
+      for (const role of ARCHIVE_ROLES) {
+        for (const f of await drive.listFiles(`mimeType='application/vnd.google-apps.folder' and appProperties has { key='marcx' and value='${role}' } and '${root.id}' in parents`)) {
+          await drive.moveFile(f.id, { to: to.id, from: root.id });
+          moved.push({ id: f.id, from: to.id, to: root.id });
+        }
+      }
+    } catch (e) {
+      await this.unarchive(moved).catch(() => null);
+      throw e;
+    }
+    this.#forget();
+    return moved;
+  }
+  async unarchive(moved) {
+    for (const m of moved) await drive.moveFile(m.id, { to: m.to, from: m.from });
+    this.#forget();
+  }
+
+  /** Every file and folder of the running book (the app can only see what it made itself), without the archive. */
   async inventory() {
     const [files, folders] = await Promise.all([drive.listFiles("mimeType!='application/vnd.google-apps.folder'"), drive.listFiles("mimeType='application/vnd.google-apps.folder'")]);
-    return { files, folders };
+    const parent = new Map(folders.map((f) => [f.id, f.parents?.[0]]));
+    const old = new Set(folders.filter((f) => String(f.appProperties?.marcx || '').startsWith('archive:')).map((f) => f.id));
+    const archived = (id) => {
+      for (let i = 0; id && i < 12; i++, id = parent.get(id)) if (old.has(id)) return true;
+      return false;
+    };
+    return old.size ? { files: files.filter((f) => !archived(f.parents?.[0])), folders: folders.filter((f) => !archived(f.id)) } : { files, folders };
   }
   /** Folders of an older layout go to the bin once nothing is left in them. */
   async dropEmpty(roles) {
@@ -426,6 +467,21 @@ class FileStorage {
   }
   async folderLink() {
     return '';
+  }
+  async archive(into) {
+    const to = this.#at(into);
+    await fs.mkdir(to, { recursive: true });
+    const moved = [];
+    for (const name of ['Periods', 'KYC (private)', 'Exports']) {
+      const from = path.join(this.dir, name);
+      if (!(await fs.access(from).then(() => true, () => false))) continue;
+      await fs.rename(from, path.join(to, name));
+      moved.push({ from: path.join(to, name), to: from });
+    }
+    return moved;
+  }
+  async unarchive(moved) {
+    for (const m of moved) await fs.rename(m.from, m.to);
   }
   async startUpload(parts, { name, size }) {
     const key = crypto.randomBytes(8).toString('hex');

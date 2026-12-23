@@ -25,6 +25,7 @@ import {
   Toggle,
 } from '../components/ui.jsx';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
+import { StartRealCard } from '../components/realStart.jsx';
 import { StorageCard } from '../components/storage.jsx';
 import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
@@ -33,7 +34,8 @@ import { api } from '../sync/client.js';
 export function SettingsPage() {
   let { S, act, toast, health, mode } = useStore();
   useEffect(() => {
-    if (window.location.hash === '#storage') setTimeout(() => document.getElementById('storage')?.scrollIntoView({ behavior: 'smooth' }), 300);
+    const at = window.location.hash.slice(1);
+    if (at) setTimeout(() => document.getElementById(at)?.scrollIntoView({ behavior: 'smooth' }), 300);
   }, []);
   const mailOff = mode === 'server' && health && !health.mail;
   const [fixing, setFixing] = useState(false);
@@ -90,9 +92,10 @@ export function SettingsPage() {
           </Button>
         }
       />
+      <StartRealCard />
       <StorageCard />
       <PeriodRulesCard />
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div id="company" className="grid scroll-mt-36 gap-5 sm:scroll-mt-24 xl:grid-cols-2">
         <Card title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
           <div className="grid gap-3 sm:grid-cols-2">
             {l('company', 'Legal name')}
@@ -134,7 +137,7 @@ export function SettingsPage() {
             <div className="flex flex-col gap-3">
               <Field
                 label="Cost basis for profit"
-                hint="v4: agreed purchase price (even if the seller is not fully paid yet)"
+                hint="Agreed price: counts the full purchase price, even if the seller is not fully paid yet"
               >
                 <Segmented
                   value={i.costBasis}
@@ -144,7 +147,7 @@ export function SettingsPage() {
                     })
                   }
                   options={[
-                    ['agreed', 'Agreed price (v4)'],
+                    ['agreed', 'Agreed price'],
                     ['paid', 'Amount paid'],
                   ]}
                 />
@@ -156,8 +159,8 @@ export function SettingsPage() {
                 'number'
               )}
               <div className="grid gap-3 sm:grid-cols-2">
-                {l('opening', 'Opening balance on go-live', 'October closing from Excel', 'number')}
-                {l('openingDate', 'Go-live date', '', 'date')}
+                {l('opening', 'Opening cash + bank ₹', 'Money in hand on the start date, if it is not entered as partner capital', 'number')}
+                {l('openingDate', 'Books start on', '', 'date')}
               </div>
             </div>
           </Card>
@@ -196,7 +199,7 @@ export function SettingsPage() {
           <Card title="Claude (AI) connection" icon={ShieldCheckIcon}>
             <div className="flex flex-col gap-2 text-[13px]">
               <p>
-                Work by chat: “add purchase: Daikin 1 ton 3 star from Shibin Kannur ₹25,800 cash”, “Hbbb pending?”, “export this month&apos;s sales”.
+                Work by chat: “add purchase: Daikin 1 ton 3 star from Anil Thrissur ₹25,800 cash”, “what does this dealer still owe?”, “export this month&apos;s sales”.
               </p>
               <ol className="list-decimal pl-5 text-muted">
                 <li>In Claude: Settings → Connectors → Add custom connector.</li>
@@ -208,6 +211,7 @@ export function SettingsPage() {
               <Hint>Everything Claude enters waits as a draft (Approvals → Confirm & post) or a proforma. The audit log marks it “via Claude”.</Hint>
             </div>
           </Card>
+          <div id="security" className="scroll-mt-36 sm:scroll-mt-24">
           <Card title="Security" icon={ShieldCheckIcon}>
             <div className="flex flex-col gap-3">
               {mailOff && (
@@ -253,6 +257,7 @@ export function SettingsPage() {
               </Callout>
             </div>
           </Card>
+          </div>
         </div>
       </div>
     </>

@@ -20,6 +20,7 @@ const FOLDERS = [
   ['   Backup', 'the month’s Excel and full backup'],
   ['KYC (private)', 'a folder per seller: covered Aadhaar, PAN'],
   ['Backups › Daily', 'every night, the last 30 days'],
+  ['Backups › Before the start', 'the trial entries from before the real business, with their files'],
 ];
 
 export function StorageCard() {
@@ -188,7 +189,7 @@ export function StorageCard() {
               empty={list ? 'No backup yet — press “Back up now”' : 'Loading…'}
               columns={[
                 { key: 'p', label: 'Backup', mobile: 'title', render: (b) => <b>{b.kind === 'monthly' ? periodName(b.period) : b.period}</b> },
-                { key: 'k', label: 'Kind', mobile: 'sub', render: (b) => (b.kind === 'monthly' ? 'Month' : 'Daily') },
+                { key: 'k', label: 'Kind', mobile: 'sub', render: (b) => ({ monthly: 'Month', start: 'Before the real start' })[b.kind] || 'Daily' },
                 { key: 'at', label: 'Made', mobile: 'sub', render: (b) => fmtDateTime(b.at) },
                 { key: 's', label: 'Size', num: true, mobile: 'amount', render: (b) => (b.ok ? size(b.size) : '') },
                 {

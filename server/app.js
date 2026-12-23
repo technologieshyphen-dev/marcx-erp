@@ -21,6 +21,7 @@ import { refreshToday } from '../src/lib/format.js';
 import { periodOf } from '../src/lib/periods.js';
 import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
 import { arrange, arrangeStatus } from './arrange.js';
+import { startReal } from './start.js';
 import { openFile, saveUpload, startUpload, uploadPiece } from './files.js';
 import { rulesOf } from './layout.js';
 import { pdfFor, savePdfs, statementPdf } from './pdf.js';
@@ -304,6 +305,8 @@ const routes = [
         }
         out.dataVersion = meta ? Math.max(meta.version || 0, out.upgraded ? DATA_VERSION : 0) : null;
         if (!out.needsSetup) {
+          const last = (await storage.read('system').catch(() => null))?.backups?.find((b) => b.kind !== 'start');
+          out.backup = last ? { at: last.at, ok: last.ok, by: last.by === 'System' ? 'nightly' : 'person' } : null;
           const xl = await storage.binaryInfo(EXCEL_NAME).catch(() => null);
           out.excel = xl || { creating: true };
           // First run after an update: create the Excel copy if it is missing (at most every 10 minutes).
@@ -496,7 +499,9 @@ const routes = [
     const user = await currentUser(req, r);
     // A page that was open since before an update works with the old rules (and old numbers): it must be loaded again first.
     if (Number.isInteger(body.baseRev) && (Number(body.v) || 0) < DATA_VERSION) throw httpError(409, 'MARCX has a new version. Reload this page, then enter your last change again.');
-    const before = (await r.meta())?.rev || 0;
+    const now = await r.meta();
+    const before = now?.rev || 0;
+    if (Number.isInteger(body.baseRev) && body.baseRev < (now?.bookRev || 0)) throw httpError(409, 'A new book was started. It is loaded now — please enter your last change again.');
     const result = await r.applyOps(user, body.ops || [], body.meta || {}, String(body.batch || '').slice(0, 40));
     // conflict hint: someone else saved since this browser last loaded
     return { ...result, behind: Number.isInteger(body.baseRev) && body.baseRev < before };
@@ -643,6 +648,12 @@ const routes = [
     if (!by?.active) throw httpError(410, 'This link has expired');
     const out = await makePdf(state, by, t.k, t.i, t.f, t.t);
     return { inline: { buffer: out.buffer, mime: 'application/pdf' } };
+  }],
+
+  // Once, by the super admin: trial entries go to the archive, the real book starts empty (server/start.js).
+  ['POST', '/start', async ({ req, body }) => {
+    const r = await repo();
+    return startReal(r, await currentUser(req, r), body);
   }],
 
   // ---- storage meter and backups ----

@@ -340,7 +340,7 @@ function TopBar({ onMenu }) {
             <Logo size="sm" className="max-w-[118px] sm:max-w-none" />
           )}
         </div>
-        <div className="hidden min-w-0 lg:block">
+        <div className="hidden min-w-0 xl:block">
           <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-muted">
             {d?.group || 'Marcx ERP'}
           </div>

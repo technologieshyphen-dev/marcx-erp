@@ -308,7 +308,7 @@ export class DriveStorage {
   async usage(fresh = false) {
     if (!fresh && this.#quota && Date.now() - this.#quota.at < 300_000) return this.#quota.value;
     const [q, files] = await Promise.all([drive.storageQuota(), drive.listFiles("mimeType!='application/vnd.google-apps.folder'")]);
-    const isData = (f) => f.appProperties?.marcxDoc || f.appProperties?.marcxKey || /json|zip|spreadsheet|csv/.test(f.mimeType || '');
+    const isData = (f) => f.appProperties?.marcxDoc || /json|zip|spreadsheet|csv/.test(f.mimeType || ''); // the rest: photos, PDFs
     const sum = (list) => list.reduce((a, f) => a + (+f.size || 0), 0);
     const value = { limit: q.limit, used: q.usage, account: q.account, app: sum(files), documents: sum(files.filter((f) => !isData(f))), files: files.length };
     this.#quota = { at: Date.now(), value };

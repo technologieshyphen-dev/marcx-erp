@@ -1249,7 +1249,9 @@ export function PurchasesPage() {
               '',
               inr(S((e) => e.total)),
               inr(S(e.pbPaid)),
-              <Money key="b" v={-S(e.pbDue)} />,
+              <span key="b" className={S(e.pbDue) ? 'text-neg' : ''}>
+                {inr(S(e.pbDue))}
+              </span>,
               '',
               '',
             ]}

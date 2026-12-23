@@ -848,7 +848,7 @@ export function PeriodPicker({ className, compact }) {
         onChange={(e) => setMonth(e.target.value)}
         className={cx(
           'field h-10 w-auto cursor-pointer appearance-none rounded-full !py-0 pl-9 pr-8 text-[13px] font-semibold',
-          compact && 'max-w-[150px] xl:max-w-[320px]'
+          compact && 'max-w-[150px] lg:max-w-[220px] xl:max-w-[320px]'
         )}
       >
         {a.map((e) => (

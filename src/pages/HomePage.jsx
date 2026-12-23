@@ -294,6 +294,7 @@ function OwnerHome() {
                   }}
                 />
                 <YAxis
+                  domain={[(min) => Math.min(0, min), (max) => Math.max(0, max)]}
                   tickFormatter={(e) => inrShort(e)}
                   tickLine={false}
                   axisLine={false}

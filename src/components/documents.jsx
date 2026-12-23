@@ -272,7 +272,8 @@ export function KycCard({ contact, pb, compact }) {
                 <span className="text-[11.5px] text-muted">
                   {d.byName} · {fmtDateTime(d.at)}
                 </span>
-                {AADHAAR_TYPES.includes(d.type) && d.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
+                {/* only files from before the cover tool have masked = false */}
+                {d.type !== 'pan' && d.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
               </span>
               {mayOpen && (
                 <>

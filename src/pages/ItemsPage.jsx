@@ -21,7 +21,8 @@ import { can, isAdmin } from '../lib/access.js';
 import { addItem, deleteRecord, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
 import { BRAND_CODES, CATEGORIES, brandCode, categoryOf, makeSku } from '../lib/catalog.js';
 import { inr } from '../lib/format.js';
-import { downloadCsv, textMatch } from '../lib/hooks.js';
+import { textMatch } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 function ItemForm({ item, onClose }) {
   let { S, act } = useStore();
@@ -240,6 +241,7 @@ function BrandCodes() {
       sub="Default = first 3 letters of the brand. Change once here; new SKUs use it (old SKUs never change)."
     >
       <DataTable
+            exportName="brand-codes"
         dense
         rows={r.map((t) => ({
           id: t,
@@ -350,7 +352,7 @@ export function ItemsPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-sku-master', [
+                downloadExcel('marcx-sku-master', [
                   ['SKU', 'Category', 'Brand', 'Model', 'HSN', 'GST %', 'In stock', 'Sold', 'Imported code'],
                   ...g.map((e) => [
                     e.sku,
@@ -367,7 +369,7 @@ export function ItemsPage() {
               }
               className="hidden sm:inline-flex"
             >
-              Export
+              Excel, all details
             </Button>
             {p && (
               <>
@@ -411,6 +413,7 @@ export function ItemsPage() {
               />
             </div>
             <DataTable
+            exportName="items"
               rows={g}
               onRow={(e) => p && !e.deleted && c(e)}
               columns={[

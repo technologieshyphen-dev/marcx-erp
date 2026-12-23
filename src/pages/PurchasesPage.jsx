@@ -47,7 +47,8 @@ import { MOBILE_RE } from '../lib/format.js';
 import { StagedFiles } from '../components/capture.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { renameText } from '../sync/renumber.js';
-import { uploadFile } from '../sync/client.js';
+import { downloadPdf, uploadFile } from '../sync/client.js';
+import { SharePdfButton } from '../components/receipts.jsx';
 import { teamsOf } from '../lib/access.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
@@ -56,7 +57,8 @@ import { ChecklistSheet } from '../components/unitExtras.jsx';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { downloadCsv, textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 const blankLine = () => ({
   item: '',
@@ -650,7 +652,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
   );
 }
 function PurchaseDetail({ id, onClose }) {
-  let { c: n, S, act, user } = useStore();
+  let { c: n, S, act, user, toast } = useStore();
   let change = useChange();
   let [qcUnit, setQcUnit] = useState(null);
   let [editing, setEditing] = useState(false);
@@ -666,6 +668,7 @@ function PurchaseDetail({ id, onClose }) {
   let m = n.C(d.contact);
   let h = S.pay.filter((e) => e.doc === d.id);
   let g = can(user, 'purchases', 'own');
+  let canSend = d.total != null && !!m.phone; // another team's purchase has no price and no seller for staff
   return (
     <Modal
       open
@@ -694,14 +697,11 @@ function PurchaseDetail({ id, onClose }) {
                 Purchase return
               </Button>
             )}
-            <Button
-              variant="secondary"
-              icon={FileTextIcon}
-              onClick={() => o(`/docs?open=${encodeURIComponent(`PV:${d.id}`)}`)}
-            >
-              Voucher
+            <Button variant="secondary" icon={FileTextIcon} onClick={() => downloadPdf('purchase', d.id).catch((e) => toast(e.message, 'neg'))}>
+              Voucher PDF
             </Button>
             </MoreActions>
+            {canSend && <SharePdfButton kind="purchase" id={d.id} phone={m.phone} label="Voucher on WhatsApp" text={`${S.settings.brand || S.settings.company}: purchase voucher ${d.id.replace(/^PB/, 'PV')} · ${inr(d.total)}. Thank you.`} />}
             {p > 0 && (
               <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
                 Record payment
@@ -1011,7 +1011,7 @@ export function PurchasesPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-imei-register', [
+                downloadExcel('marcx-imei-register', [
                   [
                     'Stock no',
                     'SKU',
@@ -1068,7 +1068,7 @@ export function PurchasesPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-purchases', [
+                downloadExcel('marcx-purchases', [
                   [
                     'Bill',
                     'Date',
@@ -1099,7 +1099,7 @@ export function PurchasesPage() {
               }
               className="hidden sm:inline-flex"
             >
-              Export
+              Excel, all details
             </Button>
             {can(user, 'purchases', 'own') && (
               <Button icon={PlusIcon} onClick={() => setNew(true)}>
@@ -1140,6 +1140,7 @@ export function PurchasesPage() {
             ]}
           />
           <DataTable
+            exportName="purchases"
             rows={x}
             onRow={(e) => setOpenId(e.id)}
             empty="No purchase bills here"

@@ -70,7 +70,8 @@ import {
 import { requestChange } from '../lib/approvals.js';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { GSTIN_RE, TODAY, daysBetween, fmtDate, inr, stateFromGstin } from '../lib/format.js';
-import { downloadCsv, textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useChange } from '../lib/useChange.js';
 function SaleForm({ open, onClose, preset, onSaved, proforma }) {
@@ -1689,7 +1690,7 @@ export function SalesPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-sales', [
+                downloadExcel('marcx-sales', [
                   [
                     'Invoice',
                     'Date',
@@ -1722,7 +1723,7 @@ export function SalesPage() {
               }
               className="hidden sm:inline-flex"
             >
-              Export
+              Excel, all details
             </Button>}
             {can(user, 'sales', 'full') && (
               <>

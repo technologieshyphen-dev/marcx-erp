@@ -13,7 +13,7 @@ const BAR = { ok: 'bg-ok', yellow: 'bg-warn', red: 'bg-neg', stop: 'bg-neg' };
 const FOLDERS = [
   ['Live', 'today’s data and the Excel copy “MARCX ERP Data.xlsx”'],
   ['Periods › 2026-12 (06 Dec 2026 - 05 Jan 2027)', 'one folder per month, with:'],
-  ['   Purchases', 'a folder per bill: original bill, warranty, photos'],
+  ['   Purchases', 'a folder per bill: original bill, warranty, photos, checklist, voucher PDF'],
   ['   Sales', 'a folder per bill: invoice and challan PDF'],
   ['   Receipts', 'a folder per receipt: payment screenshot and receipt PDF'],
   ['   Returns · Expenses', 'credit notes and returns · expense bills'],
@@ -28,6 +28,7 @@ export function StorageCard() {
   const [list, setList] = useState(null);
   const [busy, setBusy] = useState('');
   const [test, setTest] = useState(null);
+  const [older, setOlder] = useState(null); // progress while older files are being arranged
   const [month, setMonth] = useState(() => shiftPeriod(c.curPeriod(), 0));
   const load = async () => {
     try {
@@ -56,6 +57,23 @@ export function StorageCard() {
       setBusy('');
     }
   };
+  // Older files go into the month folders in parts of half a minute; asked again until nothing is left.
+  const arrange = () =>
+    run('arrange', async () => {
+      let done = 0;
+      for (let i = 0; i < 40; i++) {
+        const r = await api.arrange();
+        if (r.busy) {
+          await new Promise((ok) => setTimeout(ok, 6000));
+          continue;
+        }
+        done += r.done;
+        setOlder({ done, left: r.left });
+        if (!r.left) break;
+        if (!r.done) throw Error(r.error || 'Google Drive did not answer. Try again in a few minutes.');
+      }
+      setOlder(null);
+    }, 'Older files are in their month folders');
   const rows = list?.backups || [];
   // E-mail goes by itself; WhatsApp needs one tap, because the app has no WhatsApp Business account.
   const admins = S.users.filter((u) => u.active && !u.deleted && ['owner', 'admin'].includes(u.role) && u.phone);
@@ -115,6 +133,23 @@ export function StorageCard() {
               </>
             ) : (
               <Hint>Reading Google Drive…</Hint>
+            )}
+            {st?.arrange && (
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-line px-3.5 py-3 text-[12.5px] lg:col-span-2">
+                <span className="min-w-0 flex-1">
+                  <b>Older files and bills</b>
+                  <span className="block text-muted">
+                    {older
+                      ? `Arranging… ${older.done} done, ${older.left} left`
+                      : st.arrange.left
+                        ? `${st.arrange.left} still to go into the month folders. It goes on by itself at every visit and every night.`
+                        : `All in their month folders.${st.arrange.missing ? ` ${st.arrange.missing} file(s) are no longer in Drive.` : ''}`}
+                  </span>
+                </span>
+                <Button size="sm" variant="secondary" icon={FolderIcon} disabled={!!busy} onClick={arrange}>
+                  {busy === 'arrange' ? 'Working…' : st.arrange.left ? 'Do it now' : 'Check again'}
+                </Button>
+              </div>
             )}
             <details className="rounded-2xl border border-line px-3.5 py-3 text-[12.5px] lg:col-span-2">
               <summary className="flex cursor-pointer items-center gap-2 font-semibold">

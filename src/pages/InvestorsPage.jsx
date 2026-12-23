@@ -111,6 +111,7 @@ function CapDaysCard({ who, period }) {
   return (
     <Card title={`Working · ${periodShort(period)}`} sub={periodSpan(period, c.RULES)} icon={CalculatorIcon}>
       <DataTable
+            exportName={`capital-days-${period}`}
         dense
         rows={d.steps}
         rowKey={(s) => s.from}

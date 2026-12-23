@@ -108,6 +108,7 @@ export function ApprovalsPage() {
         />
         {rows.length ? (
           <DataTable
+            exportName="approvals"
             rows={rows}
             onRow={(r) => setOpen(open === r.id ? null : r.id)}
             expanded={(r) =>

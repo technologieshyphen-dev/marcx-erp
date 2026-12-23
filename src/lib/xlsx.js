@@ -1,4 +1,5 @@
 // Excel (.xlsx) export / import in the browser. ExcelJS is loaded only when someone exports.
+import { indiaDate } from './format.js';
 import { downloadCsv } from './hooks.js';
 
 const loadExcel = () => import('exceljs/dist/exceljs.min.js').then((m) => m.default || m);
@@ -11,13 +12,28 @@ export function cellValue(text) {
   return t;
 }
 
+/** The words of a cell: parts that stand in different places are kept apart ("Dec 2026" + "31 d" → "Dec 2026 31 d"). */
+function cellText(td) {
+  let out = '';
+  let last = null;
+  const walk = (node) => {
+    if (node.nodeType === 3) {
+      if (last && last !== node.parentNode) out += ' ';
+      out += node.data;
+      last = node.parentNode;
+    } else if (node.nodeType === 1 && !node.hasAttribute('data-noexport') && node.tagName !== 'svg') node.childNodes.forEach(walk);
+  };
+  td.childNodes.forEach(walk);
+  return out;
+}
+
 /** Reads a rendered <table> (only the rows you see, i.e. after filters) into rows of values. */
 export function tableRows(table) {
   if (!table) return [];
   const out = [];
   table.querySelectorAll('tr').forEach((tr) => {
     if (tr.hasAttribute('data-noexport')) return;
-    const cells = [...tr.children].map((td) => cellValue(td.textContent));
+    const cells = [...tr.children].map((td) => cellValue(cellText(td)));
     if (cells.some((c) => c !== '')) out.push(cells);
   });
   // drop columns that are empty in every row (action buttons)
@@ -59,6 +75,9 @@ export async function downloadXlsx(fileName, sheets) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
+
+/** One sheet as a real Excel file. */
+export const downloadExcel = (fileName, rows) => downloadXlsx(`${fileName}-${indiaDate()}`, [{ name: fileName.replace(/^marcx-/, ''), rows }]);
 
 export function downloadRows(fileName, rows, format) {
   if (format === 'csv') return downloadCsv(fileName, rows);

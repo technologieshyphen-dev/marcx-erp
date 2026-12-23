@@ -322,6 +322,7 @@ export function UsersPage() {
       </div>
       <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>
         <DataTable
+            exportName="users"
           rows={c}
           onRow={s ? (e) => i(e) : undefined}
           columns={[

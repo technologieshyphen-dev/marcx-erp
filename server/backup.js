@@ -223,6 +223,8 @@ export async function dailyJob(r, { force = false } = {}) {
     if (warned) s.warnedOn = day;
   });
   done.journal = await r.storage.cleanJournal().catch(() => 0);
+  const { arrange } = await import('./arrange.js');
+  done.arranged = await arrange(r, { budgetMs: 18_000 }).catch((e) => ({ error: e.message }));
   done.storage = st.error ? st.error : `${st.pct}%`;
   return done;
 }

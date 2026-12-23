@@ -60,6 +60,7 @@ export function CreditPage() {
       </div>
       <Card>
         <DataTable
+            exportName="credit-given"
           rows={l}
           columns={[
             {

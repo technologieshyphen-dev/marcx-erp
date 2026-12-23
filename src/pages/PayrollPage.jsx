@@ -551,6 +551,7 @@ export function PayrollPage() {
       )}
       <Card>
         <DataTable
+            exportName={`payroll-${month}`}
           rows={f}
           rowKey={(e) => e.st.id}
           onRow={(e) => c(e)}
@@ -713,6 +714,7 @@ function AdvancesList() {
   return (
     <Card title="Advances in this period" sub="Advance moved to another period shows ✎ on its period chip">
       <DataTable
+            exportName={`advances-${month}`}
         dense
         rows={r}
         empty="No advances in this period"

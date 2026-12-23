@@ -88,6 +88,7 @@ export const api = {
   backups: () => request('GET', '/backups', { timeout: 30000 }),
   backupNow: (payload) => request('POST', '/backups', { body: payload, timeout: 90000 }),
   testBackup: (id) => request('POST', `/backups/${encodeURIComponent(id)}/test`, { body: {}, timeout: 90000 }),
+  arrange: () => request('POST', '/storage/arrange', { body: {}, timeout: 70000 }),
   sharePdf: (payload) => request('POST', '/pdf/share', { body: payload }),
   shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),

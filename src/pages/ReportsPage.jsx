@@ -19,7 +19,8 @@ import {
 } from '../components/ui.jsx';
 import { alive } from '../lib/actions.js';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
-import { downloadCsv, useFilterParam } from '../lib/hooks.js';
+import { useFilterParam } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { periodDays, periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 const plColumns = (e) => [
@@ -126,7 +127,7 @@ const plTotals = (e) => {
   ];
 };
 const plCsv = (e, t, n) =>
-  downloadCsv(t, [
+  downloadExcel(t, [
     [
       'Period',
       'Start',
@@ -148,7 +149,7 @@ const plCsv = (e, t, n) =>
       e.range.start,
       e.range.end,
       e.count,
-      e.turnover,
+      Math.round(e.turnover),
       Math.round(e.costs),
       Math.round(e.gross),
       e.sexp,
@@ -174,7 +175,7 @@ function MonthlyPL() {
           icon={DownloadIcon}
           onClick={() => plCsv(c, 'marcx-pl-by-period', n)}
         >
-          Excel (CSV)
+          Excel
         </Button>
       }
     >
@@ -186,6 +187,7 @@ function MonthlyPL() {
         </div>
       )}
       <DataTable
+            exportName="profit-by-period"
         rows={n}
         rowKey={(e) => e.m}
         columns={plColumns(c)}
@@ -221,7 +223,7 @@ function YearlyPL() {
             icon={DownloadIcon}
             onClick={() => plCsv(c, `marcx-year-${n}`, i)}
           >
-            CSV
+            Excel
           </Button>
         </>
       }
@@ -237,7 +239,8 @@ function YearlyPL() {
           valueTone={a('final') < 0 ? 'text-neg' : 'text-pos'}
         />
       </div>
-      <DataTable rows={i} rowKey={(e) => e.m} columns={plColumns(c)} foot={plTotals(i)} />
+      <DataTable
+            exportName={`profit-${n}`} rows={i} rowKey={(e) => e.m} columns={plColumns(c)} foot={plTotals(i)} />
       <Hint className="mt-3">
         Changing the period rule later only changes how future dates are grouped — the total of all periods
         always equals the total of all transactions.
@@ -350,6 +353,7 @@ function StaffReport() {
       </Card>
       <Card title="By team">
         <DataTable
+            exportName={`team-${month}`}
           dense
           rows={Object.values(byTeam)}
           rowKey={(r) => r.k}
@@ -420,6 +424,7 @@ function ProfitTrend() {
         sub="Per period: GST = margin × 18 ÷ 118 (tax included). A projection only — it hides or removes nothing."
       >
         <DataTable
+            exportName="gst-on-margin"
           rows={t}
           rowKey={(e) => e.m}
           columns={[
@@ -528,6 +533,7 @@ function Ageing() {
   let s = (e, t, n) => (
     <Card title={e}>
       <DataTable
+            exportName={e.toLowerCase().replace(/ /g, '-')}
         dense
         rows={t}
         rowKey={(e) => e.l}
@@ -565,6 +571,7 @@ function Ageing() {
       </div>
       <Card title="Dealer / buyer-wise">
         <DataTable
+            exportName="dealer-wise"
           rows={o}
           rowKey={(e) => e.k.id}
           columns={[

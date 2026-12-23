@@ -1713,7 +1713,7 @@ export function addDocument(e, t, user) {
     pb: pb?.id || '',
     unit: t.unit || '',
     type: t.type,
-    ...(kyc ? { contact: contact.id, kyc: true, masked: AADHAAR_TYPES.includes(t.type) } : {}),
+    ...(kyc ? { contact: contact.id, kyc: true, ...(AADHAAR_TYPES.includes(t.type) ? { masked: true } : {}) } : {}),
     fileId: t.file.id,
     name: t.file.name || '',
     mime: t.file.mime || '',

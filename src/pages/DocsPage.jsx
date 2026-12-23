@@ -1,4 +1,4 @@
-import { DownloadIcon, FileTextIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { DownloadIcon, FileTextIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
 import { TAX_LABELS } from '../components/status.jsx';
 import {
@@ -16,7 +16,7 @@ import {
 } from '../components/ui.jsx';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { maskId } from '../lib/kyc.js';
-import { amountInWords, finYear, fmtDate, inr, inr2, stateCode, waLink } from '../lib/format.js';
+import { amountInWords, finYear, fmtDate, inr, inr2, stateCode } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -744,9 +744,13 @@ export function DocsPage() {
     if (k === 'INV') pdf = ['sale', id];
     else if (k === 'DC') pdf = ['challan', id];
     else if (k === 'CN') pdf = ['note', id];
+    else if (k === 'PV') pdf = ['purchase', id];
+    else if (k === 'PRN') pdf = ['preturn', id];
+    else if (k === 'PF') pdf = ['proforma', id];
+    else if (k === 'DCU') pdf = ['approval', id];
     else if (k === 'RC') {
       let rcpt = S.pay.find((p) => p.id === id)?.rcpt;
-      if ((S.receipts || []).some((r) => r.id === rcpt)) pdf = ['receipt', rcpt];
+      pdf = (S.receipts || []).some((r) => r.id === rcpt) ? ['receipt', rcpt] : ['payment', id];
     }
   }
   return (
@@ -769,6 +773,7 @@ export function DocsPage() {
             items={[['all', 'All', c.length], ...l.map((e) => [e, e, c.filter((t) => t.type === e).length])]}
           />
           <DataTable
+            exportName="documents"
             rows={u.slice(0, 200)}
             onRow={(e) => setOpenId(e.id)}
             columns={[
@@ -841,22 +846,10 @@ export function DocsPage() {
           sub={d.party?.name}
           footer={
             <>
-              {pdf ? (
-                <>
-                  <SharePdfButton kind={pdf[0]} id={pdf[1]} phone={d.party?.phone} text={`${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`} />
-                  <Button variant="secondary" icon={DownloadIcon} onClick={() => downloadPdf(pdf[0], pdf[1]).catch((x) => toast(x.message, 'neg'))}>
-                    PDF
-                  </Button>
-                </>
-              ) : (
-                d.party?.phone && (
-                  <a href={waLink(d.party.phone, `${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`)} target="_blank" rel="noreferrer">
-                    <Button variant="secondary" icon={Share2Icon}>
-                      WhatsApp
-                    </Button>
-                  </a>
-                )
-              )}
+              <SharePdfButton kind={pdf[0]} id={pdf[1]} phone={d.party?.phone} text={`${S.settings.company} — ${d.type} ${d.no} · ${inr(d.amt)}`} />
+              <Button variant="secondary" icon={DownloadIcon} onClick={() => downloadPdf(pdf[0], pdf[1]).catch((x) => toast(x.message, 'neg'))}>
+                PDF
+              </Button>
               <Button icon={PrinterIcon} onClick={() => window.print()}>
                 Print
               </Button>

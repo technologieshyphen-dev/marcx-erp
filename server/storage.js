@@ -28,6 +28,7 @@ export class DriveStorage {
   #folders = new Map(); // key path -> Promise<folder>
   #binary = new Map();
   #quota = null;
+  #writing = new Map(); // key → the write that is running
 
   async folder() {
     // one request for everybody who asks at the same time
@@ -171,11 +172,24 @@ export class DriveStorage {
     return { id: f.id, name: f.name, link: f.webViewLink || '', size: +f.size || Buffer.byteLength(content) };
   }
   /** Creates or replaces the file with this key in a folder (registers, invoice PDFs). */
-  async putTo(parts, { name, key, content, mime }) {
+  async putTo(parts, file) {
     const folder = await this.ensurePath(parts);
-    const cacheKey = `${folder.id}:${key}`;
+    const cacheKey = `${folder.id}:${file.key}`;
+    // two saves shortly after each other write the same file: one after the other, never side by side
+    const before = this.#writing.get(cacheKey) || Promise.resolve();
+    const job = before.catch(() => null).then(() => this.#putFile(folder, cacheKey, file));
+    this.#writing.set(cacheKey, job);
+    try {
+      return await job;
+    } finally {
+      if (this.#writing.get(cacheKey) === job) this.#writing.delete(cacheKey);
+    }
+  }
+  async #putFile(folder, cacheKey, { name, key, content, mime }) {
+    const query = `'${folder.id}' in parents and appProperties has { key='marcxKey' and value='${String(key).replace(/'/g, "\\'")}' }`;
+    const oldest = (list) => list.sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || String(a.id).localeCompare(String(b.id)))[0];
     let id = this.#binary.get(cacheKey);
-    if (!id) id = (await drive.listFiles(`'${folder.id}' in parents and appProperties has { key='marcxKey' and value='${String(key).replace(/'/g, "\\'")}' }`))[0]?.id;
+    if (!id) id = oldest(await drive.listFiles(query))?.id;
     if (id) {
       try {
         await drive.updateFile(id, content, mime || mimeOf(name));
@@ -186,6 +200,14 @@ export class DriveStorage {
       }
     }
     const f = await drive.createFile({ name: safeName(name), parent: folder.id, content, mimeType: mime || mimeOf(name), appProperties: { marcxKey: key } });
+    // another server may have made it at the same moment: everybody keeps the oldest one
+    const first = oldest(await drive.listFiles(query));
+    if (first && first.id !== f.id) {
+      await drive.updateFile(first.id, content, mime || mimeOf(name));
+      await drive.trashFile(f.id).catch(() => null);
+      this.#binary.set(cacheKey, first.id);
+      return { id: first.id, link: first.webViewLink || '' };
+    }
     this.#binary.set(cacheKey, f.id);
     return { id: f.id, link: f.webViewLink || '' };
   }
@@ -265,6 +287,21 @@ export class DriveStorage {
     this.#files = null;
     this.#binary.clear();
     return loose.length;
+  }
+
+  /** Every file and folder of this app (the app can only see what it made itself). */
+  async inventory() {
+    const [files, folders] = await Promise.all([drive.listFiles("mimeType!='application/vnd.google-apps.folder'"), drive.listFiles("mimeType='application/vnd.google-apps.folder'")]);
+    return { files, folders };
+  }
+  /** Folders of an older layout go to the bin once nothing is left in them. */
+  async dropEmpty(roles) {
+    const root = await this.folder();
+    for (const role of roles) {
+      for (const f of await drive.listFiles(`mimeType='application/vnd.google-apps.folder' and appProperties has { key='marcx' and value='${role}' } and '${root.id}' in parents`)) {
+        if (!(await drive.listFiles(`'${f.id}' in parents`)).length) await drive.trashFile(f.id);
+      }
+    }
   }
 
   /** Space on the Google account and what this app uses of it (cached 5 minutes). */

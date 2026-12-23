@@ -54,5 +54,15 @@ Test: Settings → Storage & backup → Back up now → Restore test.
 - Staff logins no longer show dealer dues (they do not carry the receipts, so the figures would be wrong).
 - Claude link: `seller_kyc_status`, `record_dealer_receipt` with UTR, drafts only.
 
+## 8. Added after the second check of the prompt
+- Purchase voucher as a PDF: download, WhatsApp to the seller (staff can send their own team's), saved in the bill's folder.
+  Also payment vouchers, purchase returns, proformas and approval challans as PDFs.
+- The purchase checklist is saved as a PDF in the bill's folder.
+- Files and bills from before the folder plan are moved into the month folders by themselves (Settings → Storage & backup
+  shows what is left). Old seller ID photos go to KYC (private).
+- Excel and CSV on every list.
+
+Test: open a purchase → “Voucher on WhatsApp”. Settings → Storage & backup → “Older files and bills” says all are in their folders.
+
 ## Needs the CA's word
 1. Normal bill: no tax printed, GST on the margin counted. 2. Its number series. 3. Repair cost is not taken off the margin.

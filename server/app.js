@@ -14,12 +14,13 @@ import { can } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
-import { visibleDocs } from './policy.js';
+import { canSeePurchase, visibleDocs } from './policy.js';
 import { SHAREABLE_DOCS } from '../src/lib/actions.js';
 import { isKycType } from '../src/lib/kyc.js';
 import { refreshToday } from '../src/lib/format.js';
 import { periodOf } from '../src/lib/periods.js';
 import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
+import { arrange, arrangeStatus } from './arrange.js';
 import { openFile, saveUpload, startUpload, uploadPiece } from './files.js';
 import { rulesOf } from './layout.js';
 import { pdfFor, savePdfs, statementPdf } from './pdf.js';
@@ -59,6 +60,8 @@ async function readBody(req) {
 }
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+let lastArrange = 0;
+let arranged = false;
 let lastExcelKick = 0;
 
 /**
@@ -221,7 +224,12 @@ const originOf = (req) => `${String(req.headers['x-forwarded-proto'] || (req.soc
 
 /** One PDF, if this login may see that document. */
 async function makePdf(state, user, kind, id, from, to) {
-  if (user.role === 'investor' || user.role === 'staff') throw httpError(403, 'Your role cannot open this document');
+  // Purchase papers: whoever may see that purchase (staff: their own team), so the buyer can send the voucher himself.
+  const paid = kind === 'payment' ? (state.pay || []).find((p) => p.id === id) : null;
+  const ofPurchase = ['purchase', 'checklist'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
+  if (ofPurchase) {
+    if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
+  } else if (user.role === 'investor' || user.role === 'staff') throw httpError(403, 'Your role cannot open this document');
   if (kind === 'statement') {
     if (user.role === 'billing' || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');
     const k = (state.contacts || []).find((x) => x.id === id);
@@ -231,6 +239,8 @@ async function makePdf(state, user, kind, id, from, to) {
   if (user.role === 'billing') {
     const sale = kind === 'sale' || kind === 'challan' ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : '';
     if (sale && (state.sales || []).find((x) => x.id === sale)?.tax === 'bos') throw httpError(403, 'Your login opens GST bills only');
+    if (kind === 'proforma' && (state.proformas || []).find((x) => x.id === id)?.tax === 'bos') throw httpError(403, 'Your login opens GST bills only');
+    if (kind === 'payment' || kind === 'approval') throw httpError(403, 'Your role cannot open this document');
     if (kind === 'receipt' && (state.pay || []).some((x) => x.rcpt === id && (state.sales || []).find((q) => q.id === x.doc)?.tax === 'bos')) throw httpError(403, 'Your login opens GST bills only');
   }
   const out = await pdfFor(state, kind, id);
@@ -300,6 +310,16 @@ const routes = [
           if (!xl && Date.now() - lastExcelKick > 600_000) {
             lastExcelKick = Date.now();
             scheduleExcel(new Repo(storage));
+          }
+          // Older files and bills are put into the month folders in the background, a part at each visit until all is done.
+          if (!arranged && Date.now() - lastArrange > 90_000) {
+            lastArrange = Date.now();
+            const job = arrange(new Repo(storage), { budgetMs: 40_000 })
+              .then((x) => (arranged = !x.busy && !x.left))
+              .catch((e) => console.error('[arrange]', e.message));
+            try {
+              waitUntil(job);
+            } catch {}
           }
         }
       } catch (e) {
@@ -636,7 +656,16 @@ const routes = [
     const r = await repo();
     const user = await currentUser(req, r);
     if (!['owner', 'admin', 'accountant'].includes(user.role)) throw httpError(403, 'Not allowed');
-    return storageStatus(r, { fresh: true });
+    return { ...(await storageStatus(r, { fresh: true })), arrange: await arrangeStatus(r) };
+  }],
+  // Puts older files into the month folders now; the page calls it again until nothing is left.
+  ['POST', '/storage/arrange', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'settings', 'full')) throw httpError(403, 'Only an owner or admin can do this');
+    const out = await arrange(r, { budgetMs: 35_000 });
+    if (out.moved || out.made) await r.log(user, 'Arranged older files in Drive', '', `${out.moved} moved · ${out.made} made · ${out.left} left`);
+    return out;
   }],
   ['GET', '/backups', async ({ req }) => {
     const r = await repo();

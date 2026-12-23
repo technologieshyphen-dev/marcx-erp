@@ -2,10 +2,12 @@
 // Drive folder and shared with buyers. Same figures as the screens (createEngine).
 import PDFDocument from 'pdfkit';
 import { amountInWords, finYear, fmtDate, stateCode } from '../src/lib/format.js';
+import { QC_ITEMS } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
+import { maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
 import { BOLD, LOGO, REGULAR } from './assets/pdf-assets.js';
-import { receiptFolder, returnFolder, saleFolder } from './layout.js';
+import { purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
 
 const INK = '#141A33';
 const MUTED = '#596180';
@@ -207,6 +209,115 @@ export async function notePdf(S, n) {
   return finish();
 }
 
+const words = (doc, amount) => doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y, { continued: true }).font('r').text(text(amountInWords(amount)));
+const signatures = (doc, left, right) => {
+  if (doc.y > 720) doc.addPage();
+  const y = doc.y + 46;
+  doc.lineWidth(0.8).strokeColor(INK).moveTo(M, y).lineTo(M + 200, y).stroke().moveTo(M + W - 200, y).lineTo(M + W, y).stroke();
+  doc.font('b').fontSize(8.8).fillColor(INK).text(left, M, y + 4, { width: 200 });
+  doc.text(right, M + W - 200, y + 4, { width: 200, align: 'right' });
+};
+
+/** Purchase voucher: goes to the seller on WhatsApp. ID numbers only as their last 4 characters. */
+export async function voucherPdf(S, pb) {
+  const c = createEngine(S);
+  const k = c.C(pb.contact);
+  const { doc, finish } = open(pb.id.replace(/^PB/, 'PV'));
+  header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: pb.id.replace(/^PB/, 'PV'), date: pb.date, extra: [`Bill: ${pb.id}`] });
+  const box = partyBox('Seller', k);
+  box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
+  boxes(doc, [
+    box,
+    { label: 'Details', name: money(pb.total), lines: [`Bought by: ${c.staffName(pb.staff)}`, pb.status === 'cancelled' ? 'CANCELLED' : pb.status === 'received' ? `Goods received ${fmtDate(pb.receivedOn)}` : 'Goods not received yet', `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`] },
+  ]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 26 }, { label: 'HSN · condition', w: 18 }, { label: 'Price', w: 17, right: true }],
+    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), u.serial, `${u.hsn} · ${u.cond}`, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
+  words(doc, pb.total);
+  doc.moveDown(0.9);
+  const note = `Seller declaration: I, ${k.name}, declare that I am the lawful owner of the goods above, they are not stolen or under any loan, and I have sold them to ${S.settings.company} of my own free will.`;
+  const h = doc.heightOfString(text(note), { width: W - 20 }) + 16;
+  if (doc.y + h > 740) doc.addPage();
+  const y = doc.y;
+  doc.roundedRect(M, y, W, h, 6).lineWidth(0.8).strokeColor(LINE).stroke();
+  doc.fontSize(8.8).fillColor(INK).text(text(note), M + 10, y + 8, { width: W - 20 });
+  doc.x = M;
+  doc.y = y + h;
+  signatures(doc, 'Seller signature', 'Authorised signatory');
+  return finish();
+}
+
+/** Money paid to a seller (or back to a buyer). */
+export async function paymentPdf(S, p) {
+  const c = createEngine(S);
+  const against = p.kind === 'in' ? c.SL(p.doc) : c.P(p.doc) || c.SL(p.doc);
+  const k = c.C(p.contact || against?.contact);
+  const { doc, finish } = open(p.id);
+  header(doc, S, { title: p.kind === 'in' ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER', no: p.id, date: p.date });
+  boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `Against: ${p.doc || 'account (advance)'}`, p.status === 'cancelled' && 'VOID'] }]);
+  words(doc, p.amount);
+  signatures(doc, p.kind === 'in' ? 'Paid by' : 'Receiver signature', 'Authorised signatory');
+  return finish();
+}
+
+export async function purchaseReturnPdf(S, n) {
+  const c = createEngine(S);
+  const pb = c.P(n.pb);
+  const { doc, finish } = open(n.id);
+  header(doc, S, { title: 'PURCHASE RETURN', sub: 'Debit note to supplier – goods sent back', no: n.id, date: n.date, extra: [`Against bill: ${n.pb}${pb ? ` (${fmtDate(pb.date)})` : ''}`] });
+  boxes(doc, [partyBox('Seller / dealer', c.C(n.contact))]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 70 }, { label: 'Value', w: 25, right: true }], n.units.map((id, i) => [i + 1, `${c.uname(c.U(id))} · ${c.U(id)?.serial}`, money(c.U(id)?.price)]), ['', 'Total', money(n.amount)]);
+  doc.fontSize(9.2).text(text(`Reason: ${n.reason}\nMoney: ${n.refundMode === 'adjust' ? 'Adjusted against the amount we owe' : `Refunded by ${n.refundMode}`}${n.status === 'cancelled' ? '\nCANCELLED' : ''}`));
+  words(doc, n.amount);
+  footer(doc, S);
+  return finish();
+}
+
+export async function proformaPdf(S, p) {
+  const c = createEngine(S);
+  const k = c.C(p.contact);
+  const full = p.tax === 'full';
+  const gst = k.state && k.state !== S.settings.state ? 'IGST 18%' : 'CGST 9% + SGST 9%';
+  const base = (l) => (full ? l.base ?? l.price / 1.18 : l.price);
+  const total = p.lines.reduce((a, l) => a + l.price, 0);
+  const { doc, finish } = open(p.id);
+  header(doc, S, { title: 'PROFORMA INVOICE', sub: 'Quotation – not a tax invoice', no: p.id, date: p.date });
+  boxes(doc, [partyBox('To', k)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 25 }, { label: 'Price', w: 34, right: true }],
+    p.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), u.serial, full ? `${money(base(l))} + ${gst}` : money(l.price)]; }), ['', full ? `Total ${money(p.lines.reduce((a, l) => a + base(l), 0))} + ${gst}` : 'Total', '', money(total)]);
+  words(doc, total);
+  if (p.note) doc.text(text(`Note: ${p.note}`));
+  footer(doc, S, 'Prices valid subject to stock. A numbered bill is issued on confirmation.');
+  return finish();
+}
+
+/** Goods sent to a dealer on approval: a challan without a sale. */
+export async function approvalChallanPdf(S, u) {
+  const c = createEngine(S);
+  const { doc, finish } = open(u.challan);
+  header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Sale on approval at dealer', no: u.challan, date: u.sentOn });
+  boxes(doc, [partyBox('Consignee', c.C(u.dealer))]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], [[1, c.uname(u), u.serial, u.hsn, 1]]);
+  doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent on approval; the bill is made when the price is agreed.').fillColor(INK);
+  footer(doc, S);
+  return finish();
+}
+
+/** The quality check made at purchase, one block per unit. Kept beside the bill and the photos. */
+export async function checklistPdf(S, pb) {
+  const c = createEngine(S);
+  const { doc, finish } = open(`Checklist ${pb.id}`);
+  header(doc, S, { title: 'PURCHASE CHECKLIST', no: pb.id, date: pb.date });
+  boxes(doc, [partyBox('Seller', c.C(pb.contact)), { label: 'Bought by', name: c.staffName(pb.staff), lines: [`${pb.lines.length} item(s)`] }]);
+  const mark = (v) => (v === true ? 'Yes' : v === false ? 'NO' : 'Not checked');
+  pb.lines.map((id) => c.U(id)).filter((u) => u?.qc).forEach((u) => {
+    if (doc.y > 640) doc.addPage();
+    doc.font('b').fontSize(10.5).fillColor(INK).text(text(`${c.uname(u)} · ${u.serial} · ${u.cond}`), M, doc.y);
+    doc.moveDown(0.4);
+    table(doc, [{ label: 'Check', w: 60 }, { label: 'Result', w: 40 }], [...QC_ITEMS.map(([key, label]) => [label, mark(u.qc[key])]), ['Damage', u.qc.damage || 'None noted'], ...(u.qc.note ? [['Note', u.qc.note]] : []), ['Checked by', `${u.qc.by || ''} · ${fmtDate(String(u.qc.at || '').slice(0, 10))}`]]);
+  });
+  return finish();
+}
+
 export async function statementPdf(S, contact, from, to) {
   const c = createEngine(S);
   const B = partyBook(c, S, contact, from || '', to || '9999-12-31');
@@ -229,36 +340,73 @@ export async function pdfFor(S, kind, id) {
   if (kind === 'challan') return find(S.sales)?.challan ? { name: find(S.sales).challan, buffer: await challanPdf(S, find(S.sales)) } : null;
   if (kind === 'receipt') return find(S.receipts) && { name: id, buffer: await receiptPdf(S, find(S.receipts)) };
   if (kind === 'note') return find(S.notes) && { name: id, buffer: await notePdf(S, find(S.notes)) };
+  if (kind === 'purchase') return find(S.purchases) && { name: id.replace(/^PB/, 'PV'), buffer: await voucherPdf(S, find(S.purchases)) };
+  if (kind === 'payment') return find(S.pay) && { name: id, buffer: await paymentPdf(S, find(S.pay)) };
+  if (kind === 'preturn') return find(S.purchaseReturns) && { name: id, buffer: await purchaseReturnPdf(S, find(S.purchaseReturns)) };
+  if (kind === 'proforma') return find(S.proformas) && { name: id, buffer: await proformaPdf(S, find(S.proformas)) };
+  if (kind === 'approval') return find(S.units)?.challan ? { name: find(S.units).challan, buffer: await approvalChallanPdf(S, find(S.units)) } : null;
+  if (kind === 'checklist') {
+    const pb = find(S.purchases);
+    return pb && pb.lines.some((u) => (S.units || []).find((x) => x.id === u)?.qc) ? { name: `Checklist ${id}`, buffer: await checklistPdf(S, pb) } : null;
+  }
   return null;
 }
 
-/** After a save: puts new or changed invoices, challans, receipts and notes as PDFs in their month folders. */
+const fileName = (id) => `${id.replace(/\//g, '-')}.pdf`;
+const SHOT_EXT = { 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+const live = (x) => x && !x.deleted;
+
+/**
+ * The PDFs that belong to one record: [{ key, folder, name, make }]. `key` is kept on the Drive file, so making
+ * it again replaces the same file. Used after every save and for filling the folders with older bills.
+ */
+export function pdfsOf(state, collection, id) {
+  const get = (c, i) => (state[c] || []).find((x) => x.id === i);
+  const one = (folder, no, make) => ({ key: `pdf:${no}`, folder, name: fileName(no), make });
+  const x = get(collection, id);
+  if (!live(x)) return [];
+  if (collection === 'sales') return [one(saleFolder(state, x), x.id, () => invoicePdf(state, x)), ...(x.challan ? [one(saleFolder(state, x), x.challan, () => challanPdf(state, x))] : [])];
+  if (collection === 'receipts') return [one(receiptFolder(state, x), x.id, () => receiptPdf(state, x))];
+  if (collection === 'notes') {
+    const s = get('sales', x.invoice);
+    return s ? [one(returnFolder(state, x, s.contact), x.id, () => notePdf(state, x))] : [];
+  }
+  if (collection === 'purchaseReturns') return [one(returnFolder(state, x, x.contact), x.id, () => purchaseReturnPdf(state, x))];
+  if (collection === 'purchases') {
+    const checked = x.lines.some((u) => get('units', u)?.qc);
+    return [
+      one(purchaseFolder(state, x), x.id.replace(/^PB/, 'PV'), () => voucherPdf(state, x)),
+      ...(checked ? [{ key: `pdf:checklist:${x.id}`, folder: purchaseFolder(state, x), name: `Checklist ${fileName(x.id)}`, make: () => checklistPdf(state, x) }] : []),
+    ];
+  }
+  if (collection === 'pay' && x.kind === 'out' && get('purchases', x.doc)) return [one(purchaseFolder(state, get('purchases', x.doc)), x.id, () => paymentPdf(state, x))];
+  return [];
+}
+/** The payment screenshot sits beside the receipt. */
+export const shotPlace = (state, x) => ({ folder: receiptFolder(state, x), name: `${x.id.replace(/\//g, '-')} payment screenshot.${SHOT_EXT[x.shot?.mime] || 'jpg'}` });
+
+/** After a save: puts the PDFs of new or changed bills, vouchers, receipts, notes and checklists in their month folders. */
 export async function savePdfs(r, state, ops) {
-  const touched = (c) => [...new Set(ops.filter((o) => o.collection === c && o.op !== 'delete').map((o) => o.id))].slice(0, 12);
-  const file = (id) => `${id.replace(/\//g, '-')}.pdf`;
-  const put = (folder, id, content) => r.storage.putTo(folder, { name: file(id), key: `pdf:${id}`, content, mime: 'application/pdf' });
+  const list = ops.filter((o) => o.op !== 'delete');
+  const touched = new Map(); // "collection:id" once each
+  const add = (c, id) => id && touched.set(`${c}:${id}`, [c, id]);
+  for (const o of list) {
+    if (['sales', 'receipts', 'notes', 'purchaseReturns', 'purchases', 'pay'].includes(o.collection)) add(o.collection, o.id);
+    // the voucher shows what is paid; the checklist belongs to the purchase
+    if (o.collection === 'pay' && o.record?.kind === 'out') add('purchases', o.record.doc);
+    if (o.collection === 'units' && o.record?.qc && (o.op === 'create' || !o.was || 'qc' in o.was)) add('purchases', o.record.pb);
+  }
   let n = 0;
-  for (const id of touched('sales')) {
-    const s = state.sales.find((x) => x.id === id);
-    if (!s) continue;
-    await put(saleFolder(state, s), s.id, await invoicePdf(state, s));
-    if (s.challan) await put(saleFolder(state, s), s.challan, await challanPdf(state, s));
-    n++;
-  }
-  for (const id of touched('receipts')) {
-    const x = (state.receipts || []).find((q) => q.id === id);
-    if (!x) continue;
-    const folder = receiptFolder(state, x);
-    await put(folder, x.id, await receiptPdf(state, x));
-    if (x.shot?.id) await r.storage.moveTo(x.shot.id, folder, `${x.id.replace(/\//g, '-')} payment screenshot.${{ 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[x.shot.mime] || 'jpg'}`).catch((e) => console.error('[move]', e.message));
-    n++;
-  }
-  for (const id of touched('notes')) {
-    const x = (state.notes || []).find((q) => q.id === id);
-    const s = x && state.sales.find((q) => q.id === x.invoice);
-    if (!s) continue;
-    await put(returnFolder(state, x, s.contact), x.id, await notePdf(state, x));
-    n++;
+  for (const [c, id] of [...touched.values()].slice(0, 24)) {
+    for (const f of pdfsOf(state, c, id)) {
+      await r.storage.putTo(f.folder, { name: f.name, key: f.key, content: await f.make(), mime: 'application/pdf' });
+      n++;
+    }
+    const x = c === 'receipts' && (state.receipts || []).find((q) => q.id === id);
+    if (x?.shot?.id) {
+      const to = shotPlace(state, x);
+      await r.storage.moveTo(x.shot.id, to.folder, to.name).catch((e) => console.error('[move]', e.message));
+    }
   }
   return n;
 }

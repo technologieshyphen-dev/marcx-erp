@@ -259,6 +259,7 @@ export function HrPage() {
             </Card>
             <Card title="Leave entries">
               <DataTable
+            exportName="leave"
                 rows={g}
                 empty="No leave in this period"
                 columns={[
@@ -328,6 +329,7 @@ export function HrPage() {
       {a === 'letters' && (
         <Card>
           <DataTable
+            exportName="hr-letters"
             rows={_}
             empty="No letters issued yet"
             onRow={(e) => p(e)}
@@ -367,6 +369,7 @@ export function HrPage() {
       {a === 'staff' && (
         <Card>
           <DataTable
+            exportName="leave-balance"
             rows={l}
             columns={[
               {

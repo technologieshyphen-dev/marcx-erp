@@ -65,6 +65,7 @@ export function Avatar({ name = '', className, tone = 'brand' }) {
   };
   return (
     <span
+      data-noexport
       className={cx(
         'grid h-9 w-9 shrink-0 place-items-center rounded-full text-[12px] font-bold',
         i[tone] || i.brand,
@@ -337,6 +338,7 @@ export function DataTable({
   dense,
   expanded,
   exportName,
+  exportRows, // () => all rows with a header, when the table shows only a part of them
   hide,
 }) {
   let tableRef = useRef(null);
@@ -357,7 +359,7 @@ export function DataTable({
   let acts = columns.filter((e) => e.mobile === 'actions' || (!e.mobile && !e.label && e !== l));
   return (
     <>
-      {exportName && <TableExport name={exportName} tableRef={tableRef} />}
+      {exportName && <TableExport name={exportName} tableRef={tableRef} exportRows={exportRows} />}
       <div className="scroll-thin hidden overflow-x-auto rounded-xl border border-line md:block">
         <table ref={tableRef} className="w-full border-collapse text-[13px]">
           <thead>
@@ -485,12 +487,12 @@ export function DataTable({
   );
 }
 /** Excel + CSV of exactly what the table shows (filters already applied). */
-export function TableExport({ name, tableRef, className }) {
+export function TableExport({ name, tableRef, className, exportRows }) {
   let [busy, setBusy] = useState(false);
   let run = async (fmt) => {
     setBusy(true);
     try {
-      let rows = tableRows(tableRef.current);
+      let rows = exportRows ? exportRows() : tableRows(tableRef.current);
       await downloadRows(`${name}-${TODAY}`, rows, fmt);
     } finally {
       setBusy(false);

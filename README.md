@@ -24,7 +24,7 @@ Everything is in the Google Drive folder **“MARCX ERP Data”** (made automati
 ```
 Live/                                   current data (JSON) + MARCX ERP Data.xlsx, + Save journal/
 Periods/2026-12 (06 Dec 2026 - 05 Jan 2027)/
-  Purchases/PB-26-27-0001 - Seller/     original bill, warranty, photos
+  Purchases/PB-26-27-0001 - Seller/     original bill, warranty, photos, checklist, voucher, payment vouchers
   Sales/INV-26-27-0001 - Dealer/        invoice and challan PDF
   Receipts/PR-26-27-0001 - Dealer/      payment screenshot, receipt PDF
   Returns/ · Expenses/ · Backup/        notes and returns · expense bills · the month's Excel + JSON zip
@@ -41,6 +41,8 @@ Exports/                                CSV exports
 * **Backups:** every night at 02:00 India time (Vercel cron → `/api/cron/daily`), monthly on the first day of the new
   period and at “Close month”. Settings → Storage & backup lists them, downloads them and runs a restore test.
 * **Do not roll the site back to a version before data version 9**: older code looks for the data in the main folder only.
+* **Older files** (uploaded before this layout) and PDFs of older bills are put in place by `server/arrange.js`: a part at each
+  visit and every night, or at once from Settings → Storage & backup.
 * If the server has no storage configured, the site shows a **Connect Google Drive** screen.
 
 ## First run and sign-in

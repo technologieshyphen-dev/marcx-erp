@@ -14,7 +14,8 @@ import {
   Tabs,
 } from '../components/ui.jsx';
 import { fmtDate, inr } from '../lib/format.js';
-import { downloadCsv, textMatch, useFilterParam } from '../lib/hooks.js';
+import { textMatch, useFilterParam } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 const CASH_TONES = {
@@ -63,13 +64,13 @@ export function BankingPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-cashbook', [
+                downloadExcel('marcx-cashbook', [
                   ['Date', 'Entry', 'Source', 'Ref', 'Mode', 'In', 'Out', 'Balance'],
                   ...u.map((e) => [e.date, e.desc, e.src, e.ref, e.mode, e.inn, e.out, Math.round(e.bal)]),
                 ])
               }
             >
-              Export
+              Excel, all details
             </Button>
           </>
         }
@@ -113,6 +114,7 @@ export function BankingPage() {
             ]}
           />
           <DataTable
+            exportName="cash-and-bank"
             rows={g}
             rowKey={(e) => e.date + e.desc + e.inn + e.out + e.bal}
             dense

@@ -457,3 +457,59 @@ test('two servers starting at the same moment use the same folders; moved data i
     await d2.close();
   }
 });
+
+test('voucher and checklist PDFs: made on save in the purchase folder; staff may send their own, no full ID number', async () => {
+  const st = (await data(token)).state;
+  const pb = st.purchases.find((p) => p.status !== 'cancelled');
+  const file = pb.id.replace(/\//g, '-');
+  await save(token, st, (n) => A.saveChecklist(n, { unit: pb.lines[0], checks: { working: true, box: false }, damage: 'Scratch on the panel' }, owner));
+  const inFolder = (re) => paths().some((p) => p.includes(`/Purchases/${file} - `) && re.test(p));
+  assert.ok(await waitFor(() => inFolder(new RegExp(`Checklist ${file}\\.pdf$`))), paths().filter((p) => /Purchases/.test(p)).join('\n'));
+  assert.ok(await waitFor(() => inFolder(new RegExp(`/${file.replace('PB', 'PV')}\\.pdf$`))), 'voucher');
+  const get = (t, kind, id) => fetch(`${api.base}/pdf/${kind}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${t}` } });
+  const nim = (await api.call('POST', '/auth/login', { login: 'nimisha', password: PW })).body.token;
+  const mine = (await data(nim)).state.purchases;
+  const own = mine.find((p) => p.total != null);
+  const other = mine.find((p) => p.total == null);
+  if (own) assert.equal((await get(nim, 'purchase', own.id)).status, 200);
+  if (other) assert.equal((await get(nim, 'purchase', other.id)).status, 403);
+  assert.equal((await get(nim, 'sale', st.sales[0].id)).status, 403);
+  const link = await api.call('POST', '/pdf/share', { kind: 'purchase', id: pb.id }, token);
+  assert.equal((await fetch(link.body.url)).status, 200);
+});
+
+test('older files and bills are put into the month folders, once, and the rest is left alone', async () => {
+  const st = (await data(token)).state;
+  const root = [...drive.files.values()].find((f) => f.name === 'MARCX ERP Data' && !f.trashed);
+  // an upload of the older version: a flat "Documents" folder in the main folder
+  const add = (id, name, parent, extra = {}) => drive.files.set(id, { id, name, mimeType: 'image/jpeg', parents: [parent], appProperties: {}, content: 'x', modifiedTime: new Date().toISOString(), ...extra });
+  add('olddocs', 'Documents', root.id, { mimeType: 'application/vnd.google-apps.folder', appProperties: { marcx: 'documents' }, content: '' });
+  add('oldbill', 'doc-1.jpg', 'olddocs');
+  add('oldid', 'doc-2.jpg', 'olddocs');
+  const pb = st.purchases[0];
+  await save(token, st, (n) => n.docs.push(
+    { id: 'DOLD1', pb: pb.id, unit: '', type: 'bill', fileId: 'oldbill', mime: 'image/jpeg', at: '2026-12-10T10:00:00Z', status: 'ok' },
+    { id: 'DOLD2', pb: pb.id, unit: '', type: 'aadhaar_front', contact: pb.contact, fileId: 'oldid', mime: 'image/jpeg', at: '2026-12-10T10:00:00Z', status: 'ok' },
+    { id: 'DOLD3', pb: pb.id, unit: '', type: 'bill', fileId: 'gone', mime: 'image/jpeg', at: '2026-12-10T10:00:00Z', status: 'ok' }
+  ));
+  await new Promise((ok) => setTimeout(ok, 600));
+  // PDFs of bills made before the folder plan
+  const lost = [...drive.files.values()].filter((f) => /^pdf:(BOS|INV|PV|PM)/.test(f.appProperties?.marcxKey || ''));
+  assert.ok(lost.length > 1);
+  lost.forEach((f) => drive.files.delete(f.id));
+  const all = await Promise.all([0, 1].map(() => api.call('POST', '/storage/arrange', {}, token)));
+  assert.equal(all.filter((x) => x.body.busy).length, 1, 'two at once: only one works');
+  const r = all.find((x) => !x.body.busy).body;
+  assert.equal(r.left, 0, JSON.stringify(r));
+  assert.equal(r.failed, 0, JSON.stringify(r));
+  assert.ok(r.moved >= 2 && r.made >= lost.length, JSON.stringify(r));
+  assert.ok(r.missing >= 1);
+  assert.match(pathOf('oldbill').join('/'), new RegExp(`Purchases/${pb.id.replace(/\//g, '-')} - `));
+  assert.match(pathOf('oldid').join('/'), /KYC \(private\)\/Seller /);
+  assert.ok(drive.files.get('olddocs').trashed, 'the empty old folder goes to the bin');
+  const keys = [...drive.files.values()].filter((f) => !f.trashed).map((f) => f.appProperties?.marcxKey).filter(Boolean);
+  assert.equal(new Set(keys).size, keys.length, 'nothing twice');
+  const again = (await api.call('POST', '/storage/arrange', {}, token)).body;
+  assert.equal(again.moved + again.made, 0, JSON.stringify(again));
+  assert.equal((await api.call('GET', '/storage', undefined, token)).body.arrange.left, 0);
+});

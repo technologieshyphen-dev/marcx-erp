@@ -18,7 +18,7 @@ import {
 } from '../components/ui.jsx';
 import { isOwnOnly } from '../lib/access.js';
 import { fmtDate, inr } from '../lib/format.js';
-import { downloadCsv } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { periodName, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 export function PerformancePage() {
@@ -60,7 +60,7 @@ export function PerformancePage() {
             variant="secondary"
             icon={DownloadIcon}
             onClick={() =>
-              downloadCsv('marcx-staff-performance', [
+              downloadExcel('marcx-staff-performance', [
                 [
                   'Staff',
                   'Target',
@@ -88,7 +88,7 @@ export function PerformancePage() {
               ])
             }
           >
-            CSV
+            Excel
           </Button>
         }
       />
@@ -204,6 +204,7 @@ export function PerformancePage() {
       </Card>
       <Card>
         <DataTable
+            exportName="staff-performance"
           rows={f}
           rowKey={(e) => e.st.id}
           onRow={(e) => l(e)}
@@ -286,6 +287,7 @@ export function PerformancePage() {
       {c && (
         <Modal open wide onClose={() => l(null)} title={`${c.st.name} · units`} sub={g}>
           <DataTable
+            exportName={`units-${c.st.name}`}
             dense
             rows={c.units}
             rowKey={(e) => e.id}

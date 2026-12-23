@@ -41,7 +41,8 @@ import { ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, Mov
 import { CATEGORIES } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { fmtDate, inr } from '../lib/format.js';
-import { downloadCsv, textMatch, useFilterParam } from '../lib/hooks.js';
+import { textMatch, useFilterParam } from '../lib/hooks.js';
+import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 function SendToDealerDialog({ unit, onClose }) {
   let { S, act } = useStore();
@@ -317,7 +318,7 @@ export function StockPage() {
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
-                downloadCsv('marcx-stock', [
+                downloadExcel('marcx-stock', [
                   [
                     'Stock no',
                     'SKU',
@@ -351,7 +352,7 @@ export function StockPage() {
               }
               className="hidden sm:inline-flex"
             >
-              Export
+              Excel, all details
             </Button>
             {can(user, 'purchases', 'own') && (
               <Button icon={PlusIcon} onClick={() => i('/purchases?new=1')}>

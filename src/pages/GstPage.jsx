@@ -285,6 +285,7 @@ export function GstPage() {
         {r === 'summary' && (
           <Card title="GSTR-3B · Table 3.1" sub="Margin-scheme and Normal bills: taxable value = margin × 100 ÷ 118">
             <DataTable
+            exportName="gstr-3b"
               rows={[
                 {
                   id: 'a',
@@ -359,6 +360,7 @@ export function GstPage() {
             }
           >
             <DataTable
+            exportName="gstr-1"
               rows={l}
               columns={[
                 {
@@ -437,6 +439,7 @@ export function GstPage() {
         {r === 'cdn' && (
           <Card title="Credit / debit notes this period">
             <DataTable
+            exportName="credit-debit-notes"
               rows={d}
               empty="No notes this period"
               columns={[
@@ -482,6 +485,7 @@ export function GstPage() {
         {r === 'hsn' && (
           <Card title="HSN summary">
             <DataTable
+            exportName="hsn-summary"
               rows={p}
               rowKey={(e) => e.hsn}
               empty="No taxable sales this period"
@@ -531,6 +535,7 @@ export function GstPage() {
         {r === 'docs' && (
           <Card title="Documents issued (Table 13)" sub="Number series used in this period — also the cancelled numbers">
             <DataTable
+            exportName="documents-issued"
               rows={docsIssued}
               empty="No documents in this period"
               columns={[
@@ -555,6 +560,7 @@ export function GstPage() {
               }
             >
               <DataTable
+            exportName="sales-register"
                 dense
                 rows={a}
                 columns={[
@@ -594,6 +600,7 @@ export function GstPage() {
               }
             >
               <DataTable
+            exportName="purchase-register"
                 dense
                 rows={m}
                 columns={[

@@ -32,6 +32,8 @@ export function AuditPage() {
             />
           </div>
           <DataTable
+            exportName="audit-log"
+            exportRows={() => [['When', 'User', 'Action', 'Reference', 'Detail'], ...o.map((e) => [fmtDateTime(e.at), e.user, e.action, e.ref || '', e.detail || ''])]}
             dense
             rows={o.slice(0, 300)}
             columns={[

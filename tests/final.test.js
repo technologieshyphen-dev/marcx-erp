@@ -42,7 +42,7 @@ test('1/2: credit sale ₹5,00,000 → receipt ₹1,00,000 with UTR → balance 
   assert.equal(c.saleState(c.SL(inv)).pay, 'Unpaid');
   assert.equal(c.ledger(k).balance, 500000);
   assert.equal((s.notes || []).length, 0, 'no credit note for a pending payment');
-  const pr = A.recordDealerReceipt(s, { contact: k, amount: 100000, mode: 'UPI', utr: '4356 7890 1234', payer: 'HBBB TRADERS', app: 'GPay', date: day(1), shot: { id: 'SHOT1', mime: 'image/jpeg' } });
+  const pr = A.recordDealerReceipt(s, { contact: k, amount: 100000, mode: 'UPI', utr: '4356 7890 1234', payer: 'HBBB TRADERS', app: 'GPay', date: day(1), shot: { id: 'SHOT1', mime: 'image/jpeg' }, amountChecked: true, amountAgain: 100000 });
   c = createEngine(s);
   assert.equal(c.ledger(k).balance, 400000);
   assert.equal(c.saleDue(c.SL(inv)), 400000);
@@ -168,7 +168,7 @@ test('v8 → v9: stored ID numbers are shortened, old ID photos move to the sell
     changes: [{ id: 'CR1', args: { draft: 'createPurchase', args: { seller: { idno: '999988887777' } } } }],
     audit: [],
   });
-  assert.equal(v9.version, 9);
+  assert.equal(v9.version, 10);
   assert.equal(v9.contacts[0].idno, 'XXXX XXXX 9012');
   assert.equal(v9.contacts[1].pan, 'ABCDE1234F');
   assert.equal(v9.contacts[2].idno, 'KL-VOTER-99');
@@ -355,7 +355,7 @@ test('invoice, receipt and register files are made in the month folders; the scr
   const shot = await api.call('POST', '/files', { target: { kind: 'receipt', date: TODAY }, mime: 'image/png', data: png }, token);
   assert.equal(shot.status, 200, JSON.stringify(shot.body));
   let id;
-  const r = await save(token, st, (n) => (id = A.recordDealerReceipt(n, { contact: sale.contact, amount: 5000, mode: 'UPI', utr: '998877665544', date: TODAY, shot: shot.body })));
+  const r = await save(token, st, (n) => (id = A.recordDealerReceipt(n, { contact: sale.contact, amount: 5000, mode: 'UPI', utr: '998877665544', date: TODAY, shot: shot.body, amountChecked: true })));
   assert.equal(r.res.status, 200, JSON.stringify(r.res.body));
   const file = id.replace(/\//g, '-');
   assert.ok(await waitFor(() => paths().some((p) => p.includes(`/Receipts/${file} - `) && p.endsWith(`${file}.pdf`))), paths().filter((p) => /Receipts/.test(p)).join('\n'));
@@ -586,7 +586,7 @@ test('start real business: checked backup, trial files archived, numbers from 00
   const r = await start(token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const now = await data(token);
-  for (const [k, v] of Object.entries(now.state)) if (Array.isArray(v) && !['users', 'staff', 'investors', 'audit'].includes(k)) assert.equal(v.length, 0, k);
+  for (const [k, v] of Object.entries(now.state)) if (Array.isArray(v) && !['users', 'staff', 'investors', 'audit', 'accounts'].includes(k)) assert.equal(v.length, 0, k);
   assert.equal(now.state.users.length, old.state.users.length);
   assert.ok(now.state.settings.startedOn);
   assert.equal(now.state.audit[0].action, 'Started the real book');

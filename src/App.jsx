@@ -6,6 +6,8 @@ import { can } from './lib/access.js';
 import { AlertsPage } from './pages/AlertsPage.jsx';
 import { ApprovalsPage } from './pages/ApprovalsPage.jsx';
 import { BillsPage } from './pages/BillsPage.jsx';
+import { BinPage } from './pages/BinPage.jsx';
+import { CustomerDocsPage } from './pages/CustomerDocsPage.jsx';
 import { FollowupsPage } from './pages/FollowupsPage.jsx';
 import { ExportsPage } from './pages/ExportsPage.jsx';
 import { PartnersPage } from './pages/PartnersPage.jsx';
@@ -46,17 +48,18 @@ function RequireArea({ area, children }) {
   );
 }
 function Toasts() {
-  let { toasts } = useStore();
+  let { toasts, undo, dropToast } = useStore();
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 bottom-24 z-[70] flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:pr-6"
+      className="pointer-events-none fixed inset-x-0 bottom-[138px] z-[70] flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:pr-6"
       aria-live="polite"
     >
       {toasts.map((e) => (
         <div
           key={e.id}
+          onClick={e.undo ? undefined : () => dropToast(e.id)}
           className={cx(
-            'pointer-events-auto flex max-w-md animate-fade-up items-start gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-semibold shadow-lift',
+            'pointer-events-auto relative flex max-w-md animate-fade-up items-start gap-2.5 overflow-hidden rounded-2xl px-4 py-3 text-[13px] font-semibold shadow-lift',
             e.tone === 'neg' ? 'bg-neg text-white' : 'bg-ink text-surface'
           )}
         >
@@ -65,7 +68,15 @@ function Toasts() {
           ) : (
             <CircleCheckIcon className="mt-px h-4 w-4 shrink-0 text-accent" />
           )}
-          {e.msg}
+          <span className="flex-1">{e.msg}</span>
+          {e.undo && (
+            <>
+              <button type="button" onClick={undo} className="-my-2 -mr-2 ml-2 min-h-10 rounded-xl px-3 text-[13.5px] font-bold text-accent underline underline-offset-4">
+                Undo
+              </button>
+              <i aria-hidden className="absolute inset-x-0 bottom-0 h-[3px] origin-left animate-[undo_10s_linear_forwards] bg-accent" />
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -102,6 +113,9 @@ const ROUTES = [
   ['/party/:id', 'contacts', PartyPage],
   ['/bills', 'bills', BillsPage],
   ['/followups', 'followups', FollowupsPage],
+  ['/customer-documents', 'custdocs', CustomerDocsPage],
+  ['/customer-documents/:id', 'custdocs', CustomerDocsPage],
+  ['/bin', 'bin', BinPage],
 ];
 function Splash() {
   return (

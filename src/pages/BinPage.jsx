@@ -1,0 +1,65 @@
+import { RotateCcwIcon, Trash2Icon } from 'lucide-react';
+import { useState } from 'react';
+import { Badge, Button, Callout, Card, DataTable, Empty, PageHeader, SearchInput } from '../components/ui.jsx';
+import { restoreRecord } from '../lib/actions.js';
+import { daysBetween, fmtDateTime, inr, TODAY } from '../lib/format.js';
+import { textMatch } from '../lib/hooks.js';
+import { BIN_DAYS, REMOVABLE } from '../lib/remove.js';
+import { useStore } from '../store.jsx';
+import { api } from '../sync/client.js';
+
+/** Deleted records wait here for 30 days. Only admins see this page. */
+export function BinPage() {
+  const { S, act, toast, saveNow, syncNow } = useStore();
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState('');
+  const hidden = ['items', 'users', 'contacts', 'proformas'].flatMap((c) =>
+    (S[c] || []).filter((r) => r.deleted).map((r) => ({ id: r.id, soft: c, at: r.deletedAt, byName: r.deletedBy, reason: r.deletedReason, kind: { items: 'Item', users: 'Login', contacts: 'Contact', proformas: 'Proforma' }[c], ref: r.name || r.sku || r.id, party: '', amount: 0, links: [] }))
+  );
+  const rows = [...(S.bin || []).map((b) => ({ ...b, kind: REMOVABLE[b.kind] || b.kind })), ...hidden]
+    .filter((b) => textMatch(q, [b.ref, b.party, b.kind, b.reason, b.byName, b.askedBy]))
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const back = async (b) => {
+    if (b.soft) return act((s) => restoreRecord(s, { collection: b.soft, id: b.id }), { action: 'Restored', ref: b.ref }, `${b.ref} is back`);
+    setBusy(b.id);
+    try {
+      await saveNow();
+      await api.restoreBin(b.id);
+      await syncNow();
+      toast(`${b.ref} is back in the book`);
+    } catch (e) {
+      toast(e.message, 'neg');
+    } finally {
+      setBusy('');
+    }
+  };
+  return (
+    <>
+      <PageHeader title="Recycle bin" sub={`Deleted records stay here for ${BIN_DAYS} days and can be put back with everything that belonged to them.`} />
+      <Card>
+        <div className="flex flex-col gap-3">
+          <SearchInput value={q} onChange={setQ} placeholder="Search number, name, reason…" />
+          {rows.length ? (
+            <DataTable
+              exportName="recycle-bin"
+              rows={rows}
+              columns={[
+                { key: 'ref', label: 'Record', mobile: 'title', render: (b) => (<div><b>{b.ref}</b> <span className="text-muted">{b.party}</span><div className="text-[12px] text-muted">{b.links.join(' · ')}</div></div>) },
+                { key: 'kind', label: 'Kind', mobile: 'badge', render: (b) => <Badge>{b.kind}</Badge> },
+                { key: 'amount', label: 'Amount', num: true, mobile: 'amount', render: (b) => (b.amount ? inr(b.amount) : '') },
+                { key: 'by', label: 'Deleted by', render: (b) => (<span>{b.byName}{b.askedBy && b.askedBy !== b.byName ? <span className="text-muted"> · asked by {b.askedBy}</span> : ''}</span>) },
+                { key: 'at', label: 'When', mobile: 'sub', render: (b) => fmtDateTime(b.at) },
+                { key: 'why', label: 'Reason', render: (b) => b.reason },
+                { key: 'left', label: 'Days left', num: true, render: (b) => (b.until ? Math.max(0, daysBetween(TODAY, b.until.slice(0, 10))) : '—') },
+                { key: 'x', label: '', render: (b) => (<Button size="sm" variant="secondary" icon={RotateCcwIcon} disabled={!!busy} onClick={() => back(b)}>{busy === b.id ? 'Restoring…' : 'Restore'}</Button>) },
+              ]}
+            />
+          ) : (
+            <Empty icon={Trash2Icon} text="The recycle bin is empty" />
+          )}
+          <Callout tone="info">After {BIN_DAYS} days a record is gone for good, together with its photos. Who deleted it, when and why stays in the audit log for ever.</Callout>
+        </div>
+      </Card>
+    </>
+  );
+}

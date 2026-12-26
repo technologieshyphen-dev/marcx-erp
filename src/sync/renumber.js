@@ -4,7 +4,8 @@
 // already moved on, the numbers this browser gave are shifted up by the difference — in the record ids and
 // everywhere they are mentioned — so both bills are kept, each with its own number.
 
-const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})/g;
+// PB/26-27/0001 and the temporary stock numbers MX-26-0001
+const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})|\b(MX-\d{2})-(\d{4,})/g;
 
 /** { 'PB/26-27': { after: 4, by: 1 } } : numbers above 4 that this browser gave become +1. */
 export function shiftsFor(clientBase = {}, clientNow = {}, server = {}) {
@@ -21,11 +22,13 @@ export const hasShifts = (shifts) => !!shifts && Object.keys(shifts).length > 0;
 
 /** Renames numbers inside one text. */
 export function renameText(text, shifts) {
-  if (typeof text !== 'string' || !text.includes('/')) return text;
-  return text.replace(NUM_RE, (all, series, num) => {
+  if (typeof text !== 'string' || !(text.includes('/') || text.includes('MX-'))) return text;
+  return text.replace(NUM_RE, (all, doc, docNum, temp, tempNum) => {
+    const series = doc || temp;
+    const num = docNum || tempNum;
     const s = shifts[series];
     if (!s || +num <= s.after) return all;
-    return `${series}/${String(+num + s.by).padStart(4, '0')}`;
+    return `${series}${doc ? '/' : '-'}${String(+num + s.by).padStart(4, '0')}`;
   });
 }
 

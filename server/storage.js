@@ -218,6 +218,10 @@ export class DriveStorage {
     this.#binary.set(cacheKey, f.id);
     return { id: f.id, link: f.webViewLink || '' };
   }
+  /** The text in a picture, read by Google Drive. */
+  async readPicture(buffer, mime) {
+    return drive.ocrImage(buffer, mime, await this.ensurePath(LIVE));
+  }
   /** Reads a file by id. The caller checks first that the id belongs to a record this login may open. */
   async readById(id) {
     const meta = await drive.getFileMeta(id).catch(() => null);
@@ -364,6 +368,9 @@ export class DriveStorage {
 
 class FileStorage {
   kind = 'file';
+  async readPicture() {
+    return ''; // only Google Drive can read pictures
+  }
   #uploads = new Map();
   get dir() {
     return path.resolve(config.dataDir);

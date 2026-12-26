@@ -1,12 +1,14 @@
 // Taking photos and choosing files: camera / upload buttons, the Aadhaar number cover, and the list of
 // files waiting to be saved with a new purchase.
-import { CameraIcon, FileTextIcon, PlusIcon, RotateCwIcon, ShieldCheckIcon, TrashIcon, UploadIcon } from 'lucide-react';
+import { CameraIcon, FileTextIcon, PlusIcon, RotateCwIcon, ShieldCheckIcon, TrashIcon, TriangleAlertIcon, UploadIcon, XIcon, ZoomInIcon } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
+import { isAdmin } from '../lib/access.js';
 import { DOC_TYPES } from '../lib/actions.js';
 import { AADHAAR_TYPES } from '../lib/kyc.js';
-import { photoCanvas, prepareFile, shrinkCanvas } from '../sync/client.js';
+import { UNCLEAR, photoCanvas, prepareFile, shrinkCanvas } from '../sync/client.js';
 import { useStore } from '../store.jsx';
-import { Badge, Button, Callout, Hint, Modal, cx } from './ui.jsx';
+import { Badge, Button, Callout, Field, Hint, Input, Modal, Select, cx } from './ui.jsx';
 
 /** Two big buttons: camera (phone) and upload. onFiles(File[]) */
 export function FileButtons({ onFiles, accept = 'image/*,application/pdf', multiple = true, busy, compact, cameraLabel = 'Take photo', uploadLabel = 'Upload' }) {
@@ -28,6 +30,50 @@ export function FileButtons({ onFiles, accept = 'image/*,application/pdf', multi
         {uploadLabel}
       </Button>
     </div>
+  );
+}
+
+/** A photo that opens in full size on a tap, so the small print can be read before saving. */
+export function PhotoViewer({ src, title = 'Photo', className, compact, children }) {
+  const [open, setOpen] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const key = (e) => e.key === 'Escape' && (e.stopPropagation(), setOpen(false));
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [open]);
+  if (!src) return null;
+  return (
+    <>
+      <button type="button" aria-label={`${title} — open big`} onClick={() => (setZoom(false), setOpen(true))} className={cx('relative block shrink-0', !compact && 'mx-auto')}>
+        <img src={src} alt={title} className={cx('rounded-xl bg-surface2 object-contain ring-1 ring-line', className)} />
+        {!compact && (
+          <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/65 px-2 py-1 text-[11.5px] font-semibold text-white">
+            <ZoomInIcon className="h-3.5 w-3.5" /> Tap to see it big
+          </span>
+        )}
+      </button>
+      {open &&
+        createPortal(
+          <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[120] flex flex-col bg-black/90">
+            <div className="flex items-center gap-3 px-4 py-3 text-white">
+              <b className="min-w-0 flex-1 truncate text-[14px]">{title}</b>
+              <button type="button" className="min-h-11 rounded-xl bg-white/15 px-4 text-[13px] font-bold" onClick={() => setZoom(!zoom)}>
+                {zoom ? 'Whole photo' : 'Zoom in'}
+              </button>
+              <button type="button" aria-label="Close photo" className="grid h-11 w-11 place-items-center rounded-xl bg-white/15" onClick={() => setOpen(false)}>
+                <XIcon className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto px-2 pb-3 text-center" onClick={() => setZoom(!zoom)}>
+              <img src={src} alt={title} className={cx('mx-auto', zoom ? 'w-[230%] max-w-none sm:w-[150%]' : 'h-full max-h-full w-full object-contain')} />
+            </div>
+            {children && <div className="bg-black px-4 py-3">{children}</div>}
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
@@ -235,36 +281,60 @@ export function MaskEditor({ file, title, onDone, onCancel }) {
   );
 }
 
-const QUICK = ['bill', 'warranty', 'aadhaar_front', 'aadhaar_back', 'pan', 'photo', 'box', 'other_id', 'other'];
+const newKey = () => Math.random().toString(36).slice(2);
+/** Types offered in "What is this?". The payment screenshot has its own place on a receipt but may be kept here too. */
+export const typeChoices = (only) => Object.entries(DOC_TYPES).filter(([k]) => !only || only.includes(k));
+/** What stops these files from being saved: '' when every file has a type and is readable. */
+export const filesProblem = (files) => {
+  if (files.some((f) => f.busy)) return 'Wait until the photos are ready';
+  if (files.some((f) => !f.type)) return 'Choose “What is this?” for every file';
+  if (files.some((f) => f.type === 'other' && !String(f.typeName || '').trim())) return 'Type a name for the file marked “Other”';
+  if (files.some((f) => f.unclear && !f.anyway)) return `${UNCLEAR} or remove it`;
+  return '';
+};
 
 /**
- * Files collected before the purchase is saved. value: [{ key, type, file }]
- * Aadhaar photos pass through the cover editor first.
+ * Files waiting to be saved. value: [{ key, type, typeName, file, unclear }]
+ * Every file gets its own "What is this?"; an Aadhaar photo goes through the cover editor when that type is chosen.
  */
-export function StagedFiles({ value, onChange, max = 15, kycOnFile }) {
-  const { toast } = useStore();
-  const [type, setType] = useState('bill');
+export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, suggest, hint }) {
+  const { toast, user } = useStore();
   const [busy, setBusy] = useState(false);
-  const [mask, setMask] = useState(null);
+  const [mask, setMask] = useState(null); // { key, type, source }
+  const choices = typeChoices(only);
+  const latest = useRef(value);
+  latest.current = value;
+  const update = (list) => {
+    latest.current = list;
+    onChange(list);
+  };
+  const patch = (key, x) => update(latest.current.map((f) => (f.key === key ? { ...f, ...x } : f)));
   const add = async (files) => {
-    if (value.length + files.length > max) return toast(`${max} files at most`, 'neg');
-    if (AADHAAR_TYPES.includes(type)) {
-      if (files[0].type === 'application/pdf') return toast('Take a photo or screenshot of the Aadhaar — a PDF cannot be covered', 'neg');
-      return setMask({ file: files[0], type });
-    }
+    if (latest.current.length + files.length > max) return toast(`${max} files at most`, 'neg');
     setBusy(true);
-    const ready = [];
     for (const f of files) {
+      const base = { key: newKey(), type: only?.length === 1 ? only[0] : '', typeName: '', source: f };
       try {
-        ready.push({ key: Math.random().toString(36).slice(2), type, file: await prepareFile(f) });
+        update([...latest.current, { ...base, file: await prepareFile(f, { strict: true }) }]);
       } catch (e) {
-        toast(e.message, 'neg');
+        if (!e.unclear) toast(e.message, 'neg');
+        else {
+          const file = await prepareFile(f).catch(() => null);
+          if (file) update([...latest.current, { ...base, file, unclear: e.message }]);
+        }
       }
     }
     setBusy(false);
-    if (ready.length) onChange([...value, ...ready]);
   };
-  const count = (t) => value.filter((f) => f.type === t).length;
+  const choose = (f, type) => {
+    if (AADHAAR_TYPES.includes(type) && !f.file.masked) {
+      if (f.file.mime === 'application/pdf') return toast('Take a photo or screenshot of the Aadhaar — a PDF cannot be covered', 'neg');
+      return setMask({ key: f.key, type, source: f.source });
+    }
+    // A covered photo that turns out to be something else stays covered: the open one is never brought back by itself.
+    patch(f.key, { type });
+  };
+  const admin = isAdmin(user);
   return (
     <div className="flex flex-col gap-3">
       {kycOnFile && (
@@ -272,47 +342,62 @@ export function StagedFiles({ value, onChange, max = 15, kycOnFile }) {
           <ShieldCheckIcon className="h-4 w-4" /> KYC on file ✓ — no need to take the ID again
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="What is in the photo?">
-        {QUICK.map((t) => (
-          <button
-            key={t}
-            type="button"
-            role="radio"
-            aria-checked={type === t}
-            onClick={() => setType(t)}
-            className={cx('min-h-9 rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold', type === t ? 'border-brand bg-brand-soft text-brand' : 'border-line text-muted')}
-          >
-            {DOC_TYPES[t]}
-            {count(t) > 0 && <span className="ml-1.5 rounded-full bg-brand px-1.5 text-[11px] text-brand-ink">{count(t)}</span>}
-          </button>
-        ))}
-      </div>
-      <FileButtons onFiles={add} busy={busy} multiple={!AADHAAR_TYPES.includes(type)} accept={AADHAAR_TYPES.includes(type) ? 'image/*' : undefined} />
+      <FileButtons onFiles={add} busy={busy} />
       {busy && <Hint>Preparing photos…</Hint>}
       {value.length > 0 && (
-        <ul className="grid gap-2 sm:grid-cols-2">
-          {value.map((f) => (
-            <li key={f.key} className="flex items-center gap-3 rounded-xl border border-line p-2">
-              <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-lg bg-surface2">{f.file.url ? <img src={f.file.url} alt="" className="h-full w-full object-cover" /> : <FileTextIcon className="h-6 w-6 text-muted" />}</span>
-              <span className="min-w-0 flex-1 text-[12.5px]">
-                <b className="block">{DOC_TYPES[f.type]}</b>
-                <span className="text-muted">{Math.max(1, Math.round(f.file.blob.size / 1024))} KB</span> {f.file.masked && <Badge tone="ok">Number covered</Badge>}
-              </span>
-              <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Remove" onClick={() => onChange(value.filter((x) => x.key !== f.key))} />
-            </li>
-          ))}
+        <ul className="grid gap-2.5 lg:grid-cols-2">
+          {value.map((f, i) => {
+            const bad = f.unclear && !f.anyway;
+            return (
+              <li key={f.key} className={cx('flex gap-3 rounded-2xl border p-2.5', bad ? 'border-neg/50 bg-neg-soft' : !f.type ? 'border-warn/60 bg-warn-soft/60' : 'border-line')}>
+                {f.file.url ? (
+                  <PhotoViewer src={f.file.url} title={f.type ? DOC_TYPES[f.type] : `Photo ${i + 1}`} className="h-24 w-20 !object-cover" compact />
+                ) : (
+                  <span className="grid h-24 w-20 shrink-0 place-items-center rounded-xl bg-surface2">
+                    <FileTextIcon className="h-7 w-7 text-muted" />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start gap-2">
+                    <Field label="What is this?" required className="min-w-0 flex-1">
+                      <Select aria-label="What is this?" value={f.type} onChange={(e) => choose(f, e.target.value)} options={[...(f.type ? [] : [['', 'Choose…']]), ...choices]} />
+                    </Field>
+                    <Button size="icon-sm" variant="ghost" className="mt-6" icon={TrashIcon} aria-label="Remove" onClick={() => update(latest.current.filter((x) => x.key !== f.key))} />
+                  </div>
+                  {f.type === 'other' && <Input className="mt-1.5" placeholder="Type a name, e.g. Courier slip" aria-label="Name of this file" value={f.typeName} maxLength={40} onChange={(e) => patch(f.key, { typeName: e.target.value })} />}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-muted">
+                    {Math.max(1, Math.round(f.file.blob.size / 1024))} KB
+                    {f.file.masked && <Badge tone="ok">Number covered</Badge>}
+                    {!f.type && suggest?.(f)}
+                  </div>
+                  {bad && (
+                    <div role="alert" className="mt-1.5 text-[12.5px] font-semibold text-neg">
+                      <span className="flex items-start gap-1.5">
+                        <TriangleAlertIcon className="mt-0.5 h-4 w-4 shrink-0" /> {f.unclear}
+                      </span>
+                      {admin && (
+                        <button type="button" className="mt-1 min-h-8 text-ink underline" onClick={() => patch(f.key, { anyway: true })}>
+                          I can read it — keep it
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
       <Hint>
-        {value.length} of {max} files · photos are shrunk to about 300–500 KB, PDF up to 5 MB. Files can also be added later.
+        {value.length} of {max} files · tap a photo to see it big and check that the text can be read. {hint || 'Files can also be added later.'}
       </Hint>
       {mask && (
         <MaskEditor
-          file={mask.file}
+          file={mask.source}
           title={`${DOC_TYPES[mask.type]} · cover the number`}
           onCancel={() => setMask(null)}
           onDone={(file) => {
-            onChange([...value, { key: Math.random().toString(36).slice(2), type: mask.type, file }]);
+            patch(mask.key, { type: mask.type, file, unclear: '', source: null });
             setMask(null);
           }}
         />

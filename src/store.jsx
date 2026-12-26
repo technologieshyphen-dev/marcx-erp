@@ -12,7 +12,7 @@ import { createEngine } from './lib/engine.js';
 import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
 import { createEmptyData } from './lib/setup.js';
-import { ApiError, api, setServerMode, tokenStore } from './sync/client.js';
+import { ApiError, api, setServerMode, setSettle, tokenStore } from './sync/client.js';
 import { diffState } from './sync/diff.js';
 import { hasShifts, renameState } from './sync/renumber.js';
 import { DATA_VERSION } from './lib/migrate.js';
@@ -20,9 +20,20 @@ import { DATA_VERSION } from './lib/migrate.js';
 const STORAGE_KEY = 'marcx-erp:local-book';
 const SERVER_CACHE_KEY = 'marcx-erp:drive-cache';
 const SESSION_KEY = 'marcx-session';
+/** The change that waits for “Undo”: if the phone dies in these seconds it is sent when the app opens again. */
+const UNSENT_KEY = 'marcx-erp:unsent';
+const forgetUnsent = () => {
+  try {
+    localStorage.removeItem(UNSENT_KEY);
+  } catch {}
+};
 const THEME_KEY = 'marcx-theme';
 const POLL_MS = 25000;
 const SAVE_DELAY_MS = 500;
+/** After a save there is time to take it back; the change goes to Google Drive when this time is over. */
+const UNDO_MS = 10000;
+/** Bills, receipts, logins and requests are posted at once: they are cancelled, not undone. */
+const POSTED = /GST bill|Normal bill|to invoice|purchase bill|receipt|[Rr]eturn\b|Payment|document|seller ID|user|login|password|Closed month|^Asked|Shared|Restored|Reset|from Excel|Checked with|Withdrew|Downloaded/;
 
 const StoreContext = createContext(null);
 
@@ -92,8 +103,33 @@ export function StoreProvider({ children }) {
   const toast = useCallback((msg, tone = 'ok') => {
     const id = uid('t');
     setToasts((list) => [...list, { id, msg, tone }]);
-    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), 3200);
+    // an error says what to do, so it stays long enough to be read
+    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), tone === 'neg' ? Math.max(4500, msg.length * 65) : 3200);
   }, []);
+  const dropToast = useCallback((id) => setToasts((list) => list.filter((x) => x.id !== id)), []);
+
+  // ---------- the last change waits here while it can still be taken back ----------
+  const hold = useRef(null); // { before, after, until, toast }
+  const releaseHold = useCallback(() => {
+    const h = hold.current;
+    if (!h) return;
+    hold.current = null;
+    setToasts((list) => list.filter((x) => x.id !== h.toast));
+  }, []);
+  const undo = useCallback(() => {
+    const h = hold.current;
+    releaseHold();
+    forgetUnsent();
+    if (!h || stateRef.current !== h.after) return;
+    stateRef.current = h.before;
+    setState(h.before);
+    if (h.before === syncedRef.current) {
+      clearTimeout(timer.current);
+      setSync((s) => ({ ...s, status: 'saved', pending: 0 }));
+      writeJson(SERVER_CACHE_KEY, h.before);
+    }
+    toast('Taken back. Nothing was saved.');
+  }, [releaseHold, toast]);
 
   /** Replaces the whole state with what the server has (after login, a pull or a restore). */
   const adoptServerState = useCallback((serverState, rev) => {
@@ -159,6 +195,22 @@ export function StoreProvider({ children }) {
       setSync((s) => ({ ...s, folder: health.folder || null, storage: health.storage, status: 'idle' }));
       if (tokenStore.get() && readSession()) {
         try {
+          let unsent = null;
+          try {
+            unsent = JSON.parse(localStorage.getItem(UNSENT_KEY) || 'null');
+          } catch {}
+          if (unsent && unsent.user === readSession() && unsent.v === DATA_VERSION && Date.now() - unsent.at < 86400000) {
+            const { v, batch, ops, meta, baseRev } = unsent;
+            // the server knows the batch, so a change that did arrive is not saved twice
+            await api.sync({ v, batch, ops, meta, baseRev }).then(
+              (r) => !r.again && toast('Your last change is saved now'),
+              (e) => {
+                if (e.status === 0 || e.status === 401 || e.status === 503) throw e;
+                toast(`Your last change was not saved: ${e.message}`, 'neg');
+              }
+            );
+          }
+          forgetUnsent();
           const { state: serverState, rev } = await api.data();
           if (cancelled) return;
           adoptServerState(serverState, rev);
@@ -175,7 +227,7 @@ export function StoreProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [adoptServerState, endSession]);
+  }, [adoptServerState, endSession, toast]);
 
   // ---------- push local changes to Drive ----------
   // One batch is sent at a time and kept until the server has answered, so a lost answer never saves twice.
@@ -183,14 +235,16 @@ export function StoreProvider({ children }) {
   const flush = useCallback(async () => {
     if (modeRef.current !== 'server' || !syncedRef.current || !tokenStore.get()) return {};
     if (flushing.current) return flushing.current;
+    const batchId = hold.current?.batch || uid('B');
+    releaseHold();
     if (!pendingRef.current) {
       const sending = stateRef.current;
       const { ops, meta, empty } = diffState(syncedRef.current, sending);
       if (empty) {
-        setSync((s) => (s.status === 'saving' ? { ...s, status: 'saved', pending: 0 } : s));
+        setSync((s) => (['saving', 'held'].includes(s.status) ? { ...s, status: 'saved', pending: 0 } : s));
         return {};
       }
-      pendingRef.current = { batch: uid('B'), ops, meta, sending };
+      pendingRef.current = { batch: batchId, ops, meta, sending };
     }
     const { batch, ops, meta, sending } = pendingRef.current;
     setSync((s) => ({ ...s, status: 'saving', pending: ops.length }));
@@ -198,6 +252,7 @@ export function StoreProvider({ children }) {
       try {
         const res = await api.sync({ v: DATA_VERSION, batch, ops, meta, baseRev: revRef.current });
         pendingRef.current = null;
+        if (!hold.current) forgetUnsent();
         const shifts = res.renamed || null;
         if (hasShifts(shifts)) {
           // Someone else had just used the same number(s): take the numbers the server gave.
@@ -205,6 +260,7 @@ export function StoreProvider({ children }) {
           syncedRef.current = renameState(sending, shifts);
           stateRef.current = changedSince ? renameState(stateRef.current, shifts) : syncedRef.current;
           setState(stateRef.current);
+          if (hold.current) Object.assign(hold.current, { before: syncedRef.current, after: stateRef.current });
           setRenamed(shifts);
           const first = Object.entries(shifts)[0];
           toast(`Someone else saved at the same moment — the next number was given (${first[0]}, +${first[1].by}).`);
@@ -228,6 +284,7 @@ export function StoreProvider({ children }) {
         if (e instanceof ApiError && [400, 403, 409].includes(e.status)) {
           // The server refused the change: show why and go back to the server's copy.
           pendingRef.current = null;
+          forgetUnsent();
           toast(e.message, 'neg');
           await pull(true);
           return { error: e.message };
@@ -242,7 +299,7 @@ export function StoreProvider({ children }) {
     flushing.current = job;
     return job;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [endSession, toast]);
+  }, [endSession, releaseHold, toast]);
 
   /** Saves everything now and waits for it. → { ok, renamed } or { error }. Used before files are attached to a new record. */
   const saveNow = useCallback(async () => {
@@ -261,7 +318,7 @@ export function StoreProvider({ children }) {
 
   const schedule = useCallback(() => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => flush(), SAVE_DELAY_MS);
+    timer.current = setTimeout(() => flush(), hold.current ? Math.max(SAVE_DELAY_MS, hold.current.until - Date.now()) : SAVE_DELAY_MS);
   }, [flush]);
 
   // ---------- pull other people's changes ----------
@@ -290,6 +347,12 @@ export function StoreProvider({ children }) {
     [adoptServerState, endSession]
   );
 
+  // PDFs, files and every other call that needs the newest entries: save them first.
+  useEffect(() => {
+    setSettle(() => (hold.current ? saveNow() : null));
+    return () => setSettle(null);
+  }, [saveNow]);
+
   // persist every change
   useEffect(() => {
     if (mode === 'local' && state.users.length) {
@@ -297,7 +360,7 @@ export function StoreProvider({ children }) {
       setSync((s) => ({ ...s, status: 'local', savedAt: new Date().toISOString() }));
     } else if (mode === 'server' && syncedRef.current && state !== syncedRef.current) {
       writeJson(SERVER_CACHE_KEY, state);
-      setSync((s) => ({ ...s, status: 'saving' }));
+      setSync((s) => ({ ...s, status: hold.current ? 'held' : 'saving' }));
       schedule();
     }
   }, [state, mode, schedule]);
@@ -306,7 +369,8 @@ export function StoreProvider({ children }) {
   useEffect(() => {
     if (mode !== 'server' || !sessionId) return;
     const id = setInterval(() => pull(), POLL_MS);
-    const onFocus = () => document.visibilityState === 'visible' && pull();
+    // leaving the app ends the time to undo: the change is saved at once
+    const onFocus = () => (document.visibilityState === 'visible' ? pull() : hold.current && flush());
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     const beforeUnload = (e) => {
@@ -372,6 +436,7 @@ export function StoreProvider({ children }) {
             detail: audit.detail || '',
           });
         }
+        releaseHold(); // a second change saves the first one
         stateRef.current = next;
         setState(next);
         return '';
@@ -379,7 +444,7 @@ export function StoreProvider({ children }) {
         return e.message || 'Could not save';
       }
     },
-    [sessionId]
+    [sessionId, releaseHold]
   );
 
   /** Password check. Returns { user } | { twoStep: { challenge, sentTo } } | { error }. */
@@ -481,16 +546,27 @@ export function StoreProvider({ children }) {
   }, [flush]);
 
   const act = useCallback(
-    (mutate, audit, okMessage) => {
+    (mutate, audit, okMessage, { undo: canUndo } = {}) => {
+      const before = stateRef.current;
       const error = update(mutate, audit);
       if (error) {
         toast(error, 'neg');
         return false;
       }
-      if (okMessage) toast(okMessage);
+      const msg = typeof okMessage === 'function' ? okMessage() : okMessage;
+      if (msg && modeRef.current === 'server' && (canUndo ?? !POSTED.test(audit?.action || ''))) {
+        const id = uid('t');
+        const batch = uid('B');
+        hold.current = { before, after: stateRef.current, until: Date.now() + UNDO_MS, toast: id, batch };
+        if (syncedRef.current) {
+          const { ops, meta } = diffState(syncedRef.current, stateRef.current);
+          writeJson(UNSENT_KEY, { user: sessionId, at: Date.now(), v: DATA_VERSION, batch, ops, meta, baseRev: revRef.current });
+        }
+        setToasts((list) => [...list, { id, msg, tone: 'ok', undo: true }]);
+      } else if (msg) toast(msg);
       return true;
     },
-    [update, toast]
+    [update, toast, sessionId]
   );
 
   /** Replaces all data from a backup file (owner only). */
@@ -554,6 +630,8 @@ export function StoreProvider({ children }) {
     logout,
     toast,
     toasts,
+    dropToast,
+    undo,
     theme,
     setTheme,
     verifyCode,

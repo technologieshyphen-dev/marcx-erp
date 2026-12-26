@@ -1,5 +1,6 @@
 import { CAPITAL_KINDS, attachCapital } from './capital.js';
 import { TODAY, daysBetween, inr } from './format.js';
+import { accountForMode, accountLabel, allAccounts, holder } from './money.js';
 import {
   DEFAULT_PERIOD_RULES,
   periodName,
@@ -228,6 +229,19 @@ export function createEngine(e) {
     };
   let ve = (t, n) => (e.salPay || []).filter((e) => e.staff === t && e.period === n);
   let M = new Map();
+  /** The salary sheet row of one person for one period (a draft, or approved with every figure fixed). */
+  let sheetOf = (staff, period) => (e.salarySheets || []).find((x) => x.staff === staff && x.period === period);
+  /** Live payroll starts here; earlier periods count only when their salaries were added (December from Excel). */
+  let payrollFrom = e.settings.payrollFrom || '';
+  let OFF = { Sunday: 0, Monday: 1, Friday: 5, Saturday: 6 };
+  /** Days of a period without the weekly day off. */
+  let workingDays = (period) => {
+    let { start, end } = a(period);
+    let off = OFF[e.settings.weeklyOff ?? 'Sunday'];
+    let n2 = 0;
+    for (let d2 = new Date(`${start}T00:00:00Z`); d2.toISOString().slice(0, 10) <= end; d2.setUTCDate(d2.getUTCDate() + 1)) if (d2.getUTCDay() !== off) n2++;
+    return n2;
+  };
   function ye(t, i) {
     let a = `${t.id}|${i}`;
     if (M.has(a)) {
@@ -235,12 +249,19 @@ export function createEngine(e) {
     }
     let o = t.joined ? r(t.joined) : r(e.settings.openingDate);
     let s = r(e.settings.openingDate) > o ? r(e.settings.openingDate) : o;
-    if (i < s || (t.left && i > r(t.left))) {
+    let sh = sheetOf(t.id, i);
+    let advGiven = y(
+      (e.advances || []).filter((e) => e.staff === t.id && n(e) === i),
+      (e) => e.amount
+    );
+    if (i < s || (t.left && i > r(t.left)) || (i < payrollFrom && !sh)) {
+      // Before live payroll starts nothing is earned here, but an advance given now is still taken off later.
+      let before = i > s ? ye(t, shiftPeriod(i, -1)).carryOut || 0 : i === s ? t.openingAdvance || 0 : 0;
       let e = {
         st: t,
         p: i,
         inactive: true,
-        carryOut: 0,
+        carryOut: i >= s ? before + advGiven : 0,
       };
       M.set(a, e);
       return e;
@@ -252,6 +273,7 @@ export function createEngine(e) {
       bonus: 0,
       other: 0,
       ..._e(t, i),
+      ...(sh ? Object.fromEntries(['basic', 'allow', 'other'].filter((k2) => sh[k2] != null).map((k2) => [k2, +sh[k2] || 0])) : {}),
     };
     let l = ae().filter((e) => e.staff === t.id && n(e) === i);
     let f = y(l, (e) => e.lines.length);
@@ -265,24 +287,26 @@ export function createEngine(e) {
         )
     );
     let h = Math.max(0, f - c.target);
-    let g = Math.round(h * c.rate + (Math.max(0, m) * (c.profitPct || 0)) / 100 + (c.bonus || 0));
-    let _ = y(
+    let incAuto = Math.round(h * c.rate + (Math.max(0, m) * (c.profitPct || 0)) / 100 + (c.bonus || 0));
+    let g = sh?.inc ?? incAuto;
+    let _ = sh?.leave ?? y(
       (e.leaves || []).filter((e) => e.staff === t.id && n(e) === i),
       (e) => +e.days || 0
     );
     let v = Math.max(0, _ - (e.settings.paidLeave ?? 1));
-    let b = Math.round(v * ((c.basic + c.allow) / 30));
-    let x = c.basic + c.allow + (c.other || 0) + g;
-    let S = y(
-      (e.advances || []).filter((e) => e.staff === t.id && n(e) === i),
-      (e) => e.amount
-    );
+    let b = sh?.leaveDed ?? Math.round(v * ((c.basic + c.allow) / 30));
+    let plus = +sh?.plus || 0;
+    let minus = +sh?.minus || 0;
+    let x = c.basic + c.allow + (c.other || 0) + g + plus;
+    let S = advGiven;
     let C = shiftPeriod(i, -1);
     let w = i > s ? ye(t, C).carryOut || 0 : t.openingAdvance || 0;
-    let T = x - b;
+    let T = x - b - minus;
     let E = S + w;
-    let D = Math.max(0, T - E);
-    let O = Math.max(0, E - T);
+    let advDed = Math.max(0, Math.min(sh?.advDed ?? E, Math.max(0, T)));
+    let D = Math.max(0, T - advDed);
+    let O = Math.max(0, E - advDed);
+    let work = sh?.workDays ?? workingDays(i);
     let k = y(ve(t.id, i), (e) => e.amount);
     let A = {
       st: t,
@@ -293,53 +317,88 @@ export function createEngine(e) {
       profitGen: m,
       extra: h,
       inc: g,
+      incAuto,
+      sheet: sh || null,
+      state: sh?.status || 'draft', // draft → approved → paid
+      workDays: work,
+      present: sh?.present ?? Math.max(0, work - _),
+      plus,
+      plusNote: sh?.plusNote || '',
+      minus,
+      minusNote: sh?.minusNote || '',
+      earned: T, // what this period costs the company
+      advDue: E, // advance to be taken back, before this salary
       leaveDays: _,
       unpaidLeave: v,
       leaveDed: b,
       gross: x,
       adv: S,
       carryIn: w,
-      deduct: E,
+      deduct: advDed,
       net: D,
       carryOut: O,
       paid: k,
       balance: Math.max(0, D - k),
-      status: D === 0 ? 'Nothing due' : k >= D ? 'Paid' : k > 0 ? 'Part paid' : 'Unpaid',
+      status: D === 0 ? 'Nothing due' : k >= D - 0.5 ? 'Paid' : k > 0 ? 'Part paid' : 'Unpaid',
     };
     M.set(a, A);
     return A;
+  }
+  /**
+   * One person's account: salary earned (+), advances and salary paid (−). A positive balance is owed to them.
+   */
+  function staffLedger(id, from = '', to = '9999-12-31') {
+    let st = c(e.staff, id);
+    if (!st) return { opening: 0, rows: [], closing: 0 };
+    let rows = [];
+    if (+st.openingAdvance) rows.push({ date: e.settings.openingDate, type: 'Advance before the books began', plus: 0, minus: +st.openingAdvance, ref: '' });
+    he().forEach((p2) => {
+      let l2 = ye(st, p2);
+      if (l2.inactive) return;
+      let end = a(p2).end;
+      let running = p2 === i() && l2.state !== 'approved';
+      if (running) return; // the running period is added when its sheet is approved or the period is over
+      let parts = [`basic + allowance ${inr(l2.sal.basic + l2.sal.allow + (l2.sal.other || 0))}`, l2.inc && `incentive ${inr(l2.inc)}`, l2.plus && `added ${inr(l2.plus)}`, l2.leaveDed && `leave −${inr(l2.leaveDed)}`, l2.minus && `deducted −${inr(l2.minus)}`];
+      rows.push({ date: end > TODAY ? TODAY : end, type: `Salary ${o(p2)}`, note: parts.filter(Boolean).join(' · '), plus: l2.earned, minus: 0, ref: p2, period: p2 });
+    });
+    (e.advances || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: 'Advance', note: x.note || '', plus: 0, minus: x.amount, ref: x.id, acct: accountLabel(acctRec(x.acct, x.mode)) }));
+    (e.salPay || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: `Salary paid · ${o(x.period)}`, note: '', plus: 0, minus: x.amount, ref: x.id, acct: accountLabel(acctRec(x.acct, x.mode)) }));
+    rows.sort((q, w2) => q.date.localeCompare(w2.date) || w2.plus - q.plus);
+    let opening = y(rows.filter((x) => x.date < from), (x) => x.plus - x.minus);
+    let bal = opening;
+    let list = rows.filter((x) => x.date >= from && x.date <= to).map((x) => ({ ...x, bal: (bal += x.plus - x.minus) }));
+    return { opening, rows: list, closing: bal, earned: y(list, (x) => x.plus), paid: y(list, (x) => x.minus) };
   }
   let be = (e) =>
     ge()
       .map((t) => ye(t, e))
       .filter((e) => !e.inactive);
-  let xe = (e) => (e === 'Cash' ? 'Cash' : 'Bank');
+  /** The account a record's money went through: the chosen one, else the usual one for that way of paying. */
+  let acctRec = (id, mode) => c(e.accounts, id) || accountForMode(e, mode || 'Cash');
+  let cashRows = null;
   function Se() {
+    if (cashRows) return cashRows;
     let t = [];
-    let i = (e, n, i, a, o, s, c, l = {}) =>
+    // k: [kind, id] of the record, so a wrong account can be corrected from the statement (see money.js)
+    let i = (e2, n, i, a, o, s, c, l = {}) => {
+      let { acct, ...more } = l;
+      let used = acctRec(acct, c);
+      let box = holder(e, used?.id);
       t.push({
-        date: e,
+        date: e2,
         desc: n,
         inn: i,
         out: a,
         src: o,
         ref: s || '',
         mode: c || '',
-        acct: xe(c),
-        p: l.p || r(e),
-        ...l,
+        acctId: box?.id || (c === 'Cash' ? 'cash' : 'bank'),
+        acct: box ? accountLabel(box) : c === 'Cash' ? 'Cash' : 'Bank',
+        via: used && box && used.id !== box.id ? used.name : '',
+        p: l.p || r(e2),
+        ...more,
       });
-    if (e.settings.opening) {
-      i(
-        e.settings.openingDate,
-        'Opening balance',
-        e.settings.opening,
-        0,
-        'Opening',
-        '',
-        e.settings.openingMode || 'Bank'
-      );
-    }
+    };
     (e.capital || [])
       .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
       .forEach((x) => {
@@ -347,33 +406,35 @@ export function createEngine(e) {
         let who = c(e.investors, x.who);
         i(
           x.date,
-          `${k.label} · ${who?.name || '—'}${x.remark ? ` · ${x.remark}` : ''}`,
+          who ? `${k.label} · ${who.name}${x.remark ? ` · ${x.remark}` : ''}` : `Partner / investor money ${k.cash}`,
           k.cash === 'in' ? +x.amount : 0,
           k.cash === 'out' ? +x.amount : 0,
           who?.kind === 'partner' ? 'Partner' : 'Investor',
           x.id,
-          x.mode || 'Bank'
+          x.mode || 'Bank',
+          { acct: x.acct, k: x.who ? ['capital', x.id] : null }
         );
       });
     (e.jobs || [])
       .filter((j) => j.status === 'Done' && +j.cost > 0)
-      .forEach((j) => i(j.doneOn || j.date, `Repair · ${j.id} · ${u(j.unit)?.serial || ''}${j.shop ? ` · ${j.shop}` : ''}`, 0, +j.cost, 'Stock', j.id, j.mode || 'Cash'));
+      .forEach((j) => i(j.doneOn || j.date, `Repair · ${j.id} · ${u(j.unit)?.serial || ''}${j.shop ? ` · ${j.shop}` : ''}`, 0, +j.cost, 'Stock', j.id, j.mode || 'Cash', { acct: j.acct, k: ['job', j.id] }));
     // Sale expenses (delivery, packing) and commission written on an invoice are paid out.
     ie().forEach((s) => {
-      if (+s.exp > 0) i(s.date, `Sale expenses · ${s.id}`, 0, +s.exp, 'Sale', s.id, s.expMode || 'Cash');
-      if (+s.comm > 0) i(s.date, `Commission · ${s.id}`, 0, +s.comm, 'Sale', s.id, s.commMode || s.expMode || 'Cash');
+      if (+s.exp > 0) i(s.date, `Sale expenses · ${s.id}`, 0, +s.exp, 'Sale', s.id, s.expMode || 'Cash', { acct: s.expAcct, k: ['saleExp', s.id] });
+      if (+s.comm > 0) i(s.date, `Commission · ${s.id}`, 0, +s.comm, 'Sale', s.id, s.commMode || s.expMode || 'Cash', { acct: s.expAcct, k: ['saleExp', s.id] });
     });
+    let m2 = (x) => ({ acct: x.acct, k: ['pay', x.id], utr: x.utr || x.ref || '', rcpt: x.rcpt });
     e.pay.forEach((e) => {
       if (e.type === 'realloc') {
         return;
       }
       if (e.type === 'refund') {
-        i(e.date, `Refund to buyer · ${l(e.contact || f(e.doc)?.contact).name}`, 0, e.amount, 'Sale', e.doc, e.mode);
+        i(e.date, `Refund to buyer · ${l(e.contact || f(e.doc)?.contact).name}`, 0, e.amount, 'Sale', e.doc, e.mode, m2(e));
       } else if (e.type === 'sellerRefund') {
-        i(e.date, `Refund from seller · ${l(d(e.doc)?.contact).name}`, e.amount, 0, 'Purchase', e.doc, e.mode);
+        i(e.date, `Refund from seller · ${l(d(e.doc)?.contact).name}`, e.amount, 0, 'Purchase', e.doc, e.mode, m2(e));
       } else if (e.kind === 'out') {
         let t = d(e.doc);
-        i(e.date, `Paid to seller · ${l(t?.contact).name}`, 0, e.amount, 'Purchase', e.doc, e.mode);
+        i(e.date, `Paid to seller · ${l(t?.contact).name}`, 0, e.amount, 'Purchase', e.doc, e.mode, m2(e));
       } else {
         i(
           e.date,
@@ -382,40 +443,95 @@ export function createEngine(e) {
           0,
           'Sale',
           e.doc || e.rcpt,
-          e.mode
+          e.mode,
+          m2(e)
         );
       }
     });
     e.expenses.forEach((e) =>
       i(e.date, `${e.cat} · ${e.desc}`, 0, e.amount, 'Expense', e.id, e.mode, {
         p: n(e),
+        acct: e.acct,
+        k: ['expense', e.id],
       })
     );
     e.credits.forEach((e) => {
-      i(e.date, `Credit given · ${e.to}`, 0, e.amount, 'Credit', e.id, e.mode);
-      e.returns.forEach((t) => i(t.date, `Credit returned · ${e.to}`, t.amount, 0, 'Credit', e.id, t.mode));
+      i(e.date, `Credit given · ${e.to}`, 0, e.amount, 'Credit', e.id, e.mode, { acct: e.acct, k: ['credit', e.id] });
+      e.returns.forEach((t) => i(t.date, `Credit returned · ${e.to}`, t.amount, 0, 'Credit', e.id, t.mode, { acct: t.acct, k: ['creditBack', e.id] }));
     });
     e.advances.forEach((e) =>
       i(e.date, `Salary advance · ${g(e.staff)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
         p: n(e),
+        acct: e.acct,
+        k: ['advance', e.id],
       })
     );
     (e.salPay || []).forEach((e) =>
       i(e.date, `Salary ${s(e.period)} · ${g(e.staff)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
         p: e.period,
+        acct: e.acct,
+        k: ['salary', e.id],
       })
     );
-    t.sort((e, t) => e.date.localeCompare(t.date));
+    // Money moved between our own accounts: out of one, into the other.
+    (e.transfers || [])
+      .filter((x) => x.status !== 'cancelled')
+      .forEach((x) => {
+        let [a, b] = [c(e.accounts, x.from), c(e.accounts, x.to)];
+        let l = { k: ['transfer', x.id], utr: x.ref || '' };
+        i(x.date, `Moved to ${accountLabel(b)}${x.note ? ` · ${x.note}` : ''}`, 0, +x.amount, 'Transfer', x.id, a?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.from });
+        i(x.date, `Moved from ${accountLabel(a)}${x.note ? ` · ${x.note}` : ''}`, +x.amount, 0, 'Transfer', x.id, b?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.to });
+      });
+    // Opening balances. The amount was counted on the account's own date; entries before that date are already
+    // inside it, so they are taken off here and the account still shows exactly what was counted on that day.
+    allAccounts(e)
+      .filter((x) => x.kind !== 'upi')
+      .forEach((x) => {
+        let from = x.openingDate || e.settings.openingDate;
+        let mine = t.filter((z) => z.acctId === x.id);
+        let before = mine.filter((z) => z.date < from);
+        let amount = (+x.opening || 0) - before.reduce((q, z) => q + z.inn - z.out, 0);
+        if (Math.abs(amount) < 0.005) return;
+        let first = before.reduce((q, z) => (z.date < q ? z.date : q), from);
+        i(first, before.length ? `Opening balance (so that it was ${inr(+x.opening || 0)} on ${from.split('-').reverse().join('-')})` : 'Opening balance', Math.max(0, amount), Math.max(0, -amount), 'Opening', '', '', { acct: x.id });
+        t.at(-1).first = true;
+      });
+    t.sort((e, t) => e.date.localeCompare(t.date) || (t.first ? 1 : 0) - (e.first ? 1 : 0));
     let a = 0;
     let o = {};
     t.forEach((e) => {
       a += e.inn - e.out;
       e.bal = a;
-      o[e.acct] = (o[e.acct] || 0) + e.inn - e.out;
-      e.acctBal = o[e.acct];
+      o[e.acctId] = (o[e.acctId] || 0) + e.inn - e.out;
+      e.acctBal = o[e.acctId];
     });
+    cashRows = t;
     return t;
   }
+  /** What the money accounts held when the books began (used by the balance check). */
+  let openingMoney = () => y(Se().filter((x) => x.src === 'Opening'), (x) => x.inn - x.out);
+  /** Every account with what is in it now, and today's money in and out. */
+  let money = () => {
+    let rows = Se();
+    let of = (id) => rows.filter((x) => x.acctId === id);
+    let accounts = allAccounts(e)
+      .filter((x) => x.kind !== 'upi')
+      .map((x) => {
+        let mine = of(x.id);
+        return { ...x, label: accountLabel(x), balance: y(mine, (z) => z.inn - z.out), entries: mine.length, upi: allAccounts(e).filter((u2) => u2.kind === 'upi' && u2.bank === x.id && !u2.closed) };
+      })
+      .filter((x) => !x.closed || Math.abs(x.balance) > 0.5);
+    let today = rows.filter((x) => x.date === TODAY && x.src !== 'Transfer' && x.src !== 'Opening');
+    return { accounts, total: rows.length ? rows.at(-1).bal : 0, todayIn: y(today, (x) => x.inn), todayOut: y(today, (x) => x.out), below: accounts.filter((x) => x.balance < -0.5) };
+  };
+  /** One account's statement for some dates: opening, rows with running balance, closing. */
+  let accountStatement = (id, from = '', to = '9999-12-31') => {
+    let all = id ? Se().filter((x) => x.acctId === id) : Se();
+    let opening = y(all.filter((x) => x.date < from), (x) => x.inn - x.out);
+    let bal = opening;
+    let list = all.filter((x) => x.date >= from && x.date <= to).map((x) => ({ ...x, bal: (bal += x.inn - x.out) }));
+    return { opening, rows: list, inn: y(list, (x) => x.inn), out: y(list, (x) => x.out), closing: bal };
+  };
   let Ce = (e) => {
     let t = Se().filter((t) => !e || t.date <= e);
     return t.length ? t[t.length - 1].bal : 0;
@@ -425,9 +541,10 @@ export function createEngine(e) {
       Cash: 0,
       Bank: 0,
     };
-    Se().forEach((t) => (e[t.acct] = (e[t.acct] || 0) + t.inn - t.out));
+    Se().forEach((t) => (e[boxKind(t.acctId)] += t.inn - t.out));
     return e;
   };
+  let boxKind = (id) => (id === 'cash' || c(e.accounts, id)?.kind === 'cash' ? 'Cash' : 'Bank');
   function Te(t) {
     let r = ie().filter((e) => n(e) === t);
     let o = (e.notes || []).filter(
@@ -457,10 +574,10 @@ export function createEngine(e) {
     );
     // GST on the margin (margin-scheme and Normal bills) of this period, after notes: still inside the profit.
     let marginGst = y(r.filter((e) => e.tax !== 'full'), ue) + y(o.filter((e) => f(e.invoice)?.tax !== 'full'), (e) => noteGst(e).tax);
-    let b = t <= i() ? y(be(t), (e) => e.gross - e.leaveDed) : 0;
+    // Salary of the period. In the running period it grows day by day until the sheet is approved.
     let x = a(t);
-    let S =
-      t === i() ? Math.round((b * (daysBetween(x.start, TODAY) + 1)) / (daysBetween(x.start, x.end) + 1)) : b;
+    let done = t === i() ? (daysBetween(x.start, TODAY) + 1) / (daysBetween(x.start, x.end) + 1) : 1;
+    let S = t <= i() ? Math.round(y(be(t), (e) => e.earned * (e.state === 'approved' ? 1 : done))) : 0;
     let w = ae().filter((e) => n(e) === t);
     let T = y(r, ue);
     let E = y(r, (e) => ce(e).margin);
@@ -686,8 +803,8 @@ export function createEngine(e) {
       t.push({
         lvl: 'crit',
         t: '3 periods of loss in a row',
-        d: u.map((e) => `${s(e.m)} ${inr(e.final)}`).join(' · '),
-        go: '/',
+        d: `${u.map((e) => `${s(e.m)} ${inr(e.final)}`).join(' · ')}. Open Reports: look at the biggest expenses and the sales with a small margin.`,
+        go: '/reports',
       });
     }
     c.filter((e) => e.final < 0)
@@ -696,7 +813,7 @@ export function createEngine(e) {
         t.push({
           lvl: 'warn',
           t: `Loss in ${o(e.m)}${e.m === n ? ' (so far)' : ''}`,
-          d: `Final profit ${inr(e.final)}`,
+          d: `Final profit ${inr(e.final)}. Open Reports and look at the expenses and low-margin sales.`,
           go: '/reports',
         })
       );
@@ -705,7 +822,7 @@ export function createEngine(e) {
       t.push({
         lvl: 'warn',
         t: 'Books do not tally',
-        d: `Balance check difference ${inr(d.difference)} — open Reports → Balance check`,
+        d: `Difference ${inr(d.difference)}. Open the balance check: it shows which line does not fit.`,
         go: '/reports?f=balance',
       });
     }
@@ -715,8 +832,8 @@ export function createEngine(e) {
         t.push({
           lvl: 'warn',
           t: `Paid but not received · ${e.id}`,
-          d: `${l(e.contact).name} · paid ${inr(x(e))} · ${daysBetween(e.date, TODAY)} days`,
-          go: '/purchases?f=incoming',
+          d: `${l(e.contact).name} · paid ${inr(x(e))} · ${daysBetween(e.date, TODAY)} days. Call the seller, or press “Goods received” if it came.`,
+          go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })
       );
     e.units
@@ -725,7 +842,7 @@ export function createEngine(e) {
         t.push({
           lvl: 'warn',
           t: `Price pending ${daysBetween(e.sentOn, TODAY)} days · ${e.id}`,
-          d: `${m(e)} at ${l(e.dealer).name}`,
+          d: `${m(e)} at ${l(e.dealer).name}. Ask for the price, then make the bill or take it back.`,
           go: '/stock?f=at_dealer',
         })
       );
@@ -735,8 +852,8 @@ export function createEngine(e) {
         t.push({
           lvl: 'warn',
           t: `Dealer payment overdue · ${l(e.contact).name}`,
-          d: `${e.id} due ${inr(ee(e))} · ${oe(e)} days late`,
-          go: '/receipts',
+          d: `${e.id} due ${inr(ee(e))} · ${oe(e)} days late. Send a reminder or enter the payment.`,
+          go: `/party/${encodeURIComponent(e.contact)}`,
         })
       );
     ae()
@@ -747,8 +864,8 @@ export function createEngine(e) {
         t.push({
           lvl: 'warn',
           t: `Customer unpaid ${inr(ne(e))} · ${e.id}`,
-          d: `${l(e.contact).name}, ${daysBetween(e.date, TODAY)} days after purchase`,
-          go: '/purchases?f=due',
+          d: `${l(e.contact).name}, ${daysBetween(e.date, TODAY)} days after purchase. Open the bill and press “Pay”.`,
+          go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })
       );
     De()
@@ -757,8 +874,8 @@ export function createEngine(e) {
         t.push({
           lvl: 'info',
           t: `In stock ${ke(e)} days · ${e.id}`,
-          d: m(e),
-          go: '/stock',
+          d: `${m(e)}. Offer it to another dealer or lower the price.`,
+          go: `/stock?unit=${encodeURIComponent(e.id)}`,
         })
       );
     let noBill = unitsWithoutBill();
@@ -771,6 +888,15 @@ export function createEngine(e) {
           .map((x) => x.serial)
           .join(', ')}${noBill.length > 4 ? ' …' : ''}`,
         go: '/bills',
+      });
+    }
+    let noSn = serialPending();
+    if (noSn.length) {
+      t.push({
+        lvl: 'warn',
+        t: `${noSn.length} unit${noSn.length === 1 ? '' : 's'} without a serial number`,
+        d: `Look for the sticker and add it: ${noSn.slice(0, 4).map((x) => `${x.serial} ${m(x)}`).join(', ')}${noSn.length > 4 ? ' …' : ''}`,
+        go: '/stock?f=noserial',
       });
     }
     let dueF = (e.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
@@ -790,12 +916,28 @@ export function createEngine(e) {
       .forEach((j) =>
         t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, TODAY)} days · ${j.id}`, d: `${m(u(j.unit) || {})} · ${j.shop || j.status}`, go: '/stock?f=repair' })
       );
-    if (Se().length && Ce() < e_settings.minCash) {
+    money().below.forEach((x) =>
+      t.push({
+        lvl: 'crit',
+        t: `${x.label} is ${inr(x.balance)} — a balance can't be below zero`,
+        d: x.counted ? 'A payment was booked to the wrong account, or money received is not entered. Open the statement and correct it.' : 'Opening balance missing or wrong account chosen. Enter what was in it on the first day.',
+        go: x.counted ? `/banking?acct=${encodeURIComponent(x.id)}` : '/settings#money',
+      })
+    );
+    money()
+      .accounts.filter((x) => x.kind === 'bank' && !x.closed && x.entries > 3)
+      .forEach((x) => {
+        let last = (e.bankChecks || []).filter((b) => b.acct === x.id).sort((a, b) => b.at.localeCompare(a.at))[0];
+        let since = last ? last.at.slice(0, 10) : Se().find((z) => z.acctId === x.id).date;
+        let days = daysBetween(since, TODAY);
+        if (days > 31) t.push({ lvl: 'info', t: `${x.label} not checked with the bank for ${days} days`, d: 'Download the statement from net banking and upload it: Cash & Bank → Bank check.', go: `/banking?view=check&acct=${encodeURIComponent(x.id)}` });
+      });
+    if (Se().length && !money().below.length && Ce() < e_settings.minCash) {
       t.push({
         lvl: 'warn',
         t: 'Low cash',
-        d: `Closing ${inr(Ce())} is below ${inr(e_settings.minCash)}`,
-        go: '/banking',
+        d: `${inr(Ce())} is below ${inr(e_settings.minCash)}. Collect from the dealers who are due.`,
+        go: '/receipts',
       });
     }
     let f2 = (id) => c2(e.sales, id);
@@ -805,7 +947,7 @@ export function createEngine(e) {
       t.push({
         lvl: 'info',
         t: `Salary due on ${+f.end.slice(8)} ${s(shiftPeriod(n, 1)).slice(0, 3)} — ${o(n)} closes`,
-        d: `Net pay ${inr(y(be(n), (e) => e.balance))} to pay`,
+        d: `Net pay ${inr(y(be(n), (e) => e.balance))}. Check the sheet, approve it, then press “Pay all”.`,
         go: '/payroll',
       });
     }
@@ -815,7 +957,7 @@ export function createEngine(e) {
       t.push({
         lvl: 'warn',
         t: `Salary for ${o(h)} not fully paid`,
-        d: `${inr(g)} balance`,
+        d: `${inr(g)} balance. Open Payroll and press “Pay all”.`,
         go: '/payroll',
       });
     }
@@ -920,6 +1062,8 @@ export function createEngine(e) {
   let kycOf = (contact) => (e.docs || []).filter((d) => d.contact === contact && d.status !== 'removed' && ['aadhaar_front', 'aadhaar_back', 'pan', 'other_id'].includes(d.type));
   /** Units still with us whose original bill is not collected — the one count used on every screen. */
   let unitsWithoutBill = () => De().concat(e.units.filter((x) => ['incoming', 'damaged'].includes(x.status))).filter((x) => billStatusOf(x) === 'pending');
+  /** Units still with us that have only a temporary number (MX-26-0001). */
+  let serialPending = () => e.units.filter((x) => x.noSerial && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(x.status));
   let originalBill = (unit) => docsOf(unit.pb, unit.id).find((d) => d.type === 'bill')?.original || null;
   let AGE_BUCKETS = [
     ['0–7 days', 0, 7],
@@ -994,6 +1138,7 @@ export function createEngine(e) {
     docsOf,
     billStatusOf,
     originalBill,
+    serialPending,
     kycOf,
     unitsWithoutBill,
     stockAgeing,
@@ -1035,6 +1180,8 @@ export function createEngine(e) {
     months: he,
     payroll: be,
     payrollLine: ye,
+    staffLedger,
+    workingDays,
     salaryAt: _e,
     activeStaff: ge,
     cashEntries: Se,
@@ -1042,6 +1189,12 @@ export function createEngine(e) {
     /** False in a new book, where no money has been entered yet. */
     hasMoney: () => Se().length > 0,
     accountBalances: we,
+    openingMoney,
+    money,
+    accountStatement,
+    accountName: (id) => accountLabel(c(e.accounts, id)),
+    /** Name of the account a payment, expense … went through. */
+    acctOf: (x) => (x && (x.acct || x.mode) ? accountLabel(acctRec(x.acct, x.mode)) : ''),
     monthPL: Te,
     yearPL: Ee,
     stockUnits: De,

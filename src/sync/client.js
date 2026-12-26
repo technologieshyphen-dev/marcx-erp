@@ -25,10 +25,17 @@ export const tokenStore = {
   },
 };
 
+/** Set by the store: saves a change that is still waiting for “Undo” before the server is asked for anything else. */
+let settle = null;
+export const setSettle = (fn) => (settle = fn);
+const QUIET = /^\/(sync|revision|data|health|auth|system|ocr|files|storage)/;
+
 async function request(method, path, { body, token = tokenStore.get(), timeout = 45000 } = {}) {
+  if (!QUIET.test(path)) await settle?.();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   let res;
+  const text = body !== undefined ? JSON.stringify(body) : undefined;
   try {
     res = await fetch(`/api${path}`, {
       method,
@@ -36,7 +43,9 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: text,
+      // the app is being closed or left: let a small save finish by itself
+      keepalive: document.visibilityState === 'hidden' && !!text && text.length < 60000,
       signal: ctrl.signal,
     });
   } catch (e) {
@@ -53,6 +62,7 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
 
 /** Downloads the full Excel workbook (owners and accountant). */
 export async function downloadExcel() {
+  await settle?.();
   const res = await fetch('/api/excel', { headers: { Authorization: `Bearer ${tokenStore.get()}` } });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -90,6 +100,14 @@ export const api = {
   backupNow: (payload) => request('POST', '/backups', { body: payload, timeout: 90000 }),
   testBackup: (id) => request('POST', `/backups/${encodeURIComponent(id)}/test`, { body: {}, timeout: 90000 }),
   arrange: () => request('POST', '/storage/arrange', { body: {}, timeout: 70000 }),
+  /** The same screenshot read by Google Drive. It must never hold up the form, so it gets 14 seconds. */
+  ocr: async (blob) => request('POST', '/ocr', { body: { data: await toBase64(blob) }, timeout: 14000 }),
+  docType: (id, payload) => request('POST', `/documents/${encodeURIComponent(id)}/type`, { body: payload, timeout: 60000 }),
+  sendCode: (purpose) => request('POST', '/codes', { body: { purpose }, timeout: 60000 }),
+  remove: (payload) => request('POST', '/remove', { body: payload, timeout: 90000 }),
+  restoreBin: (id) => request('POST', `/bin/${encodeURIComponent(id)}/restore`, { body: {}, timeout: 90000 }),
+  decide: (payload) => request('POST', '/changes/decide', { body: payload, timeout: 90000 }),
+  reset: (payload) => request('POST', '/reset', { body: payload, timeout: 110000 }),
   sharePdf: (payload) => request('POST', '/pdf/share', { body: payload }),
   shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
@@ -109,7 +127,13 @@ export function saveExportCopy(name, content) {
 // Files: photos are shrunk on the phone, big PDFs are sent in pieces, everything goes to Google Drive
 // ---------------------------------------------------------------------------------------------
 export const MAX_PDF = 5 * 1024 * 1024;
-const PHOTO_TARGET = 450 * 1024; // about 300–500 KB per photo
+const PHOTO_MAX = 500 * 1024; // photos are saved with 300–500 KB
+const PHOTO_SIDE = 1600; // the long side never goes below this, so small print stays readable
+/** Smaller than this and nobody can read a bill in it. */
+const TOO_SMALL_KB = 50;
+const TOO_SMALL_SIDE = 1000;
+const BLURRED = 14;
+export const UNCLEAR = 'Photo too small or unclear – take again';
 
 const toBase64 = (blob) =>
   new Promise((ok, no) => {
@@ -139,42 +163,81 @@ export async function photoCanvas(file, side = 2000) {
   return canvas;
 }
 
-/** JPEG of about 300–500 KB from a canvas. */
+/**
+ * JPEG of about 300–500 KB from a canvas: long side 2000 down to 1600 px, quality 0.8 down to 0.7
+ * (0.9 when the picture is so simple that it still stays small).
+ * A very detailed photo may stay a little larger rather than become unreadable.
+ */
 export async function shrinkCanvas(canvas) {
   let best = null;
-  for (const [side, q] of [[1800, 0.82], [1600, 0.76], [1400, 0.7], [1200, 0.64], [1000, 0.58]]) {
-    const scale = Math.min(1, side / Math.max(canvas.width, canvas.height));
+  const long = Math.max(canvas.width, canvas.height);
+  for (const [side, q] of [[2000, 0.9], [2000, 0.8], [1800, 0.78], [PHOTO_SIDE, 0.78], [PHOTO_SIDE, 0.75], [PHOTO_SIDE, 0.7]]) {
+    if (side > long && side > PHOTO_SIDE) continue;
+    const scale = Math.min(1, side / long);
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(canvas.width * scale));
     c.height = Math.max(1, Math.round(canvas.height * scale));
     c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
     best = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
-    if (best.size <= PHOTO_TARGET) break;
+    if (best.size <= PHOTO_MAX) break;
   }
   return best;
 }
 
+/** Is there anything sharp in the picture? The strongest edges of a blurred photo are weak. → 0 … about 255 */
+export function sharpness(canvas) {
+  const w = 700;
+  const h = Math.max(1, Math.round((canvas.height / canvas.width) * w));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(canvas, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const grey = (i) => d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+  const hist = new Uint32Array(256);
+  let n = 0;
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = (y * w + x) * 4;
+      const v = Math.min(255, Math.abs(4 * grey(i) - grey(i - 4) - grey(i + 4) - grey(i - w * 4) - grey(i + w * 4)));
+      hist[v | 0]++;
+      n++;
+    }
+  // the value that the sharpest 1% of all points reach
+  let left = n * 0.01;
+  for (let v = 255; v > 0; v--) if ((left -= hist[v]) <= 0) return v;
+  return 0;
+}
 /** Gets a chosen file ready: { blob, mime, name, url } — photos shrunk, PDFs checked. */
-export async function prepareFile(file) {
+export async function prepareFile(file, { strict = false } = {}) {
   if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
     if (file.size > MAX_PDF) throw new Error(`${file.name}: a PDF can be 5 MB at most`);
     return { blob: file, mime: 'application/pdf', name: file.name, url: '' };
   }
   if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic)$/i.test(file.name || '')) throw new Error(`${file.name}: choose a photo (JPG / PNG) or a PDF`);
-  const blob = await shrinkCanvas(await photoCanvas(file));
-  return { blob, mime: 'image/jpeg', name: file.name || 'photo.jpg', url: URL.createObjectURL(blob) };
+  const canvas = await photoCanvas(file);
+  const blob = await shrinkCanvas(canvas);
+  const kb = blob.size / 1024;
+  const side = Math.max(canvas.width, canvas.height);
+  const sharp = sharpness(canvas);
+  // `strict`: bills, ID and other papers that must be readable (a payment screenshot is smaller by nature)
+  const bad = side < TOO_SMALL_SIDE || kb < TOO_SMALL_KB || sharp < BLURRED;
+  if (strict && bad) throw Object.assign(new Error(`${UNCLEAR} (${Math.round(kb)} KB, ${side} px${sharp < BLURRED ? ', blurred' : ''})`), { unclear: true, url: URL.createObjectURL(blob) });
+  return { blob, mime: 'image/jpeg', name: file.name || 'photo.jpg', url: URL.createObjectURL(blob), side, sharp };
 }
 
 /**
  * Uploads a prepared file. target: { kind: 'purchase', pb } · { kind: 'kyc', contact, pb } ·
  * { kind: 'receipt', date } · { kind: 'expense', date }. → { id, name, mime, size, masked? }
  */
-export async function uploadFile({ target, type, file, masked, onProgress }) {
+export async function uploadFile({ target, type, typeName, file, masked, onProgress }) {
   const { blob, mime, name } = file;
   if (blob.size <= 2.8 * 1024 * 1024) {
-    return request('POST', '/files', { body: { target, type, mime, name, masked, data: await toBase64(blob) }, timeout: 90000 });
+    return request('POST', '/files', { body: { target, type, typeName, mime, name, masked, data: await toBase64(blob) }, timeout: 90000 });
   }
-  const { ticket, piece } = await request('POST', '/files/start', { body: { target, type, mime, name, masked, size: blob.size }, timeout: 60000 });
+  const { ticket, piece } = await request('POST', '/files/start', { body: { target, type, typeName, mime, name, masked, size: blob.size }, timeout: 60000 });
   for (let at = 0; at < blob.size; at += piece) {
     const r = await request('POST', '/files/piece', { body: { ticket, start: at, data: await toBase64(blob.slice(at, at + piece)) }, timeout: 90000 });
     onProgress?.(Math.min(1, (at + piece) / blob.size));
@@ -184,6 +247,7 @@ export async function uploadFile({ target, type, file, masked, onProgress }) {
 }
 
 async function openBlob(path) {
+  if (!QUIET.test(path)) await settle?.();
   const token = tokenStore.get();
   const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (!res.ok) {
@@ -194,6 +258,9 @@ async function openBlob(path) {
   return { blob: await res.blob(), name };
 }
 
+/** A saved file → { blob, name }. `download`: written to the audit log as a download when it is an ID file. */
+export const fetchFile = (id, { download = false } = {}) => openBlob(`/files/${encodeURIComponent(id)}${download ? '?download=1' : ''}`);
+export const fetchPdf = (kind, id) => openBlob(`/pdf/${kind}/${encodeURIComponent(id)}`);
 /** Opens a saved file (photo / PDF) with the sign-in token; returns an object URL. */
 export const fileUrl = async (id) => URL.createObjectURL((await openBlob(`/files/${encodeURIComponent(id)}`)).blob);
 

@@ -1,6 +1,6 @@
 import { UserCheckIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { PAY_MODES } from '../lib/constants.js';
+import { startVia, AccountField } from './money.jsx';
 import { GSTIN_RE, MOBILE_RE, STATE_CODES, TODAY, inr, stateFromGstin } from '../lib/format.js';
 import { maskId } from '../lib/kyc.js';
 import { KycBadge } from './documents.jsx';
@@ -158,9 +158,10 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
     </div>
   );
 }
-export function PaymentFields({ amount, mode, refNo, onChange, max, label = 'Paid now' }) {
+/** Amount + money account + reference. `from`: 'in' = money we receive, 'out' = money we pay. */
+export function PaymentFields({ amount, acct, mode, refNo, onChange, max, label = 'Paid now', from = 'out' }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-[1.3fr_1fr_1fr]">
+    <div className="grid gap-3 sm:grid-cols-[1.2fr_1.3fr_1fr]">
       <Field label={label} hint={max == null ? '' : `Up to ${inr(max)}`}>
         <div className="flex gap-1.5">
           <Input
@@ -205,17 +206,7 @@ export function PaymentFields({ amount, mode, refNo, onChange, max, label = 'Pai
           )}
         </div>
       </Field>
-      <Field label="Mode">
-        <Select
-          value={mode}
-          onChange={(e) =>
-            onChange({
-              mode: e.target.value,
-            })
-          }
-          options={PAY_MODES}
-        />
-      </Field>
+      <AccountField label={from === 'in' ? 'Received in' : 'Paid from'} use={from} acct={acct} mode={mode} onChange={onChange} />
       <Field label="Reference">
         <Input
           value={refNo || ''}
@@ -230,7 +221,8 @@ export function PaymentFields({ amount, mode, refNo, onChange, max, label = 'Pai
     </div>
   );
 }
-export function PaymentDialog({ open, onClose, title, max, onSave }) {
+export function PaymentDialog({ open, onClose, title, max, onSave, from = 'out' }) {
+  let { S, user } = useStore();
   let [a, o] = useState({
     amount: '',
     mode: 'UPI',
@@ -241,11 +233,12 @@ export function PaymentDialog({ open, onClose, title, max, onSave }) {
     if (open) {
       o({
         amount: String(Math.round(max || 0)),
-        mode: 'UPI',
+        ...startVia(S, user, from),
         ref: '',
         date: TODAY,
       });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, max]);
   return (
     <Sheet
@@ -277,18 +270,7 @@ export function PaymentDialog({ open, onClose, title, max, onSave }) {
           />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Mode">
-            <Select
-              value={a.mode}
-              onChange={(e) =>
-                o({
-                  ...a,
-                  mode: e.target.value,
-                })
-              }
-              options={PAY_MODES}
-            />
-          </Field>
+          <AccountField className="col-span-2" label={from === 'in' ? 'Received in' : 'Paid from'} use={from} acct={a.acct} mode={a.mode} onChange={(v) => o({ ...a, ...v })} />
           <Field label="Date">
             <Input
               type="date"

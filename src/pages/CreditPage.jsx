@@ -8,16 +8,20 @@ import {
   Field,
   Input,
   PageHeader,
-  PromptDialog,
   Sheet,
   Stat,
 } from '../components/ui.jsx';
+import { AccountField, startVia } from '../components/money.jsx';
 import { can } from '../lib/access.js';
 import { addCredit, addCreditReturn } from '../lib/actions.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 export function CreditPage() {
-  let { S, act, user } = useStore();
+  let { S, c: eng, act, user } = useStore();
+  let { openId, setOpenId } = useOpenParams();
+  let [backVia, setBackVia] = useState(() => startVia(S, user, 'in'));
+  let [back, setBack] = useState('');
   let [r, i] = useState(false);
   let [a, o] = useState(null);
   let [s, c] = useState({
@@ -25,6 +29,7 @@ export function CreditPage() {
     amount: '',
     date: TODAY,
     note: '',
+    ...startVia(S, user, 'out'),
   });
   let l = S.credits.map((e) => {
     let t = e.returns.reduce((e, t) => e + t.amount, 0);
@@ -35,6 +40,7 @@ export function CreditPage() {
     };
   });
   let u = can(user, 'credit', 'full');
+  let shown = l.find((e) => e.id === openId);
   return (
     <>
       <PageHeader
@@ -62,6 +68,7 @@ export function CreditPage() {
         <DataTable
             exportName="credit-given"
           rows={l}
+          onRow={(e) => setOpenId(e.id)}
           columns={[
             {
               key: 'to',
@@ -112,6 +119,7 @@ export function CreditPage() {
                     icon={Undo2Icon}
                     onClick={(t) => {
                       t.stopPropagation();
+                      setBack(String(e.out));
                       o(e);
                     }}
                   >
@@ -147,13 +155,7 @@ export function CreditPage() {
                   },
                   'Credit saved'
                 ) &&
-                (i(false),
-                c({
-                  to: '',
-                  amount: '',
-                  date: TODAY,
-                  note: '',
-                }))
+                (i(false), c({ ...s, to: '', amount: '', date: TODAY, note: '' }))
               }
             >
               Save
@@ -200,6 +202,7 @@ export function CreditPage() {
               />
             </Field>
           </div>
+          <AccountField label="Given from" use="out" acct={s.acct} mode={s.mode} onChange={(v) => c({ ...s, ...v })} />
           <Field label="Note">
             <Input
               value={s.note}
@@ -214,26 +217,68 @@ export function CreditPage() {
           </Field>
         </div>
       </Sheet>
-      <PromptDialog
+      {shown && (
+        <Sheet
+          open
+          onClose={() => setOpenId('')}
+          title={`Credit · ${shown.to}`}
+          footer={
+            u && shown.out > 0 ? (
+              <Button icon={Undo2Icon} onClick={() => (setOpenId(''), setBack(String(shown.out)), o(shown))}>
+                Record return
+              </Button>
+            ) : (
+              <Button variant="secondary" onClick={() => setOpenId('')}>
+                Close
+              </Button>
+            )
+          }
+        >
+          <div className="grid gap-3 text-[13.5px]">
+            <div className="grid grid-cols-2 gap-3">
+              <Stat label="Given" value={inr(shown.amount)} />
+              <Stat label="To come back" value={inr(shown.out)} tone={shown.out > 0 ? 'warn' : 'ok'} />
+            </div>
+            <ul className="divide-y divide-line rounded-xl border border-line">
+              <li className="flex justify-between gap-3 px-3.5 py-2.5">
+                <span>
+                  {fmtDate(shown.date)} · given from {eng.acctOf(shown)}
+                  {shown.note && <span className="block text-muted">{shown.note}</span>}
+                </span>
+                <b className="num text-neg">{inr(shown.amount)}</b>
+              </li>
+              {shown.returns.map((x, n) => (
+                <li key={n} className="flex justify-between gap-3 px-3.5 py-2.5">
+                  <span>
+                    {fmtDate(x.date)} · came back to {eng.acctOf(x)}
+                  </span>
+                  <b className="num text-pos">{inr(x.amount)}</b>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Sheet>
+      )}
+      <Sheet
         open={!!a}
         onClose={() => o(null)}
-        title={`Return from ${a?.to}`}
-        label="Amount returned"
-        type="number"
-        initial={String(a?.out || '')}
-        hint={a ? `Outstanding ${inr(a.out)}` : ''}
-        onOk={(e) =>
-          act(
-            (t) => addCreditReturn(t, a.id, e),
-            {
-              action: 'Credit returned',
-              ref: a.id,
-              detail: inr(e),
-            },
-            'Return saved'
-          ) && o(null)
+        title={`Return from ${a?.to || ''}`}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => o(null)}>
+              Cancel
+            </Button>
+            <Button onClick={() => act((t) => addCreditReturn(t, a.id, back, TODAY, backVia), { action: 'Credit returned', ref: a.id, detail: inr(back) }, 'Return saved') && o(null)}>Save return</Button>
+          </>
         }
-      />
+      >
+        <div className="grid gap-3">
+          <Field label="Amount returned" required hint={a ? `Outstanding ${inr(a.out)}` : ''}>
+            <Input type="number" inputMode="decimal" value={back} onChange={(e) => setBack(e.target.value)} />
+          </Field>
+          <AccountField label="Received in" use="in" acct={backVia.acct} mode={backVia.mode} onChange={setBackVia} />
+        </div>
+      </Sheet>
     </>
   );
 }

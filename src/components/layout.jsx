@@ -23,7 +23,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import { ROLES, can, hashPassword, passwordProblem } from '../lib/access.js';
 import { inr, inrShort } from '../lib/format.js';
-import { NAV, navFor } from '../nav.js';
+import { NAV, alertPath, navFor } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { DriveSyncButton } from './DriveSync.jsx';
 import { pendingChanges } from '../lib/approvals.js';
@@ -191,9 +191,9 @@ function SideNav({ onPick }) {
                           className={cx('h-[18px] w-[18px] shrink-0', isActive ? 'text-accent' : '')}
                           strokeWidth={2}
                         />
-                        <span className="truncate">{t.label}</span>
+                        <span className="shrink-0">{t.label}</span>
                         {t.hint && !r[t.area] && (
-                          <span className="ml-auto hidden truncate text-[10.5px] font-medium italic text-nav-muted/60 xl:block">
+                          <span className="ml-auto hidden min-w-0 truncate pl-1 text-[10.5px] font-medium italic text-nav-muted/60 xl:block">
                             {t.hint}
                           </span>
                         )}
@@ -413,7 +413,7 @@ function TopBar({ onMenu }) {
               className="flex flex-col items-end rounded-xl bg-gradient-to-br from-brand to-[rgb(var(--nav))] px-3 py-1.5 text-white shadow-glow transition hover:brightness-110 sm:px-4"
             >
               <span className="whitespace-nowrap text-[9.5px] font-bold uppercase tracking-[0.12em] opacity-80">
-                <span className="hidden sm:inline">{'Net '}</span>closing
+                Money now
               </span>
               <b className="num font-display text-[14px] leading-tight sm:text-[17px]">
                 <span className="sm:hidden">{inrShort(p)}</span>
@@ -577,8 +577,11 @@ function QuickAddSheet({ open, onClose }) {
 function CriticalBanner() {
   let { alerts, S, act, user } = useStore();
   let i = useLocation();
-  let a = alerts.find((e) => e.lvl === 'crit');
-  return !a || S.ack || !can(user, 'alerts') ? null : (
+  let nav = useNavigate();
+  // Remembered for this alert only: a new urgent alert is shown again.
+  let keyOf = (x) => x.t.replace(/[-−₹\d,.]+/g, '#');
+  let a = alerts.find((e) => e.lvl === 'crit' && keyOf(e) !== S.ack);
+  return !a || !can(user, 'alerts') ? null : (
     <div
       className={cx(
         'flex-wrap items-start gap-3 rounded-2xl border border-neg/40 bg-neg-soft px-4 py-3 animate-fade-up',
@@ -592,15 +595,20 @@ function CriticalBanner() {
           {'URGENT · '}
           {a.t}
         </b>
-        <div className="text-[12.5px] text-ink/80">{a.d}. WhatsApp / SMS / email sent to all partners.</div>
+        <div className="text-[12.5px] text-ink/80">{a.d}</div>
       </div>
+      {alertPath(user, a) && (
+        <Button size="sm" variant="danger" onClick={() => nav(alertPath(user, a))}>
+          Fix it
+        </Button>
+      )}
       <Button
         size="sm"
-        variant="danger"
+        variant="secondary"
         onClick={() =>
           act(
             (e) => {
-              e.ack = true;
+              e.ack = keyOf(a);
             },
             {
               action: 'Acknowledged urgent alert',

@@ -4,9 +4,10 @@ import PDFDocument from 'pdfkit';
 import { amountInWords, finYear, fmtDate, stateCode } from '../src/lib/format.js';
 import { QC_ITEMS } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
+import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
 import { maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
-import { BOLD, LOGO, REGULAR } from './assets/pdf-assets.js';
+import { BOLD, LOGO, ML_BOLD, ML_REGULAR, REGULAR } from './assets/pdf-assets.js';
 import { purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
 
 const INK = '#141A33';
@@ -22,6 +23,8 @@ function open(title) {
   const doc = new PDFDocument({ size: 'A4', margin: M, font: REGULAR, info: { Title: title, Producer: 'MARCX ERP' }, bufferPages: true });
   doc.registerFont('r', REGULAR);
   doc.registerFont('b', BOLD);
+  doc.registerFont('ml', ML_REGULAR);
+  doc.registerFont('mlb', ML_BOLD);
   doc.font('r').fillColor(INK);
   const chunks = [];
   doc.on('data', (c) => chunks.push(c));
@@ -77,6 +80,9 @@ const partyBox = (label, k) => ({
   lines: [[k.address, k.place].filter(Boolean).join(', '), `${k.state || ''} (${stateCode(k.state)})`, k.phone && `Mobile: ${k.phone}`, k.gstin && `GSTIN: ${k.gstin}`],
 });
 
+/** Serial number, or the temporary number while the real one is not known. */
+const sn = (u) => (u?.noSerial ? `${u.serial} (temporary no.)` : u?.serial || '');
+
 /** cols: [{ label, w (share), right }] */
 function table(doc, cols, rows, foot) {
   const total = cols.reduce((a, c) => a + c.w, 0);
@@ -103,6 +109,53 @@ function table(doc, cols, rows, foot) {
   rows.forEach((r) => draw(r));
   if (foot) draw(foot, { bold: true, fill: SOFT });
   doc.y += 12;
+}
+
+/** Text that may hold Malayalam words: each part is written in its own font. */
+const isMl = (s) => /[\u0D00-\u0D7F]/.test(s);
+const runs = (line) => line.split(/([\u0D00-\u0D7F\u200C\u200D]+(?:[ .,()-]+[\u0D00-\u0D7F\u200C\u200D]+)*)/).filter(Boolean);
+function mixed(doc, s, x, y, { width, size = 9, bold } = {}) {
+  doc.fontSize(size);
+  if (!isMl(String(s))) return doc.font(bold ? 'b' : 'r').text(text(s), x, y, { width, lineGap: 1 });
+  doc.x = x;
+  doc.y = y;
+  for (const line of String(s).split('\n')) {
+    const parts = runs(line);
+    parts.forEach((p, i) => {
+      doc.font(isMl(p) ? (bold ? 'mlb' : 'ml') : bold ? 'b' : 'r');
+      const opts = { width, continued: i < parts.length - 1, lineGap: 1 };
+      if (i) doc.text(isMl(p) ? p : text(p), opts);
+      else doc.text(isMl(p) ? p : text(p), x, doc.y, opts);
+    });
+    if (!parts.length) doc.moveDown(1);
+  }
+  return doc;
+}
+function mixedHeight(doc, s, width, size = 9) {
+  doc.fontSize(size);
+  if (!isMl(String(s))) return doc.font('r').heightOfString(text(s), { width, lineGap: 1 });
+  return String(s).split('\n').reduce((h, line) => {
+    const w = runs(line).reduce((a, p) => (doc.font(isMl(p) ? 'ml' : 'r'), a + doc.widthOfString(isMl(p) ? p : text(p))), 0);
+    return h + Math.max(1, Math.ceil(w / (width * 0.94))) * (size * 1.45);
+  }, 0);
+}
+
+/** "Remarks" above the signature, only when “Print on bill” is ticked. */
+function remarksBox(doc, remark, print = true) {
+  const s = String(remark || '').trim();
+  if (!s || print === false) return;
+  const h = mixedHeight(doc, s, W - 20) + 26;
+  if (doc.y + h > 780) {
+    doc.addPage();
+    doc.y = M;
+  }
+  const y = doc.y + 10;
+  doc.roundedRect(M, y, W, h, 6).lineWidth(0.8).strokeColor(LINE).stroke();
+  doc.font('b').fontSize(7.5).fillColor(MUTED).text('REMARKS', M + 10, y + 7, { width: W - 20 });
+  doc.fillColor(INK);
+  mixed(doc, s, M + 10, y + 18, { width: W - 20 });
+  doc.x = M;
+  doc.y = y + h + 2;
 }
 
 function totals(doc, rows) {
@@ -148,7 +201,7 @@ export async function invoicePdf(S, s) {
     partyBox('Bill to', k),
     { label: 'Supply', name: normal ? 'Sale of goods' : k.gstin ? 'B2B (registered buyer)' : 'B2C (unregistered buyer)', lines: [!normal && s.tax === 'full' && (inter ? 'Other state → IGST 18%' : 'Same state → CGST 9% + SGST 9%'), s.challan && `Delivery challan: ${s.challan}`, s.eway && s.eway !== 'NA' && `E-way bill: ${s.eway}`, s.status === 'cancelled' && 'CANCELLED'] },
   ]);
-  const item = (u) => `${c.uname(u)}\n${u.serial} · ${u.cond}`;
+  const item = (u) => `${c.uname(u)}\n${sn(u)} · ${u.cond}`;
   const units = s.lines.map((l) => ({ l, u: c.U(l.unit) || {} }));
   const total = c.saleTotal(s);
   if (s.tax === 'full') {
@@ -166,6 +219,7 @@ export async function invoicePdf(S, s) {
   }
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y + 4, { continued: true }).font('r').text(text(amountInWords(total)));
   if (s.tax === 'margin') doc.fontSize(8.4).fillColor(MUTED).text('Second-hand goods sold under the margin scheme, Rule 32(5) CGST Rules. Tax is included in the price. Input tax credit is not available on this invoice.', M, doc.y + 4, { width: W }).fillColor(INK);
+  remarksBox(doc, s.remark, s.remarkPrint);
   footer(doc, S, S.settings.terms);
   return finish();
 }
@@ -175,8 +229,9 @@ export async function challanPdf(S, s) {
   const { doc, finish } = open(s.challan);
   header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Shipping a sale', no: s.challan, date: s.shippedOn || s.date, extra: [`Against: ${s.id}`, s.eway && s.eway !== 'NA' ? `E-way bill: ${s.eway}` : ''].filter(Boolean) });
   boxes(doc, [partyBox('Consignee', c.C(s.contact))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], s.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), u.serial, u.hsn, 1]; }), ['', 'Total', '', '', s.lines.length]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], s.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), sn(u), u.hsn, 1]; }), ['', 'Total', '', '', s.lines.length]);
   doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent for delivery of the sale above.').fillColor(INK);
+  remarksBox(doc, s.challanRemark, s.challanRemarkPrint);
   footer(doc, S);
   return finish();
 }
@@ -192,6 +247,7 @@ export async function receiptPdf(S, r) {
     rows.map((p) => { const s = p.doc && c.SL(p.doc); return [p.doc || 'Advance (not used yet)', s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y, { continued: true }).font('r').text(text(amountInWords(r.amount)));
   doc.moveDown(0.6).font('b').fontSize(11).text(`Balance now: ${money(c.ledger(r.contact).balance)}`);
+  remarksBox(doc, r.remark, r.remarkPrint);
   footer(doc, S);
   return finish();
 }
@@ -231,8 +287,9 @@ export async function voucherPdf(S, pb) {
     { label: 'Details', name: money(pb.total), lines: [`Bought by: ${c.staffName(pb.staff)}`, pb.status === 'cancelled' ? 'CANCELLED' : pb.status === 'received' ? `Goods received ${fmtDate(pb.receivedOn)}` : 'Goods not received yet', `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`] },
   ]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 26 }, { label: 'HSN · condition', w: 18 }, { label: 'Price', w: 17, right: true }],
-    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), u.serial, `${u.hsn} · ${u.cond}`, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
+    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), sn(u), `${u.hsn} · ${u.cond}`, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
   words(doc, pb.total);
+  remarksBox(doc, pb.remark, pb.remarkPrint);
   doc.moveDown(0.9);
   const note = `Seller declaration: I, ${k.name}, declare that I am the lawful owner of the goods above, they are not stolen or under any loan, and I have sold them to ${S.settings.company} of my own free will.`;
   const h = doc.heightOfString(text(note), { width: W - 20 }) + 16;
@@ -283,7 +340,7 @@ export async function proformaPdf(S, p) {
   header(doc, S, { title: 'PROFORMA INVOICE', sub: 'Quotation – not a tax invoice', no: p.id, date: p.date });
   boxes(doc, [partyBox('To', k)]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 25 }, { label: 'Price', w: 34, right: true }],
-    p.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), u.serial, full ? `${money(base(l))} + ${gst}` : money(l.price)]; }), ['', full ? `Total ${money(p.lines.reduce((a, l) => a + base(l), 0))} + ${gst}` : 'Total', '', money(total)]);
+    p.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), sn(u), full ? `${money(base(l))} + ${gst}` : money(l.price)]; }), ['', full ? `Total ${money(p.lines.reduce((a, l) => a + base(l), 0))} + ${gst}` : 'Total', '', money(total)]);
   words(doc, total);
   if (p.note) doc.text(text(`Note: ${p.note}`));
   footer(doc, S, 'Prices valid subject to stock. A numbered bill is issued on confirmation.');
@@ -296,7 +353,7 @@ export async function approvalChallanPdf(S, u) {
   const { doc, finish } = open(u.challan);
   header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Sale on approval at dealer', no: u.challan, date: u.sentOn });
   boxes(doc, [partyBox('Consignee', c.C(u.dealer))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], [[1, c.uname(u), u.serial, u.hsn, 1]]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], [[1, c.uname(u), sn(u), u.hsn, 1]]);
   doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent on approval; the bill is made when the price is agreed.').fillColor(INK);
   footer(doc, S);
   return finish();
@@ -330,6 +387,84 @@ export async function statementPdf(S, contact, from, to) {
   table(doc, [{ label: 'Date', w: 13 }, { label: 'Entry', w: 36 }, { label: 'Debit', w: 16, right: true }, { label: 'Credit', w: 16, right: true }, { label: 'Balance', w: 18, right: true }],
     [...(B.opening ? [['', 'Opening balance', '', '', num(B.opening)]] : []), ...B.rows.map((r) => [fmtDate(r.date), `${r.type} ${r.ref}${r.utr ? `\nUTR ${r.utr}` : ''}`, num(r.debit), num(r.credit), num(Math.round(r.bal * 100) / 100) || '0'])]);
   footer(doc, S, 'Please tell us within 7 days if any entry is not correct.');
+  return finish();
+}
+
+/** One money account for some dates: date, details, in, out, running balance. id 'all' = every account together. */
+export async function accountPdf(S, id, from, to) {
+  const c = createEngine(S);
+  const all = id === 'all';
+  const a = (S.accounts || []).find((x) => x.id === id);
+  const st = c.accountStatement(all ? '' : id, from || '', to || '9999-12-31');
+  const name = all ? 'All accounts' : c.accountName(id);
+  const { doc, finish } = open(`Account ${name}`);
+  header(doc, S, { title: 'STATEMENT', sub: from ? `${fmtDate(from)} – ${fmtDate(to)}` : 'All entries', no: name, date: to && to < '9999' ? to : st.rows.at(-1)?.date || S.settings.openingDate });
+  boxes(doc, [{ label: 'Money account', name, lines: [a?.kind === 'cash' ? 'Cash' : a ? 'Bank account' : 'Cash and banks'] }, { label: 'Closing balance', name: money(st.closing), lines: [`Opening ${money(st.opening)}`, `In ${money(st.inn)} · out ${money(st.out)}`] }]);
+  const num = (v) => (v ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(v) : '');
+  table(doc, [{ label: 'Date', w: 13 }, { label: 'Details', w: 41 }, { label: 'In', w: 15, right: true }, { label: 'Out', w: 15, right: true }, { label: 'Balance', w: 16, right: true }],
+    [...(st.opening ? [['', 'Opening balance', '', '', num(st.opening)]] : []), ...st.rows.map((r) => [fmtDate(r.date), `${r.desc}${/\//.test(r.ref) ? ` · ${r.ref}` : ''}${all ? `\n${r.acct}` : ''}`, num(r.inn), num(r.out), num(Math.round(r.bal * 100) / 100) || '0'])], ['', 'Total', num(st.inn), num(st.out), num(st.closing) || '0']);
+  return finish();
+}
+
+/** Payslip with English and Malayalam labels. id: "period|staff" */
+export async function payslipPdf(S, staff, period) {
+  const c = createEngine(S);
+  const st = (S.staff || []).find((x) => x.id === staff);
+  const l = c.payrollLine(st, period);
+  const { start, end } = c.pRange(period);
+  const { days, rows, payments } = payslipLines(l, c, S);
+  const W2 = PAYSLIP_WORDS;
+  const { doc, finish } = open(`Payslip ${st.name} ${period}`);
+  header(doc, S, { title: 'PAYSLIP', sub: `${fmtDate(start)} – ${fmtDate(end)}`, no: `${period} · ${st.name}`, date: l.sheet?.approvedAt ? l.sheet.approvedAt.slice(0, 10) : end });
+  // both languages side by side on one line: English, then Malayalam in grey
+  const label = (key, x, y, width, { size = 10, bold } = {}) => {
+    const [en, ml] = W2[key];
+    doc.font(bold ? 'b' : 'r').fontSize(size).fillColor(INK).text(en, x, y, { width, lineBreak: false });
+    const w = doc.widthOfString(en);
+    doc.font(bold ? 'mlb' : 'ml').fontSize(size - 1.2).fillColor(MUTED).text(ml, x + w + 7, y + 1.4, { width: width - w - 7, lineBreak: false });
+    doc.fillColor(INK);
+  };
+  let y = doc.y;
+  doc.roundedRect(M, y, W, 74, 6).lineWidth(0.8).strokeColor(LINE).stroke();
+  label('name', M + 12, y + 10, 220, { size: 8.5 });
+  doc.font('b').fontSize(13).text(text(st.name), M + 12, y + 24, { width: 240 });
+  doc.font('r').fontSize(9).fillColor(MUTED).text(text([st.designation, st.phone].filter(Boolean).join(' · ')), M + 12, y + 42, { width: 240 }).fillColor(INK);
+  days.forEach(([key, v], i) => {
+    label(key, M + 270, y + 10 + i * 20, 200, { size: 9 });
+    doc.font('b').fontSize(10.5).text(String(v ?? '—'), M + W - 60, y + 9 + i * 20, { width: 48, align: 'right' });
+  });
+  y += 88;
+  rows.forEach((r) => {
+    const h = r.note ? 32 : 24;
+    if (r.strong) doc.rect(M, y, W, h).fill(SOFT);
+    doc.fillColor(INK);
+    label(r.key, M + 12, y + 7, 330, { bold: r.strong, size: r.key === 'net' ? 12 : 10 });
+    if (r.note) doc.font('r').fontSize(8).fillColor(MUTED).text(text(r.note), M + 12, y + 20, { width: 330 }).fillColor(INK);
+    doc.font(r.strong ? 'b' : 'r').fontSize(r.key === 'net' ? 13 : 10.5).text(text(`${r.sign || ''}${money(r.amount)}`), M + W - 172, y + 6, { width: 160, align: 'right' });
+    doc.moveTo(M, y + h).lineTo(M + W, y + h).lineWidth(0.5).strokeColor(LINE).stroke();
+    y += h;
+  });
+  doc.x = M;
+  doc.y = y + 12;
+  words(doc, l.net);
+  doc.moveDown(0.8);
+  y = doc.y;
+  if (payments.length) {
+    payments.forEach((p) => {
+      label('paid', M, y, 200, { size: 9.5 });
+      doc.font('r').fontSize(9.5).text(text(`${p.text} · ${money(p.amount)}`), M + 130, y, { width: W - 130 });
+      y += 16;
+    });
+    if (l.balance > 0.5) {
+      label('balance', M, y, 200, { size: 9.5 });
+      doc.font('b').fontSize(9.5).text(money(l.balance), M + 130, y);
+      y += 16;
+    }
+  } else doc.font('r').fontSize(9.5).fillColor(MUTED).text(l.state === 'approved' ? 'Approved, not paid yet' : 'Draft, not approved yet', M, y).fillColor(INK);
+  doc.x = M;
+  doc.y = y + 8;
+  remarksBox(doc, l.sheet?.note);
+  signatures(doc, 'Staff signature', text(`For ${S.settings.company}`).slice(0, 44));
   return finish();
 }
 

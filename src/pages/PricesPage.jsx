@@ -8,6 +8,7 @@ import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 
 function RangeForm({ row, team, onClose }) {
   const { S, act, user } = useStore();
@@ -158,6 +159,7 @@ function TeamsSheet({ onClose }) {
 }
 
 export function PricesPage() {
+  const openRef = useOpenRef();
   const { S, c, act, user, toast } = useStore();
   const admin = isAdmin(user);
   const teams = teamsOf(S.settings);
@@ -242,6 +244,7 @@ export function PricesPage() {
           <DataTable
             exportName="bought-above-range"
             rows={overBills}
+            onRow={(p) => openRef(p.id)}
             empty="Nothing bought above a range"
             columns={[
               { key: 'id', label: 'Bill', mobile: 'sub', render: (p) => <b className="text-brand">{p.id}</b> },

@@ -200,7 +200,7 @@ export function MonthProfitCard({ period }) {
 }
 
 export function PartnersPage() {
-  const { c, S, user, month } = useStore();
+  const { c, S, user, month, setMonth } = useStore();
   const admin = isAdmin(user);
   const [split, setSplit] = useState(false);
   const [entry, setEntry] = useState(null);
@@ -240,6 +240,7 @@ export function PartnersPage() {
           exportName="partner-profit"
           rows={year}
           rowKey={(r) => r.p}
+          onRow={(r) => (setMonth(r.p), window.scrollTo({ top: 0, behavior: 'smooth' }))}
           columns={[
             { key: 'p', label: 'Period', mobile: 'title', render: (r) => <b>{periodShort(r.p)}</b> },
             { key: 't', label: 'Turnover', num: true, render: (r) => inr(r.m.turnover) },

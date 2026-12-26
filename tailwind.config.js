@@ -33,6 +33,7 @@ export default {
         glow: '0 8px 24px -8px rgb(var(--brand) / .55)',
       },
       keyframes: {
+        undo: { from: { transform: 'scaleX(1)' }, to: { transform: 'scaleX(0)' } },
         drawer: { '0%': { transform: 'translate(-100%)' }, to: { transform: 'none' } },
         'fade-in': { '0%': { opacity: '0' }, to: { opacity: '1' } },
         'fade-up': { '0%': { opacity: '0', transform: 'translateY(6px)' }, to: { opacity: '1', transform: 'none' } },

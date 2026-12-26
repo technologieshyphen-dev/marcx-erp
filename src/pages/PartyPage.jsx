@@ -6,18 +6,21 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
 import { PayStatus, SaleStatus } from '../components/status.jsx';
-import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, PromptDialog, Stat, Tabs } from '../components/ui.jsx';
+import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Stat, Tabs } from '../components/ui.jsx';
 import { can, isAdmin, seesCost, seesDues } from '../lib/access.js';
-import { deleteRecord, restoreRecord } from '../lib/actions.js';
+import { restoreRecord } from '../lib/actions.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { partyBook } from '../lib/party.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 import { DealerReceiptForm, ReceiptDetail, SharePdfButton } from '../components/receipts.jsx';
+import { useOpenRef } from '../lib/openref.js';
 
 /** A dealer's (or any party's) own room: totals, ageing, every document and one combined statement. */
 export function PartyPage() {
+  const openRef = useOpenRef();
   const { id } = useParams();
   const { c, S, user, act, toast } = useStore();
   const nav = useNavigate();
@@ -29,7 +32,7 @@ export function PartyPage() {
   const [receive, setReceive] = useState(false);
   const [follow, setFollow] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const del = useRemove('contacts', { onDone: () => nav('/contacts') });
   const [rid, setRid] = useState('');
   const k = S.contacts.find((x) => x.id === id);
   if (!k) return <Empty text="Contact not found" />;
@@ -65,7 +68,7 @@ export function PartyPage() {
                 Edit
               </Button>
             )}
-            {isAdmin(user) && !k.deleted && <Button variant="ghost" className="text-neg" icon={TrashIcon} aria-label="Delete contact" onClick={() => setRemoving(true)} />}
+            {del.allowed && !k.deleted && <Button variant="ghost" className="text-neg" icon={TrashIcon} aria-label={`${del.word} contact`} onClick={() => del.ask(id)} />}
             <a href={`tel:${k.phone}`}>
               <Button variant="secondary" icon={PhoneIcon}>
                 {k.phone}
@@ -239,6 +242,7 @@ export function PartyPage() {
           <DataTable
             rows={[...B.notes.filter((n) => n.units?.length).map((n) => ({ ...n, kindL: 'Sales return', against: n.invoice })), ...B.pret.map((r) => ({ ...r, kindL: 'Purchase return', against: r.pb }))]}
             empty="No returns"
+            onRow={(r) => openRef(r.id)}
             columns={[
               { key: 'id', label: 'No', mobile: 'sub', render: (r) => <b>{r.id}</b> },
               { key: 'k', label: 'Kind', mobile: 'title', render: (r) => r.kindL },
@@ -253,6 +257,7 @@ export function PartyPage() {
           <DataTable
             rows={B.notes.filter((n) => !n.units?.length)}
             empty="No credit or debit notes"
+            onRow={(r) => openRef(r.id)}
             columns={[
               { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <b>{n.id}</b> },
               { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{n.kind === 'credit' ? 'Credit note' : 'Debit note'}</Badge> },
@@ -280,16 +285,7 @@ export function PartyPage() {
       </Card>
       {editing && <ContactForm contact={k} onClose={() => setEditing(false)} />}
       {rid && <ReceiptDetail id={rid} onClose={() => setRid('')} />}
-      <PromptDialog
-        open={removing}
-        onClose={() => setRemoving(false)}
-        title={`Delete ${k.name}?`}
-        label="Reason"
-        okText="Delete"
-        tone="danger"
-        hint="Only possible when this contact has no bills or payments. It can be restored from Contacts → Deleted."
-        onOk={(reason) => act((s) => deleteRecord(s, { collection: 'contacts', id, reason }, user), { action: 'Deleted contact', ref: k.name, detail: reason }, 'Contact deleted') && (setRemoving(false), nav('/contacts'))}
-      />
+      {del.ui}
       {receive && <DealerReceiptForm dealer={id} onClose={() => setReceive(false)} />}
       {follow && <FollowupForm party={id} kind={B.theyOwe > 0 ? 'payment' : 'bill'} onClose={() => setFollow(false)} />}
     </>

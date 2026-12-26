@@ -76,6 +76,8 @@ export const PERMISSIONS = {
     exports: ACCESS_FULL,
     bills: ACCESS_FULL,
     followups: ACCESS_FULL,
+    custdocs: ACCESS_FULL,
+    bin: ACCESS_FULL,
   },
   accountant: {
     items: ACCESS_VIEW,
@@ -105,6 +107,7 @@ export const PERMISSIONS = {
     exports: ACCESS_FULL,
     bills: ACCESS_VIEW,
     followups: ACCESS_FULL,
+    custdocs: ACCESS_FULL,
   },
   ops: {
     items: ACCESS_FULL,
@@ -129,6 +132,7 @@ export const PERMISSIONS = {
     exports: ACCESS_FULL,
     bills: ACCESS_FULL,
     followups: ACCESS_FULL,
+    custdocs: ACCESS_FULL,
   },
   staff: {
     items: ACCESS_VIEW,
@@ -144,6 +148,7 @@ export const PERMISSIONS = {
     prices: ACCESS_OWN,
     bills: ACCESS_OWN,
     followups: ACCESS_OWN,
+    custdocs: ACCESS_VIEW,
   },
   billing: {
     home: ACCESS_OWN,
@@ -155,6 +160,7 @@ export const PERMISSIONS = {
     returns: ACCESS_FULL,
     approvals: ACCESS_OWN,
     followups: ACCESS_OWN,
+    custdocs: ACCESS_VIEW,
   },
   investor: {
     home: ACCESS_OWN,
@@ -208,6 +214,8 @@ export const AREAS = [
   ['exports', 'Bulk export'],
   ['bills', 'Seller bills & documents'],
   ['followups', 'Follow-ups'],
+  ['custdocs', 'Customer documents'],
+  ['bin', 'Recycle bin'],
 ];
 export const DEFAULT_TEAMS = [
   { id: 'wholesale', name: 'Wholesale team', note: 'Buys from dealers' },

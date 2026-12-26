@@ -1,12 +1,14 @@
 // v3 · M1 checklist, M3 locations, M4 repair job cards, M7 labels — pieces used on the unit page.
 import { BanIcon, MapPinIcon, PrinterIcon, WrenchIcon } from 'lucide-react';
 import { useState } from 'react';
-import { JOB_STATUS, QC_ITEMS, locationOf, locationsOf, moveUnits, needsEway, saveChecklist, saveJob } from '../lib/actions.js';
+import { JOB_STATUS, QC_ITEMS, addSerial, locationOf, locationsOf, moveUnits, needsEway, saveChecklist, saveJob } from '../lib/actions.js';
 import { seesCost } from '../lib/access.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { AccountField, startVia } from './money.jsx';
+import { ScanButton } from './scan.jsx';
 import { Badge, Button, Callout, DataTable, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, cx } from './ui.jsx';
 
 /** Read-only summary of the quality checklist (shown on the sale side too). */
@@ -169,7 +171,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
 
 export function JobSheet({ unit, job, onClose }) {
   const { act, user, S } = useStore();
-  const [f, setF] = useState(() => job || { unit: unit.id, problem: '', shop: '', estimate: '', status: 'Pending', note: '', date: TODAY, cost: '', mode: 'Cash', backTo: locationsOf(S.settings)[0] });
+  const [f, setF] = useState(() => (job ? { ...job, ...startVia(S, user, 'expense') } : { unit: unit.id, problem: '', shop: '', estimate: '', status: 'Pending', note: '', date: TODAY, cost: '', ...startVia(S, user, 'expense'), backTo: locationsOf(S.settings)[0] }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   return (
     <Sheet
@@ -207,9 +209,7 @@ export function JobSheet({ unit, job, onClose }) {
             <Field label="Final repair cost">
               <Input type="number" value={f.cost} onChange={(e) => set({ cost: e.target.value })} />
             </Field>
-            <Field label="Paid by">
-              <Select value={f.mode} onChange={(e) => set({ mode: e.target.value })} options={['Cash', 'Bank', 'UPI']} />
-            </Field>
+            <AccountField label="Paid from" use="expense" acct={f.acct} mode={f.mode} onChange={set} />
             <Field label="Unit goes back to" className="col-span-2">
               <Select value={f.backTo} onChange={(e) => set({ backTo: e.target.value })} options={locationsOf(S.settings).filter((_, i) => i < 3)} />
             </Field>
@@ -334,5 +334,72 @@ export function MovesList({ unit }) {
           </li>
         ))}
     </ul>
+  );
+}
+
+/** Serial number on a list; a temporary number has a badge and a way to add the real one. */
+export function SerialTag({ unit, onAdd }) {
+  if (!unit) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span className="font-mono text-[12px]">{unit.serial}</span>
+      {unit.noSerial && <Badge tone="warn">Serial pending</Badge>}
+      {unit.noSerial && onAdd && (
+        <Button
+          size="sm"
+          variant="soft"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAdd();
+          }}
+        >
+          Add serial
+        </Button>
+      )}
+    </span>
+  );
+}
+
+/** The serial number is found: it takes the place of the temporary number. */
+export function AddSerialSheet({ unit, onClose }) {
+  const { act, user, c } = useStore();
+  const change = useChange();
+  const [v, setV] = useState('');
+  const sold = unit.status === 'sold';
+  const save = () => {
+    const ok = sold
+      ? change('addSerial', { unit: unit.id, serial: v, reason: `Serial of ${unit.serial} found` }, { ref: unit.serial, summary: `${unit.serial} → ${v}`, okMessage: 'Serial number added' })
+      : act((s) => addSerial(s, { unit: unit.id, serial: v }, user), { action: 'Added serial number', ref: unit.serial, detail: `${unit.serial} → ${v} · ${c.uname(unit)}` }, 'Serial number added');
+    if (ok) onClose();
+  };
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Add serial · ${unit.serial}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!v.trim()} onClick={save}>
+            Save serial
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <p className="text-[13px]">
+          <b>{c.uname(unit)}</b> <span className="text-muted">· no serial because: {unit.noSerial?.reason}</span>
+        </p>
+        <Field label="Serial number / IMEI on the machine" required>
+          <div className="flex gap-2">
+            <Input autoFocus className="min-w-0 flex-1 font-mono" value={v} onChange={(e) => setV(e.target.value.toUpperCase())} />
+            <ScanButton onRead={(x) => setV(x.toUpperCase())} className="shrink-0" />
+          </div>
+        </Field>
+        <Hint>{sold ? 'The unit is already sold, so an admin approves the change. The sale bill then shows the real serial.' : 'It is written to the audit log. No approval is needed.'}</Hint>
+      </div>
+    </Sheet>
   );
 }

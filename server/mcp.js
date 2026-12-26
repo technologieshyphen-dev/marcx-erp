@@ -112,7 +112,7 @@ function validAuthorizeQuery(q) {
   return '';
 }
 
-export function mcpRoutes({ repo, checkLogin, useChallenge, currentUserFromToken, httpError }) {
+export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromToken, httpError }) {
   const html = (body, status = 200) => ({ html: body, status });
   const finish = (q, user) => {
     const code = signData(
@@ -161,7 +161,7 @@ export function mcpRoutes({ repo, checkLogin, useChallenge, currentUserFromToken
       const r = await repo();
       try {
         if (body.challenge) {
-          const ch = await useChallenge(r, body.challenge, body.code, 'login');
+          const ch = await spendChallenge(r, body.challenge, body.code, 'login');
           const user = (await r.users()).find((u) => u.id === ch.uid && u.active);
           if (!user) throw httpError(403, 'This login is switched off.');
           return finish(q, user);
@@ -331,6 +331,15 @@ const draft = (user, ctx, name, args, summary) =>
     summary: summary.text,
   }));
 
+const ACCOUNT_HELP = 'Money account it is paid from or received in, as named in Settings → Money accounts (e.g. "Cash in hand", "Federal Bank", or the last 4 digits). Left out: the usual account for that way of paying.';
+/** The account a person named → { acct }, or an error that lists the choices. */
+function accountArg(S, name) {
+  if (!name) return {};
+  const x = A.matchAccount(S, name);
+  need(x, `No money account “${name}”. Choose one of: ${(S.accounts || []).filter((k) => !k.closed).map((k) => k.name).join(', ')}`);
+  return { acct: x.id };
+}
+
 const TOOLS = [
   {
     name: 'search',
@@ -425,6 +434,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'money_now',
+    title: 'Money now',
+    description: 'What is in each money account right now (cash in hand, bank accounts), today in and out, and when it was last checked with the bank.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+    allowed: (u) => can(u, 'banking'),
+    async run(a, user, ctx) {
+      const { view: S, c } = await load(user, ctx);
+      const m = c.money();
+      const last = (id) => (S.bankChecks || []).filter((x) => x.acct === id).sort((x, y) => y.at.localeCompare(x.at))[0];
+      return {
+        total: Math.round(m.total),
+        accounts: m.accounts.map((x) => ({ account: x.label, balance: Math.round(x.balance), opening_entered: !!x.counted, checked_with_bank: last(x.id)?.at.slice(0, 10) || null })),
+        today_in: Math.round(m.todayIn),
+        today_out: Math.round(m.todayOut),
+        below_zero: m.below.map((x) => x.label),
+      };
+    },
+  },
+  {
     name: 'period_summary',
     title: 'Period summary',
     description: 'P&L and position for an accounting period (6th → 5th): sales, cost, expenses, salaries, net profit, partners’ split, cash & bank, what dealers owe and what we owe.',
@@ -497,12 +526,14 @@ const TOOLS = [
           type: 'array',
           items: {
             type: 'object',
-            properties: { model: { type: 'string', description: 'Model or SKU from the item master' }, serial: { type: 'string', description: 'Serial / IMEI' }, price: { type: 'number' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } },
-            required: ['model', 'serial', 'price'],
+            properties: { model: { type: 'string', description: 'Model or SKU from the item master' }, serial: { type: 'string', description: 'Serial / IMEI' }, no_serial_reason: { type: 'string', description: 'Only when the item has no readable serial: why (e.g. sticker removed). It then gets a temporary number.' }, price: { type: 'number' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } },
+            required: ['model', 'price'],
           },
         },
         paid_now: { type: 'number', description: 'Amount paid now (0 if nothing)' },
         mode: { type: 'string', enum: ['Cash', 'UPI', 'Bank', 'Cheque'] },
+        account: { type: 'string', description: ACCOUNT_HELP },
+        remark: { type: 'string', description: 'Printed on the voucher, e.g. “Without remote” (300 letters at most)' },
         received: { type: 'boolean', description: 'Goods in hand now (default true)' },
         above_range_reason: { type: 'string', description: 'Needed when a price is above the team range' },
         date: { type: 'string', description: 'YYYY-MM-DD, default today' },
@@ -520,7 +551,9 @@ const TOOLS = [
         const words = q.split(/\s+/).filter(Boolean);
         const item = S.items.find((x) => x.sku.toLowerCase() === q) || S.items.filter((x) => words.every((w) => `${x.brand} ${x.model} ${x.sku}`.toLowerCase().includes(w)))[0];
         need(item, `Item ${i + 1}: "${it.model}" is not in the item master — add it in Items & SKU first`);
-        return { item: item.id, serial: String(it.serial || '').toUpperCase(), price: +it.price, cond: it.condition || 'Used' };
+        const noSerial = !it.serial && !!it.no_serial_reason;
+        need(it.serial || noSerial, `Item ${i + 1}: give the serial / IMEI, or say why there is none (no_serial_reason)`);
+        return { item: item.id, serial: String(it.serial || '').toUpperCase(), price: +it.price, cond: it.condition || 'Used', ...(noSerial ? { noSerial: true, noSerialReason: String(it.no_serial_reason) } : {}) };
       });
       const args = {
         date: a.date || TODAY,
@@ -530,6 +563,8 @@ const TOOLS = [
         lines,
         payNow: +a.paid_now || 0,
         mode: a.mode || 'Cash',
+        ...accountArg(S, a.account),
+        ...(a.remark ? { remark: String(a.remark), remarkPrint: true } : {}),
         rangeReason: a.above_range_reason || '',
         kycReason: a.no_id_reason || '',
         notes: 'Entered via Claude',
@@ -577,14 +612,14 @@ const TOOLS = [
     name: 'record_dealer_receipt',
     title: 'Draft a dealer receipt',
     description: 'Drafts money received from a dealer (allocated oldest invoice first; leftover becomes advance). Posted after the user confirms it in the app.',
-    inputSchema: { type: 'object', properties: { dealer: { type: 'string', description: 'Name or phone' }, amount: { type: 'number' }, mode: { type: 'string', enum: ['Cash', 'UPI', 'Bank', 'Cheque'] }, utr: { type: 'string', description: 'UPI transaction ID / UTR / cheque no. The same UTR is refused twice.' }, payer: { type: 'string', description: 'Name of the account it came from' }, app: { type: 'string', description: 'GPay, PhonePe, bank …' }, date: { type: 'string', description: 'YYYY-MM-DD, default today' } }, required: ['dealer', 'amount'] },
+    inputSchema: { type: 'object', properties: { dealer: { type: 'string', description: 'Name or phone' }, amount: { type: 'number' }, mode: { type: 'string', enum: ['Cash', 'UPI', 'Bank', 'Cheque'] }, account: { type: 'string', description: ACCOUNT_HELP }, utr: { type: 'string', description: 'UPI transaction ID / UTR / cheque no. The same UTR is refused twice.' }, payer: { type: 'string', description: 'Name of the account it came from' }, app: { type: 'string', description: 'GPay, PhonePe, bank …' }, date: { type: 'string', description: 'YYYY-MM-DD, default today' } }, required: ['dealer', 'amount'] },
     annotations: { readOnlyHint: false, destructiveHint: false },
     allowed: (u) => can(u, 'receipts', 'full'),
     async run(a, user, ctx) {
       const { view: S, c } = await load(user, ctx);
       const k = findParty(c, S, a.dealer);
       need(+a.amount > 0, 'Amount must be more than zero');
-      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', utr: a.utr || a.reference || '', payer: a.payer || '', app: a.app || '', date: a.date || TODAY, note: 'Entered via Claude' }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}${a.utr ? ` · UTR ${a.utr}` : ''}` });
+      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', ...accountArg(S, a.account), utr: a.utr || a.reference || '', payer: a.payer || '', app: a.app || '', date: a.date || TODAY, note: 'Entered via Claude' }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}${a.utr ? ` · UTR ${a.utr}` : ''}` });
     },
   },
   {

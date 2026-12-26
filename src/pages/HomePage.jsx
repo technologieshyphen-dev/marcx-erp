@@ -37,6 +37,7 @@ import {
 import { PositionCard } from '../components/shared.jsx';
 import { StartList } from '../components/realStart.jsx';
 import { TodayList } from '../components/today.jsx';
+import { MoneyNowCard } from '../components/money.jsx';
 import { Button, Card, DataTable, DefList, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { CATEGORIES } from '../lib/catalog.js';
@@ -77,13 +78,14 @@ function AttentionStrip() {
   let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > S.settings.stockDays);
   let pend = pendingChanges(S, user);
   let cash = c.closing();
-  let low = c.hasMoney() && cash < (+S.settings.minCash || 0);
+  let low = c.hasMoney() && !c.money().below.length && cash < (+S.settings.minCash || 0);
   let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
   let items = [
     ...(system?.alerts || []).map((a) => ({ t: a.t, v: a.lvl === 'crit' ? 'Urgent' : 'Check', s: a.d, go: a.go || '/settings#storage', tone: a.lvl === 'crit' ? 'neg' : 'warn' })),
     overdue.length && { t: 'Dealer payment overdue', v: inr(overdue.reduce((a, s) => a + c.saleDue(s), 0)), s: `${new Set(overdue.map((s) => s.contact)).size} dealer(s) · ${overdue.length} invoice(s)`, go: '/receipts', tone: 'neg' },
     pend.length && { t: 'Pending approvals', v: pend.length, s: 'Edits / voids waiting', go: '/approvals', tone: 'warn' },
     noBill.length && { t: 'Units without bill', v: noBill.length, s: 'Collect from sellers', go: '/bills', tone: 'warn' },
+    c.serialPending().length && { t: 'Serial number pending', v: c.serialPending().length, s: 'Look for the sticker', go: '/stock?f=noserial', tone: 'warn' },
     noId.length && { t: 'Purchases without seller ID', v: noId.length, s: 'Aadhaar / PAN photo', go: '/bills?f=kyc', tone: 'warn' },
     old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
     due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
@@ -148,6 +150,7 @@ function OwnerHome() {
   return (
     <>
       <PageHeader
+        main={false}
         title={
           <>
             {greeting()}
@@ -202,6 +205,7 @@ function OwnerHome() {
           </>
         }
       />
+      <MoneyNowCard />
       <PeriodChip />
       <StartList />
       <AttentionStrip />
@@ -477,6 +481,7 @@ function StaffHome() {
   return o ? (
     <>
       <PageHeader
+        main={false}
         title={`${greeting()}, ${a.name}`}
         sub={TODAY_LABEL}
         actions={
@@ -553,7 +558,8 @@ function InvestorHome() {
   let mine = (S.closings || []).filter((x) => x.status === 'closed').slice(-6).reverse();
   return (
     <>
-      <PageHeader title={`${greeting()}, ${r?.name || user.name}`} sub={`Your investment with ${S.settings.brand || S.settings.company}`} />
+      <PageHeader
+        main={false} title={`${greeting()}, ${r?.name || user.name}`} sub={`Your investment with ${S.settings.brand || S.settings.company}`} />
       {r ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="Your account" sub="Running balance">

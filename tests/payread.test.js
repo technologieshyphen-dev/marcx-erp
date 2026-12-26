@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchDealer, matchSerials, mergeReads, parsePayment, wordsToNumber } from '../src/lib/payread.js';
+import { joinReads, matchDealer, matchSerials, mergeReads, parsePayment, wordsToNumber } from '../src/lib/payread.js';
 
 const US = { company: 'INMARKX DIGI HUB PRIVATE LIMITED' };
 
@@ -15,10 +15,48 @@ test('GPay screenshot: amount, UPI transaction ID, date, payer, app', () => {
   assert.equal(r.mode, 'UPI');
 });
 
-test('the rupee sign read as a digit: the shorter number is offered, never taken silently', () => {
-  const r = parsePayment('21,00,000\nCompleted\n12 Dec 2026\nUPI transaction ID 634812907755', US);
-  assert.equal(r.amountSure, false, 'must be marked for checking');
-  assert.ok(r.amountOptions.includes(100000));
+test('the rupee sign read as 2 or 7 is taken as the sign, and marked for checking', () => {
+  // the bug of 26 December: a ₹3,000 GPay screenshot was read as ₹23,000
+  for (const [shown, real, other] of [['23,000', 3000, 23000], ['73,000', 3000, 73000], ['21,00,000', 100000, 2100000], ['2500', 500, 2500], ['275,000', 75000, 275000]]) {
+    const r = parsePayment(`${shown}\nCompleted\n12 Dec 2026\nUPI transaction ID 634812907755`, US);
+    assert.equal(r.amount, real, shown);
+    assert.equal(r.amountSure, false, `${shown}: must be checked by hand`);
+    assert.ok(r.amountOptions.includes(other), `${shown}: the longer number stays as a choice`);
+  }
+  assert.equal(parsePayment('2,500\nCompleted', US).amount, 2500, 'no sign can be hidden here: ",500" is not a number');
+});
+
+test('the amount is compared with every other place it is written', () => {
+  const sure = parsePayment('23,000\nPaid ₹3,000 to INMARKX\n12 Dec 2026', US);
+  assert.equal(sure.amount, 3000);
+  assert.ok(sure.conf === undefined || sure.amountSure);
+  const really = parsePayment('23,000\nPaid ₹23,000 to INMARKX\n12 Dec 2026', US);
+  assert.equal(really.amount, 23000, 'a real ₹23,000 stays 23,000');
+  assert.equal(really.amountSure, true);
+  const clash = parsePayment('₹8,000\nPaid ₹3,000 to INMARKX\n12 Dec 2026', US);
+  assert.equal(clash.amount, '', 'two different amounts: nothing is filled in');
+  assert.equal(clash.amountClash, true);
+  assert.deepEqual([...clash.amountOptions].sort(), [3000, 8000]);
+  assert.equal(parsePayment('₹3,000\nCashback ₹12\nBalance ₹45,000\nFee ₹0', US).amount, 3000, 'other amounts do not count');
+});
+
+test('two readers: agreement is sure, the picture of the sign decides between 2 and ₹', () => {
+  const local = parsePayment('23,000\n12 Dec 2026\nUPI transaction ID 634812907755', US);
+  const google = parsePayment('₹3,000\n12 Dec 2026\nUPI transaction ID 634812907755', US);
+  const both = joinReads([local, google]);
+  assert.equal(both.amount, 3000);
+  assert.ok(both.conf.amount >= 95 && both.conf.utr >= 95 && both.conf.date >= 95);
+  const seen = (look) => joinReads([{ ...local, found: { ...local.found, places: local.found.places.map((p) => ({ ...p, look })) } }]);
+  assert.equal(seen('digit').amount, 23000);
+  assert.equal(seen('rupee').amount, 3000);
+  assert.ok(seen('digit').amountSure && seen('rupee').amountSure);
+  const odd = joinReads([parsePayment('1,000,000\nCompleted', US), parsePayment('1,00,000\nCompleted', US)]);
+  assert.equal(odd.amount, 100000, 'no Indian app writes 1,000,000: that reading does not count');
+  assert.equal(joinReads([parsePayment('1,000,000\nCompleted', US)]).amount, '', 'and alone it is not filled in');
+  const differ = joinReads([parsePayment('₹3,000\nUPI transaction ID 634812907755', US), parsePayment('₹8,000\nUPI transaction ID 634812907756', US)]);
+  assert.equal(differ.amount, '');
+  assert.equal(differ.amountClash, true);
+  assert.ok(differ.conf.utr < 90, 'two different numbers must be checked');
 });
 
 test('amount in words wins over a misread number', () => {

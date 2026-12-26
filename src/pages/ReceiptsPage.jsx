@@ -1,5 +1,6 @@
 import { DownloadIcon, HandIcon, ImagesIcon, ListOrderedIcon, PlusIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import {
   Badge,
   Button,
@@ -20,7 +21,10 @@ import { fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { downloadCsv, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
+import { useOpenRef } from '../lib/openref.js';
 function LedgerDialog({ id, onClose }) {
+  const openRef = useOpenRef();
   let { c, S, toast } = useStore();
   let i = c.C(id);
   let a = c.ledger(id);
@@ -67,6 +71,7 @@ function LedgerDialog({ id, onClose }) {
           dense
           rows={a.rows}
           rowKey={(e, t) => e.type + e.ref + e.date}
+          onRow={(e) => (onClose(), openRef(e.ref))}
           columns={[
             {
               key: 'd',
@@ -131,6 +136,16 @@ function LedgerDialog({ id, onClose }) {
 export function ReceiptsPage() {
   let { S, c: t, user } = useStore();
   let { isNew, setNew, openId, setOpenId } = useOpenParams();
+  let del = useRemove('receipts');
+  // a line of the bank statement that is entered from “Bank check”
+  let [fromBank, setFromBank] = useState(null);
+  let place = useLocation();
+  let nav = useNavigate();
+  useEffect(() => {
+    if (!place.state?.receipt) return;
+    setFromBank(place.state.receipt);
+    nav(place.pathname, { replace: true, state: null });
+  }, [place, nav]);
   let [a, o] = useState('');
   let [s, c] = useState('');
   let [many, setMany] = useState(false);
@@ -262,6 +277,7 @@ export function ReceiptsPage() {
         <DataTable
           dense
           rows={u}
+          pick={del.pick}
           exportName="receipts"
           onRow={(e) => setRid(e.id)}
           empty="No receipts yet"
@@ -321,7 +337,9 @@ export function ReceiptsPage() {
       </Card>
       {!l.length && <Callout tone="info">No dealer activity yet.</Callout>}
       {isNew && <DealerReceiptForm dealer={s} onClose={() => setNew(false)} />}
+      {fromBank && <DealerReceiptForm first={fromBank} onClose={() => setFromBank(null)} />}
       {many && <ManyScreenshots onClose={() => setMany(false)} />}
+      {del.ui}
       {(rid || openId) && <ReceiptDetail id={rid || openId} onClose={() => (setRid(''), setOpenId(''))} />}
       {a && <LedgerDialog id={a} onClose={() => o('')} />}
     </>

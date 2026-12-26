@@ -6,6 +6,7 @@ import { createEngine } from '../src/lib/engine.js';
 import { buildSheets } from '../src/lib/exportAll.js';
 import { indiaDate } from '../src/lib/format.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
+import { binFiles, emptyOldBin } from '../src/lib/remove.js';
 import { periodOf, periodRange, shiftPeriod } from '../src/lib/periods.js';
 import { buildWorkbook, sheetsWorkbook } from './excel.js';
 import { DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
@@ -228,6 +229,12 @@ export async function dailyJob(r, { force = false } = {}) {
     if (!st.error) s.usage = [...(s.usage || []).filter((h) => h.day !== day), { day, used: st.used, app: st.app }].slice(-400);
     if (warned) s.warnedOn = day;
   });
+  // Recycle bin: what is older than 30 days goes for good, its files into the Google Drive bin.
+  if ((state.bin || []).some((b) => b.until < new Date().toISOString())) {
+    const old = await r.mutate('System', (s) => emptyOldBin(s)).catch((e) => (console.error('[bin]', e.message), []));
+    for (const id of old.flatMap(binFiles)) await r.storage.trash(id).catch((e) => console.error('[bin]', e.message));
+    done.bin = old.length;
+  }
   done.journal = await r.storage.cleanJournal().catch(() => 0);
   const { arrange } = await import('./arrange.js');
   done.arranged = await arrange(r, { budgetMs: 18_000 }).catch((e) => ({ error: e.message }));

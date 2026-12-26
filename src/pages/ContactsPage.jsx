@@ -8,6 +8,7 @@ import { alive, saveContact } from '../lib/actions.js';
 import { MOBILE_RE, STATE_CODES, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 const CONTACT_TYPES = {
   seller: ['Seller', 'accent'],
   dealer: ['Dealer', 'brand'],
@@ -180,6 +181,7 @@ export function ContactsPage() {
   let [r, i] = useFilterParam('all');
   let [a, o] = useState('');
   let { isNew, setNew } = useOpenParams();
+  let del = useRemove('contacts');
   let people = alive(S.contacts);
   let gone = S.contacts.filter((e) => e.deleted);
   let p = {
@@ -234,6 +236,7 @@ export function ContactsPage() {
           />
           <DataTable
             rows={h}
+            pick={r === 'deleted' ? undefined : del.pick}
             exportName="contacts"
             hide={seesDues(user) ? [] : ['b', 's', 'owe', 'they']}
             onRow={(e) => nav(`/party/${e.id}`)}
@@ -315,6 +318,7 @@ export function ContactsPage() {
         </div>
       </Card>
       {isNew && <ContactForm onClose={() => setNew(false)} />}
+      {del.ui}
     </>
   );
 }

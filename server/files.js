@@ -2,11 +2,11 @@
 // Every upload names what it belongs to; the server decides the Drive folder and checks the login.
 import crypto from 'node:crypto';
 import { isAdmin } from '../src/lib/access.js';
-import { DOC_TYPES, MAX_DOCS_PER_PURCHASE } from '../src/lib/actions.js';
+import { DOC_TYPES, MAX_DOCS_PER_PURCHASE, docHome, docLabel, docParty } from '../src/lib/actions.js';
 import { TODAY } from '../src/lib/format.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
-import { clean, expenseFolder, kycFolder, purchaseFolder, receiptsInbox } from './layout.js';
-import { canSeePurchase, visibleDocs } from './policy.js';
+import { categoryDocs, clean, expenseFolder, kycFolder, purchaseFolder, receiptFolder, receiptsInbox, saleFolder, staffFolder } from './layout.js';
+import { canUseDeal, visibleDocs } from './policy.js';
 import { signData, readData } from './auth.js';
 
 const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
@@ -19,7 +19,7 @@ const rand = () => crypto.randomBytes(3).toString('hex');
 const find = (list, id) => (list || []).find((r) => r.id === id);
 
 /** Checks the target and works out folder + file name. */
-function place(state, user, { target = {}, type, mime, name, masked }) {
+function place(state, user, { target = {}, type, typeName, mime, name, masked }) {
   if (!user || user.role === 'investor') throw httpError(403, 'Not allowed');
   const ext = EXT[mime];
   if (!ext) throw httpError(400, 'Only photos (JPG / PNG / WebP) or PDF');
@@ -28,29 +28,53 @@ function place(state, user, { target = {}, type, mime, name, masked }) {
     const date = target.date || TODAY;
     return { folder: expenseFolder(state, date), name: `${date} expense bill ${rand()}.${ext}` };
   }
+  if (target.kind === 'staff') {
+    if (!['owner', 'admin', 'accountant', 'ops'].includes(user.role)) throw httpError(403, 'Your role cannot add staff photos');
+    const st = find(state.staff, target.staff);
+    return { folder: staffFolder(st?.name || 'New staff', target.staff || 'new'), name: `Photo ${clean(st?.name || '')} ${TODAY} ${rand()}.${ext}` };
+  }
   if (target.kind === 'receipt') {
     if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role)) throw httpError(403, 'Your role cannot add payment screenshots');
     const date = target.date || TODAY;
     return { folder: receiptsInbox(state, date), name: `${date} payment screenshot ${rand()}.${ext}` };
   }
-  if (!DOC_TYPES[type]) throw httpError(400, 'Choose the document type');
+  if (!DOC_TYPES[type]) throw httpError(400, 'Choose “What is this?” for the file');
+  const party = docParty(state, target);
   if (isKycType(type)) {
-    const pb = target.pb ? find(state.purchases, target.pb) : null;
-    const contact = find(state.contacts, target.contact || pb?.contact);
+    const contact = find(state.contacts, party);
     if (!contact) throw httpError(404, 'Seller not found');
     if (user.role === 'billing') throw httpError(403, 'Your role cannot add seller ID');
     if (AADHAAR_TYPES.includes(type)) {
       if (ext === 'pdf') throw httpError(400, 'Take a photo or screenshot of the Aadhaar — a PDF cannot be masked');
       if (masked !== true) throw httpError(400, 'Cover the first 8 digits and the QR code before saving an Aadhaar photo');
     }
-    return { folder: kycFolder(contact), name: `${clean(DOC_TYPES[type])}${masked ? ' (masked)' : ''} ${TODAY} ${rand()}.${ext}` };
+    return { folder: kycFolder(contact), name: `${fileType({ type })}${masked ? ' (masked)' : ''} ${TODAY} ${rand()}.${ext}` };
   }
-  const pb = find(state.purchases, target.pb);
-  if (!pb || !canSeePurchase(state, user, pb.id)) throw httpError(403, 'You cannot add files to this purchase');
-  const live = (state.docs || []).filter((d) => d.pb === pb.id && d.status !== 'removed').length;
-  if (live >= MAX_DOCS_PER_PURCHASE) throw httpError(400, `A purchase can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
+  const home = { pb: target.pb || '', sale: target.sale || '', rcpt: target.rcpt || '', contact: target.contact || '' };
+  if (!canUseDeal(state, user, home)) throw httpError(403, home.pb ? 'You cannot add files to this purchase' : 'You cannot add files here');
+  const [kind, id] = docHome(home);
+  const live = (state.docs || []).filter((d) => d.status !== 'removed' && docHome(d)[0] === kind && docHome(d)[1] === id).length;
+  if (live >= MAX_DOCS_PER_PURCHASE) throw httpError(400, `${kind === 'contact' ? 'A customer' : 'A deal'} can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
   const original = clean(String(name || '').replace(/\.[^.]+$/, '')).slice(0, 40);
-  return { folder: purchaseFolder(state, pb), name: `${clean(DOC_TYPES[type])}${original ? ` - ${original}` : ''} ${rand()}.${ext}` };
+  return { folder: dealFolder(state, home, party), name: `${fileType({ type, typeName })}${original ? ` - ${original}` : ''} ${rand()}.${ext}` };
+}
+
+/** Name of a type inside a file name (no slash). */
+const fileType = (d) => clean(d.type === 'bill' ? 'Original purchase bill' : docLabel(d));
+function dealFolder(state, home, party) {
+  const [kind, id] = docHome(home);
+  if (kind === 'pb') return purchaseFolder(state, find(state.purchases, id));
+  if (kind === 'sale') return saleFolder(state, find(state.sales, id));
+  if (kind === 'rcpt') return receiptFolder(state, find(state.receipts, id));
+  return categoryDocs(state, find(state.contacts, party), TODAY);
+}
+
+/** After "What is this?" was changed: the file gets the right name, and an ID file goes into the private folder (or out of it). */
+export async function placeAgain(r, state, d) {
+  const contact = find(state.contacts, docParty(state, d));
+  const ext = EXT[d.mime] || 'jpg';
+  const folder = isKycType(d.type) ? kycFolder(contact) : dealFolder(state, d, contact?.id);
+  await r.storage.moveTo(d.fileId, folder, `${fileType(d)}${d.masked && isKycType(d.type) ? ' (masked)' : ''} ${String(d.at).slice(0, 10)} ${rand()}.${ext}`);
 }
 
 function checkSize(mime, size) {
@@ -103,15 +127,17 @@ export async function openFile(r, user, id, { download = false } = {}) {
     if (isKycType(doc.type)) {
       if (!canOpenKyc(user)) throw httpError(403, 'Only the owner, an admin or the CA can open ID files');
       const k = find(state.contacts, doc.contact);
-      await r.log(user, download ? 'Downloaded seller ID file' : 'Opened seller ID file', k?.name || doc.pb, `${DOC_TYPES[doc.type]}${doc.pb ? ` · ${doc.pb}` : ''}`);
+      await r.log(user, download ? 'Downloaded seller ID file' : 'Opened seller ID file', k?.name || doc.pb, `${docLabel(doc)}${doc.pb ? ` · ${doc.pb}` : ''}`);
     } else if (!visibleDocs(state, user).some((d) => d.id === doc.id)) throw httpError(404, 'Not found');
     what = doc.mime;
   } else {
     const money = isAdmin(user) || ['accountant', 'ops'].includes(user.role);
     const receipt = (state.receipts || []).find((x) => x.shot?.id === id);
+    const staff = (state.staff || []).find((x) => x.photo?.id === id);
     const expense = (state.expenses || []).find((x) => x.bill?.id === id);
     if (receipt && (money || user.role === 'billing')) what = receipt.shot.mime;
     else if (expense && money) what = expense.bill.mime;
+    else if (staff && (money || user.staffId === staff.id)) what = staff.photo.mime;
     else throw httpError(404, 'Not found');
   }
   const f = await r.storage.readById(id);

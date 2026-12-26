@@ -33,7 +33,7 @@ export function tableRows(table) {
   const out = [];
   table.querySelectorAll('tr').forEach((tr) => {
     if (tr.hasAttribute('data-noexport')) return;
-    const cells = [...tr.children].map((td) => cellValue(cellText(td)));
+    const cells = [...tr.children].filter((td) => !td.hasAttribute('data-noexport')).map((td) => cellValue(cellText(td)));
     if (cells.some((c) => c !== '')) out.push(cells);
   });
   // drop columns that are empty in every row (action buttons)

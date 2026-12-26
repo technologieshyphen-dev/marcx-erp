@@ -1,3 +1,4 @@
+import { can } from './lib/access.js';
 import {
   ArrowLeftRightIcon,
   BadgeIndianRupeeIcon,
@@ -14,6 +15,7 @@ import {
   CalendarDaysIcon,
   ChartColumnIcon,
   FileTextIcon,
+  FolderOpenIcon,
   HandCoinsIcon,
   LandmarkIcon,
   LayoutDashboardIcon,
@@ -24,6 +26,7 @@ import {
   ShieldCheckIcon,
   ShoppingCartIcon,
   TagsIcon,
+  Trash2Icon,
   TrophyIcon,
   UsersIcon,
   WalletIcon,
@@ -43,6 +46,7 @@ export const NAV = [
         to: '/alerts',
         area: 'alerts',
         label: 'Alerts',
+        hint: 'Shraddhikkuka',
         icon: BellIcon,
       },
     ],
@@ -61,6 +65,7 @@ export const NAV = [
         to: '/items',
         area: 'items',
         label: 'Items & SKU',
+        hint: 'Inangal',
         icon: TagsIcon,
       },
     ],
@@ -86,35 +91,43 @@ export const NAV = [
         to: '/receipts',
         area: 'receipts',
         label: 'Dealer receipts',
-        hint: 'Ledger',
+        hint: 'Kittiya panam',
         icon: HandCoinsIcon,
       },
       {
         to: '/bills',
         area: 'bills',
         label: 'Seller bills & ID',
-        hint: 'Docs',
+        hint: 'Seller rekhakal',
         icon: FileCheckIcon,
       },
       {
         to: '/returns',
         area: 'returns',
         label: 'Returns',
-        hint: 'SR / PRN',
+        hint: 'Thirichu varav',
         icon: Undo2Icon,
       },
       {
         to: '/prices',
         area: 'prices',
         label: 'Price ranges',
-        hint: 'By team',
+        hint: 'Vila',
         icon: RulerIcon,
       },
       {
         to: '/contacts',
         area: 'contacts',
         label: 'Contacts',
+        hint: 'Aalukal',
         icon: UsersIcon,
+      },
+      {
+        to: '/customer-documents',
+        area: 'custdocs',
+        label: 'Customer documents',
+        hint: 'Rekhakal',
+        icon: FolderOpenIcon,
       },
     ],
   },
@@ -125,6 +138,7 @@ export const NAV = [
         to: '/payments',
         area: 'payments',
         label: 'Payments',
+        hint: 'Panam idapaadu',
         icon: ArrowLeftRightIcon,
       },
       {
@@ -152,6 +166,7 @@ export const NAV = [
         to: '/reports',
         area: 'reports',
         label: 'Reports',
+        hint: 'Kanakkukal',
         icon: ChartColumnIcon,
       },
       {
@@ -177,25 +192,28 @@ export const NAV = [
         to: '/performance',
         area: 'performance',
         label: 'Staff performance',
+        hint: 'Staff joli',
         icon: TrophyIcon,
       },
       {
         to: '/hr',
         area: 'hr',
         label: 'Leave & HR letters',
+        hint: 'Avadhi',
         icon: CalendarDaysIcon,
       },
       {
         to: '/partners',
         area: 'partners',
         label: 'Partners & profit',
-        hint: '40·30·30',
+        hint: 'Pankalikal',
         icon: HandshakeIcon,
       },
       {
         to: '/investors',
         area: 'investors',
         label: 'Investors',
+        hint: 'Nikshepam',
         icon: PiggyBankIcon,
       },
     ],
@@ -207,18 +225,21 @@ export const NAV = [
         to: '/followups',
         area: 'followups',
         label: 'Follow-ups',
+        hint: 'Ormappeduthal',
         icon: BellRingIcon,
       },
       {
         to: '/approvals',
         area: 'approvals',
         label: 'Approvals',
+        hint: 'Anumathi',
         icon: ClipboardCheckIcon,
       },
       {
         to: '/docs',
         area: 'docs',
         label: 'Documents',
+        hint: 'Ella billukalum',
         icon: FileTextIcon,
       },
       {
@@ -232,27 +253,47 @@ export const NAV = [
         to: '/settings',
         area: 'settings',
         label: 'Settings',
+        hint: 'Kramikaranangal',
         icon: SettingsIcon,
       },
       {
         to: '/users',
         area: 'users',
         label: 'Users & roles',
+        hint: 'Upayogikkunnavar',
         icon: ShieldCheckIcon,
       },
       {
         to: '/audit',
         area: 'audit',
         label: 'Audit log',
+        hint: 'Maattangal',
         icon: ScrollTextIcon,
+      },
+      {
+        to: '/bin',
+        area: 'bin',
+        label: 'Recycle bin',
+        hint: 'Maaychathu',
+        icon: Trash2Icon,
       },
     ],
   },
 ];
-const NAV_FLAT = NAV.flatMap((e) =>
+export const NAV_FLAT = NAV.flatMap((e) =>
   e.items.map((t) => ({
     ...t,
     group: e.group,
   }))
 );
 export const navFor = (e) => NAV_FLAT.find((t) => (t.to === '/' ? e === '/' : e.startsWith(t.to)));
+
+/** Where an alert is put right, for this user. '' when their role cannot open it. */
+export function alertPath(user, a) {
+  const open = (path) => {
+    const at = path.split(/[?#]/)[0];
+    const n = at.startsWith('/party/') ? { area: 'contacts' } : navFor(at);
+    return n && can(user, n.area) ? path : '';
+  };
+  return a.go ? open(a.go) || (a.go === '/settings#money' ? open('/banking') : '') : '';
+}

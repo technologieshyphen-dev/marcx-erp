@@ -14,6 +14,9 @@ import {
 } from 'lucide-react';
 import { Fragment, cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router';
+import { NAV_FLAT } from '../nav.js';
+import { mlFor } from '../lib/ml.js';
 import { downloadRows, tableRows } from '../lib/xlsx.js';
 import { TODAY, daysBetween, inr } from '../lib/format.js';
 import { periodDays, periodLabelLong, periodName, periodShort, periodSpan } from '../lib/periods.js';
@@ -105,6 +108,7 @@ export function Button({
   return (
     <button
       type="button"
+      data-v={variant}
       className={cx(
         'inline-flex shrink-0 items-center justify-center whitespace-nowrap font-semibold transition disabled:pointer-events-none disabled:opacity-50',
         BUTTON_VARIANTS[variant],
@@ -145,14 +149,20 @@ export function Card({ title, sub, actions, children, className, bodyClass, icon
     </section>
   );
 }
-export function PageHeader({ title, sub, actions, children }) {
+/** `main={false}`: the page has its own big buttons. Else the main button stays at the bottom of the screen on phones. */
+export function PageHeader({ title, sub, actions, children, main = true }) {
+  const { pathname } = useLocation();
+  const hint = NAV_FLAT.find((n) => n.to === pathname && n.to !== '/')?.hint;
   return (
-    <div className="flex flex-wrap items-end gap-3 animate-fade-up">
-      <div className="mr-auto min-w-0">
-        <h1 className="text-[22px] font-bold sm:text-[26px]">{title}</h1>
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="mr-auto min-w-0 animate-fade-up">
+        <h1 className="text-[22px] font-bold sm:text-[26px]">
+          {title}
+          {hint && <span className="ml-2.5 whitespace-nowrap align-middle font-sans text-[13px] font-semibold text-muted">{hint}</span>}
+        </h1>
         {sub && <p className="mt-1 max-w-2xl text-[13px] text-muted">{sub}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className={cx('flex flex-wrap items-center gap-2', main && 'page-actions')}>{actions}</div>}
       {children}
     </div>
   );
@@ -340,8 +350,14 @@ export function DataTable({
   exportName,
   exportRows, // () => all rows with a header, when the table shows only a part of them
   hide,
+  pick, // { ids, onChange }: tick boxes, see components/remove.jsx
 }) {
   let tableRef = useRef(null);
+  let ticked = new Set(pick?.ids || []);
+  let tick = (id, on) => pick.onChange(on ? [...ticked, id] : pick.ids.filter((x) => x !== id));
+  let pageIds = pick ? rows.map(rowKey) : [];
+  let allOn = pick && pageIds.length > 0 && pageIds.every((id) => ticked.has(id));
+  let tickAll = (on) => pick.onChange(on ? [...new Set([...ticked, ...pageIds])] : pick.ids.filter((x) => !pageIds.includes(x)));
   if (hide?.length) {
     foot = foot && foot.filter((_, i) => !hide.includes(columns[i]?.key));
     columns = columns.filter((e) => !hide.includes(e.key));
@@ -364,6 +380,11 @@ export function DataTable({
         <table ref={tableRef} className="w-full border-collapse text-[13px]">
           <thead>
             <tr className="bg-surface2">
+              {pick && (
+                <th data-noexport className="w-11 border-b border-line px-2 text-center">
+                  <input type="checkbox" className="h-[18px] w-[18px] align-middle" aria-label="Select all on this page" title="Select all on this page" checked={allOn} onChange={(e) => tickAll(e.target.checked)} />
+                </th>
+              )}
               {columns.map((e) => (
                 <th
                   key={e.key}
@@ -385,9 +406,17 @@ export function DataTable({
                 onClick={onRow ? () => onRow(t) : undefined}
                 className={cx(
                   'border-b border-line last:border-0 transition',
-                  onRow && 'cursor-pointer hover:bg-brand-soft/40'
+                  onRow && 'cursor-pointer hover:bg-brand-soft/40',
+                  ticked.has(rowKey(t)) && 'bg-brand-soft/60'
                 )}
               >
+                {pick && (
+                  <td data-noexport className="px-2 text-center" onClick={(ev) => ev.stopPropagation()}>
+                    <label className="grid h-9 w-9 cursor-pointer place-items-center">
+                      <input type="checkbox" className="h-[18px] w-[18px]" aria-label={`Select ${rowKey(t)}`} checked={ticked.has(rowKey(t))} onChange={(ev) => tick(rowKey(t), ev.target.checked)} />
+                    </label>
+                  </td>
+                )}
                 {columns.map((e) => (
                   <td
                     key={e.key}
@@ -404,7 +433,7 @@ export function DataTable({
               </tr>
               {expanded?.(t) && (
                 <tr className="border-b border-line" data-noexport>
-                  <td colSpan={columns.length} className="px-3 pb-3">
+                  <td colSpan={columns.length + (pick ? 1 : 0)} className="px-3 pb-3">
                     {expanded(t)}
                   </td>
                 </tr>
@@ -415,6 +444,7 @@ export function DataTable({
           {foot && (
             <tfoot>
               <tr className="bg-surface2 font-bold">
+                {pick && <td data-noexport />}
                 {foot.map((t, n) => (
                   <td
                     key={n}
@@ -429,13 +459,25 @@ export function DataTable({
         </table>
       </div>
       <ul className="flex flex-col gap-2 md:hidden">
+        {pick && (
+          <li>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 px-1 text-[13px] font-semibold text-muted">
+              <input type="checkbox" className="h-5 w-5" checked={allOn} onChange={(e) => tickAll(e.target.checked)} /> Select all on this page
+            </label>
+          </li>
+        )}
         {rows.map((e) => (
-          <li key={rowKey(e)}>
+          <li key={rowKey(e)} className={cx(pick && 'relative')}>
+            {pick && (
+              <label className="absolute left-0 top-0 z-[1] grid h-12 w-11 cursor-pointer place-items-center">
+                <input type="checkbox" className="h-5 w-5" aria-label={`Select ${rowKey(e)}`} checked={ticked.has(rowKey(e))} onChange={(ev) => tick(rowKey(e), ev.target.checked)} />
+              </label>
+            )}
             <button
               type="button"
               onClick={onRow ? () => onRow(e) : undefined}
               disabled={!onRow}
-              className="w-full rounded-xl border border-line bg-surface p-3.5 text-left shadow-card transition active:scale-[.99] disabled:active:scale-100"
+              className={cx('w-full rounded-xl border bg-surface p-3.5 text-left shadow-card transition active:scale-[.99] disabled:active:scale-100', pick && 'pl-11', ticked.has(rowKey(e)) ? 'border-brand bg-brand-soft/50' : 'border-line')}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 font-semibold">{c(l, e)}</div>
@@ -461,7 +503,7 @@ export function DataTable({
                   {p.map((t) => (
                     <div key={t.key} className="flex min-w-0 items-center justify-between gap-2">
                       <dt className="truncate text-muted">{t.label}</dt>
-                      <dd className="num truncate text-right font-semibold">{c(t, e)}</dd>
+                      <dd className={cx('num text-right font-semibold', t.num ? 'shrink-0 whitespace-nowrap' : 'truncate')}>{c(t, e)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -712,6 +754,7 @@ export function Field({ label, hint, error, children, className, required }) {
         <label htmlFor={o} className="text-[12.5px] font-semibold text-ink/80">
           {label}
           {required && <span className="text-neg">{' *'}</span>}
+          {mlFor(label) && <span aria-hidden className="ml-1.5 text-[11px] font-normal text-muted">{mlFor(label)}</span>}
         </label>
       )}
       {isValidElement(children) && !children.props.id ? cloneElement(children, { id: o }) : children}
@@ -806,9 +849,9 @@ export function Callout({ tone = 'info', title, children, icon: Icon, action }) 
     ok: 'bg-ok-soft border-ok/25 text-ok',
   };
   return (
-    <div className={cx('flex items-start gap-3 rounded-xl border px-3.5 py-3', a[tone])}>
+    <div className={cx('flex items-start gap-3 rounded-xl border px-3.5 py-3', action && 'flex-wrap', a[tone])}>
       {Icon && <Icon className="mt-0.5 h-[18px] w-[18px] shrink-0" />}
-      <div className="min-w-0 flex-1 text-[12.5px] text-ink/85">
+      <div className={cx('flex-1 text-[12.5px] text-ink/85', action ? 'min-w-[220px]' : 'min-w-0')}>
         {title && <b className={cx('block text-[13px]', a[tone].split(' ').pop())}>{title}</b>}
         {children}
       </div>

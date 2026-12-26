@@ -7,6 +7,7 @@ export const COLLECTIONS = [
   'users', 'contacts', 'investors', 'contracts', 'withdrawals', 'staff', 'items', 'units', 'purchases', 'sales', 'pay',
   'notes', 'proformas', 'receipts', 'expenses', 'credits', 'leaves', 'advances', 'salPay', 'letters', 'audit',
   'capital', 'closings', 'changes', 'priceList', 'purchaseReturns', 'docs', 'jobs', 'followups',
+  'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks',
 ];
 
 /** Example details that came with the first demo page. They are never used on a real bill. */
@@ -49,8 +50,6 @@ export function defaultSettings(company = {}) {
     recvDays: 3,
     shipDays: 5,
     sellerDays: 7,
-    opening: 0,
-    openingMode: 'Bank',
     openingDate: TODAY,
     twoStep: true,
     periodRules: DEFAULT_PERIOD_RULES.map((r) => ({ ...r })),

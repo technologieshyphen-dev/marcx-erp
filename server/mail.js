@@ -58,6 +58,21 @@ export function codeMail(code, { company, purpose = 'sign in' }) {
   return { subject: `${code} is your MARCX ERP code`, text, html };
 }
 
+/** To the admins when somebody asks to delete records. The decision is made in the app, never in the mail. */
+export function requestMail({ company, who, reason, lines, url }) {
+  const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const text = `${who} asks to delete or cancel ${lines.length} record${lines.length === 1 ? '' : 's'}.\n\nReason: ${reason}\n\n${lines.join('\n')}\n\nApprove or reject here: ${url}\n\n${company}`;
+  const button = (label, bg) => `<a href="${esc(url)}" style="display:inline-block;background:${bg};color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;margin-right:10px">${label}</a>`;
+  const html = `<div style="font-family:Arial,sans-serif;font-size:15px;color:#12233d">
+  <p><b>${esc(who)}</b> asks to delete or cancel ${lines.length} record${lines.length === 1 ? '' : 's'}.</p>
+  <p>Reason: <b>${esc(reason)}</b></p>
+  <ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+  <p>${button('Approve', '#0a7d4b')}${button('Reject', '#b3261e')}</p>
+  <p style="color:#536680">Both buttons open the Approvals page in MARCX ERP. You decide there, after signing in.</p>
+  <p style="color:#536680">${esc(company)}</p></div>`;
+  return { subject: `Approval needed: ${who} asks to delete ${lines.length} record${lines.length === 1 ? '' : 's'}`, text, html };
+}
+
 export const maskEmail = (email) => {
   const [user, domain] = String(email).split('@');
   if (!domain) return email;

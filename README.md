@@ -40,7 +40,7 @@ Exports/                                CSV exports
   slot file is also a journal: a save that dies half-way is finished by the next one.
 * **Backups:** every night at 02:00 India time (Vercel cron → `/api/cron/daily`), monthly on the first day of the new
   period and at “Close month”. Settings → Storage & backup lists them, downloads them and runs a restore test.
-* **Do not roll the site back to a version before data version 9**: older code looks for the data in the main folder only.
+* **Do not roll the site back to a version before data version 10**: older code does not know the money accounts.
 * **Older files** (uploaded before this layout) and PDFs of older bills are put in place by `server/arrange.js`: a part at each
   visit and every night, or at once from Settings → Storage & backup.
 * If the server has no storage configured, the site shows a **Connect Google Drive** screen.
@@ -115,6 +115,9 @@ Once the company exists, only a signed-in owner can reconnect (Drive button → 
 ## Notes
 
 * To move data from the old HTML app, export its JSON backup there and use *Drive → Restore backup…* here (owner).
-* Payment screenshots, stickers and Aadhaar photos are read **inside the browser** (Tesseract, files in `/ocr`). Nothing is
-  sent to another service. Only the covered Aadhaar picture is uploaded.
+* Stickers and Aadhaar photos are read **inside the browser** (Tesseract, files in `/ocr`); only the covered Aadhaar picture is
+  uploaded. A payment screenshot is read there too, and a second time by the company's own Google Drive (`POST /api/ocr`; that
+  copy is deleted at once).
+* A bank statement is read in the browser. Its lines are kept with the last bank check of each account, the file itself is not.
+* What changed in Update 1 (26 Dec 2026), with migration and tests: `docs/CHANGES-UPDATE1.md`.
 * What changed in the FINAL prompt, with test checklists: `docs/CHANGES-FINAL.md`. Moving to a database: `docs/DATABASE-PLAN.md`.

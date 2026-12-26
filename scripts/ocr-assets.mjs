@@ -1,5 +1,5 @@
 // Copies the text-reading engine (Tesseract, Apache-2.0) into public/ocr, so payment screenshots and
-// Aadhaar photos are read inside the browser — no picture is ever sent to another service.
+// Aadhaar photos are read inside the browser. (A payment screenshot is also read by the company's own Google Drive.)
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';

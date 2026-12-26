@@ -10,6 +10,7 @@ const DOT = {
   saved: "saved",
   idle: "saved",
   saving: "saving",
+  held: "saving",
   error: "error",
   offline: "error",
   local: "offline",
@@ -19,6 +20,7 @@ const DOT = {
 function label(mode, sync) {
   if (mode === "local") return "This browser";
   if (sync.status === "saving") return "Saving…";
+  if (sync.status === "held") return "Undo?";
   if (sync.status === "error" || sync.status === "offline") return "Not saved";
   return "Backup";
 }
@@ -126,7 +128,9 @@ function DriveDialog({ open, onClose }) {
   const status =
     mode === "local"
       ? "Saved in this browser only"
-      : sync.status === "saving"
+      : sync.status === "held"
+        ? "The last change is saved in a few seconds"
+        : sync.status === "saving"
         ? `Saving ${sync.pending || ""} change${sync.pending === 1 ? "" : "s"}…`
         : sync.status === "error" || sync.status === "offline"
           ? "Changes are waiting to be saved"

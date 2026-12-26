@@ -1,6 +1,7 @@
 import { BellOffIcon, InfoIcon, SirenIcon, TriangleAlertIcon } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { Badge, Button, Card, Empty, PageHeader, cx } from '../components/ui.jsx';
+import { alertPath } from '../nav.js';
 import { useStore } from '../store.jsx';
 const ALERT_LEVELS = {
   crit: ['Urgent', 'crit', SirenIcon, 'bg-neg text-white'],
@@ -8,7 +9,7 @@ const ALERT_LEVELS = {
   info: ['Info', 'info', InfoIcon, 'bg-brand-soft text-brand'],
 };
 export function AlertsPage() {
-  let { alerts: n } = useStore();
+  let { alerts: n, user } = useStore();
   let t = useNavigate();
   return (
     <>
@@ -48,9 +49,11 @@ export function AlertsPage() {
                     </div>
                     <div className="text-[12.5px] text-muted">{e.d}</div>
                   </div>
-                  <Button size="sm" variant="secondary" onClick={() => t(e.go)} className="ml-12 sm:ml-0">
-                    Open
-                  </Button>
+                  {alertPath(user, e) && (
+                    <Button size="sm" variant="secondary" onClick={() => t(alertPath(user, e))} className="ml-12 sm:ml-0">
+                      Open
+                    </Button>
+                  )}
                 </li>
               );
             })}

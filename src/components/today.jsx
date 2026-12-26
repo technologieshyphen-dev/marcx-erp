@@ -7,6 +7,7 @@ import { can, seesCost } from '../lib/access.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { useStore } from '../store.jsx';
 import { AddDocSheet } from './documents.jsx';
+import { AddSerialSheet } from './unitExtras.jsx';
 import { Badge, Button, Card, PromptDialog, cx } from './ui.jsx';
 
 const SHOW = 4;
@@ -46,6 +47,7 @@ export function TodayList({ compact }) {
   const nav = useNavigate();
   const [adding, setAdding] = useState(null);
   const [done, setDone] = useState(null);
+  const [serialFor, setSerialFor] = useState(null);
   const me = user.staffId;
   const mine = c.purchases().filter((p) => p.staff === me && p.contact);
   const goods = (p) => p.lines.map((id) => c.uname(c.U(id))).filter(Boolean).join(', ');
@@ -64,7 +66,8 @@ export function TodayList({ compact }) {
     .stockUnits()
     .filter((u) => u.status === 'in_stock' && c.P(u.pb).staff === me && c.unitAge(u) > S.settings.stockDays)
     .sort((a, b) => c.unitAge(b) - c.unitAge(a));
-  if (compact && ![today, comingPb, need, due, follow, old].some((x) => x.length)) return null;
+  const noSerial = c.serialPending().filter((u) => c.P(u.pb)?.staff === me);
+  if (compact && ![today, comingPb, need, due, follow, old, noSerial].some((x) => x.length)) return null;
   const call = (k) => (
     <a href={`tel:${k.phone}`} aria-label={`Call ${k.name}`} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-brand hover:bg-brand-soft">
       <PhoneIcon className="h-4 w-4" />
@@ -105,7 +108,7 @@ export function TodayList({ compact }) {
               action={
                 <>
                   {call(c.C(p.contact))}
-                  <Button size="sm" icon={CameraIcon} onClick={() => setAdding(bill.length ? { pb: p.id, unit: bill[0].id } : { pb: p.id, contact: p.contact })}>
+                  <Button size="sm" icon={CameraIcon} onClick={() => setAdding(bill.length ? { pb: p.id, unit: bill[0].id } : { pb: p.id, kycOnly: true })}>
                     Add
                   </Button>
                 </>
@@ -113,6 +116,23 @@ export function TodayList({ compact }) {
             />
           ))}
         </Group>
+        {noSerial.length > 0 && (
+          <Group title="Serial number pending" count={noSerial.length} tone="warn" more={() => nav('/stock?f=noserial')}>
+            {noSerial.slice(0, SHOW).map((u) => (
+              <Row
+                key={u.id}
+                title={c.uname(u)}
+                sub={`${u.serial} · ${u.noSerial.reason}`}
+                onClick={() => nav(`/stock?unit=${encodeURIComponent(u.id)}`)}
+                action={
+                  <Button size="sm" onClick={() => setSerialFor(u)}>
+                    Add serial
+                  </Button>
+                }
+              />
+            ))}
+          </Group>
+        )}
         <Group title="Payments due to sellers" count={due.length} tone="neg" empty="Every seller is paid." more={() => nav('/purchases?f=due')}>
           {due.slice(0, SHOW).map((p) => (
             <Row key={p.id} title={c.C(p.contact).name} sub={`${p.id} · ${fmtDate(p.date)}`} right={inr(c.pbDue(p))} onClick={() => open(p)} action={call(c.C(p.contact))} />
@@ -141,6 +161,7 @@ export function TodayList({ compact }) {
           ))}
         </Group>
       </div>
+      {serialFor && <AddSerialSheet unit={serialFor} onClose={() => setSerialFor(null)} />}
       {adding && <AddDocSheet {...adding} onClose={() => setAdding(null)} />}
       <PromptDialog open={!!done} onClose={() => setDone(null)} title="Mark done" label="Result" okText="Done" onOk={(result) => act((s) => closeFollowup(s, { id: done.id, result }, user), { action: 'Follow-up done', ref: c.C(done.party).name, detail: result }, 'Done') && setDone(null)} />
     </Card>

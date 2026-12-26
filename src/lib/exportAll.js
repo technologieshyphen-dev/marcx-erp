@@ -29,7 +29,7 @@ export function buildSheets(c, S, f) {
     {
       name: 'Purchases',
       rows: [
-        ['Bill', 'Date', 'Seller', 'Phone', 'Bought by', 'Team', 'Items', 'Bill value', 'Returns', 'Net', 'Paid', 'Due', 'Status', 'Price range'],
+        ['Bill', 'Date', 'Seller', 'Phone', 'Bought by', 'Team', 'Items', 'Bill value', 'Returns', 'Net', 'Paid', 'Due', 'Status', 'Price range', 'Remarks'],
         ...purchases.map((p) => [
           p.id,
           p.date,
@@ -45,13 +45,14 @@ export function buildSheets(c, S, f) {
           c.pbDue(p),
           p.status,
           p.range?.over?.length ? `Above max · ${p.range.status}` : p.range?.below?.length ? 'Below min' : '',
+          p.remark || '',
         ]),
       ],
     },
     {
       name: 'Sales',
       rows: [
-        ['Invoice', 'Date', 'Type', 'Buyer', 'GSTIN', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST', 'Received', 'Due', 'Stage', 'Payment'],
+        ['Invoice', 'Date', 'Type', 'Buyer', 'GSTIN', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST', 'Received', 'Due', 'Stage', 'Payment', 'Remarks'],
         ...sales.map((s) => {
           const st = c.saleState(s);
           return [
@@ -71,6 +72,7 @@ export function buildSheets(c, S, f) {
             st.due,
             st.stage,
             st.pay,
+            s.remark || '',
           ];
         }),
       ],
@@ -124,10 +126,10 @@ export function buildSheets(c, S, f) {
     {
       name: 'Receipts',
       rows: [
-        ['Receipt', 'Date', 'Dealer', 'Phone', 'Amount', 'How', 'App / bank', 'UTR / transaction ID', 'Paid by', 'Set against', 'Screenshot', 'Status'],
+        ['Receipt', 'Date', 'Dealer', 'Phone', 'Amount', 'How', 'Received in', 'App / bank', 'UTR / transaction ID', 'Paid by', 'Set against', 'Screenshot', 'Amount checked by', 'Status', 'Remarks'],
         ...(S.receipts || [])
           .filter((r) => inRange(r.date) && (!f.party || r.contact === f.party))
-          .map((r) => [r.id, r.date, party(r.contact).name, party(r.contact).phone, r.amount, r.mode, r.app || '', r.utr || '', r.payer || (r.payers || []).map((p) => p.name).join(', '), S.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled').map((p) => p.doc || 'Advance').join(', '), r.shot?.id ? 'yes' : '', r.status === 'cancelled' ? 'Void' : 'OK']),
+          .map((r) => [r.id, r.date, party(r.contact).name, party(r.contact).phone, r.amount, r.mode, c.acctOf(r), r.app || '', r.utr || '', r.payer || (r.payers || []).map((p) => p.name).join(', '), S.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled').map((p) => p.doc || 'Advance').join(', '), r.shot?.id ? 'yes' : '', r.checkedBy || '', r.status === 'cancelled' ? 'Void' : 'OK', r.remark || '']),
       ],
     },
     {
@@ -140,8 +142,8 @@ export function buildSheets(c, S, f) {
     {
       name: 'Payments',
       rows: [
-        ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Ref', 'Amount', 'Status'],
-        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), p.doc || '', party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
+        ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Account', 'Ref', 'Amount', 'Status'],
+        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), p.doc || '', party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {
@@ -151,8 +153,8 @@ export function buildSheets(c, S, f) {
     {
       name: 'Expenses',
       rows: [
-        ['Date', 'Category', 'Description', 'Mode', 'Amount', 'Spent by', 'Out of profit', 'Status', 'Bill photo'],
-        ...exp.map((x) => [x.date, x.cat, x.desc, x.mode, x.amount, x.spentBy ? c.staffName(x.spentBy) : '', x.exclude ? 'yes' : '', x.status || 'ok', x.bill?.link || '']),
+        ['Date', 'Category', 'Description', 'Mode', 'Paid from', 'Amount', 'Spent by', 'Out of profit', 'Status', 'Bill photo'],
+        ...exp.map((x) => [x.date, x.cat, x.desc, x.mode, c.acctOf(x), x.amount, x.spentBy ? c.staffName(x.spentBy) : '', x.exclude ? 'yes' : '', x.status || 'ok', x.bill?.link || '']),
       ],
     },
     {
@@ -186,12 +188,12 @@ export function buildSheets(c, S, f) {
     {
       name: 'Payroll',
       rows: [
-        ['Period', 'Staff', 'Basic + allowance', 'Incentive', 'Leave deduction', 'Gross', 'Advances', 'Net', 'Paid', 'Balance', 'Status'],
+        ['Period', 'Staff', 'Working days', 'Present', 'Leave', 'Basic + allowance', 'Incentive', 'Added', 'Leave deduction', 'Advance deduction', 'Deducted', 'Net', 'Paid', 'Paid from', 'Balance', 'Sheet', 'Status', 'Remarks'],
         ...periods.flatMap((p) =>
           c
             .payroll(p)
             .filter((l) => !f.staff || l.st.id === f.staff)
-            .map((l) => [p, l.st.name, l.sal.basic + l.sal.allow, l.inc, l.leaveDed, l.gross, l.deduct, l.net, l.paid, l.balance, l.status])
+            .map((l) => [p, l.st.name, l.workDays, l.present, l.leaveDays, l.sal.basic + l.sal.allow + (l.sal.other || 0), l.inc, l.plus, l.leaveDed, l.deduct, l.minus, l.net, l.paid, [...new Set((S.salPay || []).filter((x) => x.staff === l.st.id && x.period === p).map((x) => c.acctOf(x)))].join(', '), l.balance, l.state, l.status, [l.plusNote, l.minusNote, l.sheet?.note].filter(Boolean).join(' · ')])
         ),
       ],
     },

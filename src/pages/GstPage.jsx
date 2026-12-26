@@ -20,6 +20,7 @@ import { maskId } from '../lib/kyc.js';
 import { periodName } from '../lib/periods.js';
 import { useState } from 'react';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 const hsnLabel = (e) => CATEGORIES.find((t) => t.hsn === e)?.label || e;
 const pad = (n) => String(n).padStart(2, '0');
 const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -44,6 +45,7 @@ function gstPeriods(cycle, first) {
   return out.filter((p, i) => i === 0 || !first || p.end >= first);
 }
 export function GstPage() {
+  const openRef = useOpenRef();
   let { c: e, S } = useStore();
   let cycle = S.settings.gstCycle === 'quarterly' ? 'quarterly' : 'monthly';
   let periods = gstPeriods(cycle, S.settings.openingDate);
@@ -362,6 +364,7 @@ export function GstPage() {
             <DataTable
             exportName="gstr-1"
               rows={l}
+              onRow={(x) => openRef(x.id)}
               columns={[
                 {
                   key: 'id',
@@ -441,6 +444,7 @@ export function GstPage() {
             <DataTable
             exportName="credit-debit-notes"
               rows={d}
+              onRow={(x) => openRef(x.id)}
               empty="No notes this period"
               columns={[
                 {
@@ -537,6 +541,7 @@ export function GstPage() {
             <DataTable
             exportName="documents-issued"
               rows={docsIssued}
+              onRow={(x) => openRef(x.to, x.from)}
               empty="No documents in this period"
               columns={[
                 { key: 'id', label: 'Series', mobile: 'title', render: (x) => <b>{x.id}</b> },
@@ -562,6 +567,7 @@ export function GstPage() {
               <DataTable
             exportName="sales-register"
                 dense
+                onRow={(x) => openRef(x.id)}
                 rows={a}
                 columns={[
                   {
@@ -602,6 +608,7 @@ export function GstPage() {
               <DataTable
             exportName="purchase-register"
                 dense
+                onRow={(x) => openRef(x.id)}
                 rows={m}
                 columns={[
                   {

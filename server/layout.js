@@ -8,8 +8,10 @@
 //       Receipts/PR-26-27-0001 - Anil/        payment screenshots, receipt PDF
 //       Returns/SR-26-27-0001 - Anil/         credit / debit note PDF
 //       Expenses/                             expense bills
+//       Documents/Anil 9000000000/            files of a customer that belong to no bill
 //       Backup/                               monthly Excel + JSON zip
 //     KYC (private)/Seller 9000000000 - Anil/ masked Aadhaar, PAN
+//     Staff/Nimisha/                          photo of the staff member
 //     Backups/Daily/                          last 30 days
 //     Backups/Before the start 2026-12-23/    the trial entries: backup, Excel and their files
 //
@@ -36,11 +38,12 @@ export const DAILY = [...BACKUPS, { name: 'Daily', key: 'backups-daily' }];
 export const RESTORE_TEST = [...BACKUPS, { name: 'Restore test', key: 'backups-test' }];
 /** What was entered before the real business started (server/start.js). */
 export const archiveFolder = (day) => [...BACKUPS, { name: `Before the start ${day}`, key: `archive:${day}` }];
+export const resetFolder = (day, time) => [...BACKUPS, { name: `Before the reset ${day} ${time}`, key: `archive:${day}-${time}` }];
 export const ARCHIVE_ROLES = ['periods', 'kyc', 'exports'];
 const PERIODS = { name: 'Periods', key: 'periods' };
 const KYC = { name: 'KYC (private)', key: 'kyc' };
 
-export const CATEGORIES = ['Purchases', 'Sales', 'Receipts', 'Returns', 'Expenses', 'Backup'];
+export const CATEGORIES = ['Purchases', 'Sales', 'Receipts', 'Returns', 'Expenses', 'Documents', 'Backup'];
 
 export const rulesOf = (state) => state?.settings?.periodRules || DEFAULT_PERIOD_RULES;
 
@@ -65,5 +68,11 @@ export const receiptFolder = (state, rec) => docFolder(state, 'Receipts', rec, r
 export const returnFolder = (state, note, contact) => docFolder(state, 'Returns', note, contact);
 /** Screenshots waiting for "Confirm received" sit in the month's Receipts folder. */
 export const receiptsInbox = (state, date) => categoryFolder(periodOf(date, rulesOf(state)), 'Receipts', rulesOf(state));
+export const categoryDocs = (state, contact, date) => {
+  const rules = rulesOf(state);
+  const period = periodOf(date, rules);
+  return [...categoryFolder(period, 'Documents', rules), { name: clean(`${contact.name} ${contact.phone || ''}`), key: `docs:${contact.id}:${period}` }];
+};
 export const expenseFolder = (state, date) => categoryFolder(periodOf(date, rulesOf(state)), 'Expenses', rulesOf(state));
+export const staffFolder = (name, id) => [{ name: 'Staff', key: 'staff' }, { name: clean(name), key: `staff:${id}` }];
 export const kycFolder = (contact) => [KYC, { name: clean(`Seller ${contact.phone || contact.id} - ${contact.name}`), key: `kyc:${contact.id}` }];

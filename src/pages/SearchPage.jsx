@@ -1,4 +1,4 @@
-import { ArrowLeftRightIcon, BoxesIcon, ReceiptIcon, ShoppingCartIcon, UsersIcon } from 'lucide-react';
+import { ArrowLeftRightIcon, BoxesIcon, HandCoinsIcon, ReceiptIcon, ShoppingCartIcon, UsersIcon } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { UnitStatus } from '../components/status.jsx';
 import { Card, Empty, PageHeader } from '../components/ui.jsx';
@@ -12,12 +12,13 @@ export function SearchPage() {
   let t = e.get('q') || '';
   let { c, S, user } = useStore();
   let a = useNavigate();
+  let rem = (e) => (e.remark ? ` · ${e.remark.split('\n').join(', ').slice(0, 60)}` : '');
   let o = [
     can(user, 'stock') && [
       'Stock units',
       BoxesIcon,
       S.units
-        .filter((e) => textMatch(t, [e.id, e.serial, c.uname(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
+        .filter((e) => textMatch(t, [e.id, e.serial, e.tempId, c.uname(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
         .map((e) => {
           let ob = c.originalBill(e);
           return {
@@ -39,20 +40,20 @@ export function SearchPage() {
           t: e.name,
           s: `${e.phone} · ${e.place}`,
           r: e.types.join(', '),
-          go: '/contacts',
+          go: `/party/${e.id}`,
         })),
     ],
     can(user, 'purchases') && [
       'Purchase bills',
       ShoppingCartIcon,
       S.purchases
-        .filter((e) => textMatch(t, [e.id, c.C(e.contact).name, c.C(e.contact).phone]))
+        .filter((e) => textMatch(t, [e.id, c.C(e.contact).name, c.C(e.contact).phone, e.remark, e.notes]))
         .map((e) => ({
           k: e.id,
           t: e.id,
-          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}`,
-          r: inr(e.total),
-          go: `/purchases?open=${e.id}`,
+          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}${rem(e)}`,
+          r: e.total == null ? '' : inr(e.total),
+          go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })),
     ],
     can(user, 'sales') && [
@@ -64,28 +65,40 @@ export function SearchPage() {
             e.id,
             c.C(e.contact).name,
             c.C(e.contact).phone,
-            ...e.lines.map((e) => c.U(e.unit).serial),
+            e.remark,
+            e.challanRemark,
+            e.challan,
+            e.notes,
+            ...e.lines.map((e) => c.U(e.unit)?.serial),
           ])
         )
         .map((e) => ({
           k: e.id,
           t: e.id,
-          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}`,
+          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}${rem(e)}`,
           r: inr(c.saleTotal(e)),
-          go: `/sales?open=${e.id}`,
+          go: `/sales?open=${encodeURIComponent(e.id)}`,
         })),
+    ],
+    can(user, 'receipts') && [
+      'Dealer receipts',
+      HandCoinsIcon,
+      (S.receipts || [])
+        .filter((e) => textMatch(t, [e.id, c.C(e.contact).name, e.utr, e.payer, e.note, e.remark]))
+        .map((e) => ({ k: e.id, t: e.id, s: `${fmtDate(e.date)} · ${c.C(e.contact).name}${rem(e)}`, r: inr(e.amount), go: `/receipts?open=${encodeURIComponent(e.id)}` })),
     ],
     can(user, 'payments') && [
       'Payments',
       ArrowLeftRightIcon,
       S.pay
         .filter((e) => textMatch(t, [e.id, e.ref, e.doc]))
+        .filter((e) => e.doc)
         .map((e) => ({
           k: e.id,
           t: e.id,
           s: `${fmtDate(e.date)} · against ${e.doc}`,
           r: inr(e.amount),
-          go: (e.kind === 'in' ? '/sales?open=' : '/purchases?open=') + e.doc,
+          go: (c.SL(e.doc) ? '/sales?open=' : '/purchases?open=') + encodeURIComponent(e.doc),
         })),
     ],
   ]
@@ -93,7 +106,7 @@ export function SearchPage() {
     .filter((e) => e[2].length);
   return (
     <>
-      <PageHeader title={`Results for “${t}”`} sub="IMEI, serial, phone, name or bill number" />
+      <PageHeader title={`Results for “${t}”`} sub="IMEI, serial, phone, name, bill number or remark" />
       {!o.length && <Empty text="Nothing found. Try the last 4–6 digits of an IMEI or a phone number." />}
       {o.map(([e, t, n]) => (
         <Card key={e} title={`${e} · ${n.length}`} icon={t}>

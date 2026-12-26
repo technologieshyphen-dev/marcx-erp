@@ -4,6 +4,7 @@ import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
+import { payVia } from './money.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 const assert = (e, t) => {
   if (!e) {
@@ -154,6 +155,22 @@ export function setBrandCode(e, t, n) {
   };
 }
 /** Units that left us for good (bill cancelled, sent back to the seller): the same item may be entered again. */
+export const MAX_REMARK = 300;
+/** Remarks as saved on a bill: the text and whether it is printed. */
+export function remarkOf(t, field = 'remark') {
+  if (t[field] == null) return {};
+  let text = String(t[field]).replace(/\r/g, '').trim();
+  assert(text.length <= MAX_REMARK, `Remarks can have ${MAX_REMARK} letters at most`);
+  return { [field]: text, [`${field}Print`]: t[`${field}Print`] !== false };
+}
+/** Changes the remark of a saved bill, voucher, challan or receipt. It never changes money, so no approval; it is logged. */
+export function setRemark(e, { collection, id, field = 'remark', remark, print }) {
+  assert(['purchases', 'sales', 'receipts'].includes(collection) && ['remark', 'challanRemark'].includes(field), 'Not possible here');
+  let r = byId(e[collection], id);
+  assert(r && r.status !== 'cancelled', 'Not found or cancelled');
+  Object.assign(r, remarkOf({ [field]: remark, [`${field}Print`]: print }, field));
+  return id;
+}
 const GONE = ['returned', 'sent_back'];
 
 /** Does this purchase need the seller's ID photo? → { need, level }. Rule: Settings → "Seller ID required above ₹". */
@@ -161,6 +178,31 @@ export function kycNeed(e, contactId, total, newFiles = []) {
   let level = newFiles.some((f) => isKycType(f.type)) ? 'files' : kycLevel(e, contactId);
   let above = +e.settings.kycAbove || 0;
   return { need: total > above && level !== 'files', level, above };
+}
+/** Temporary number of a unit whose serial cannot be read: MX-26-0001. */
+export function nextTempId(e, date) {
+  let r = `MX-${String(date || TODAY).slice(2, 4)}`;
+  let id;
+  do {
+    e.n[r] = (e.n[r] || 0) + 1;
+    id = `${r}-${String(e.n[r]).padStart(4, '0')}`;
+  } while (e.units.some((u) => String(u.serial).toUpperCase() === id));
+  return id;
+}
+/** The serial is found later: it takes the place of the temporary number. Free while the unit is unsold, always logged. */
+export function addSerial(e, { unit, serial, approvedBy }, user) {
+  let u = byId(e.units, unit);
+  assert(u, 'Unit not found');
+  assert(u.noSerial, `${u.serial} already has its serial number — correct it from the purchase bill`);
+  assert(u.status !== 'sold' || approvedBy, 'This unit is already sold — an admin must approve the serial number');
+  let v = String(serial || '').trim().toUpperCase();
+  assert(v, 'Type or scan the serial number');
+  assert(!/^MX-\d{2}-\d{4,}$/.test(v), 'That is a temporary number — type the serial on the machine');
+  let twin = e.units.find((x) => x.id !== u.id && String(x.serial).toUpperCase() === v && !GONE.includes(x.status));
+  assert(!twin, `Serial / IMEI ${v} is already in the system (${twin?.pb})`);
+  Object.assign(u, { tempId: u.serial, serial: v, serialAdded: { at: new Date().toISOString(), by: user?.name || approvedBy || '', reason: u.noSerial.reason } });
+  delete u.noSerial;
+  return u.id;
 }
 export function createPurchase(e, t, n) {
   assert(t.date, 'Date is required');
@@ -172,15 +214,18 @@ export function createPurchase(e, t, n) {
     let r = String(t.serial || '')
       .trim()
       .toUpperCase();
-    assert(r, `Item ${n + 1}: serial / IMEI is required`);
-    assert(!i.has(r), `Item ${n + 1}: serial ${r} is entered twice`);
+    if (t.noSerial) {
+      assert(String(t.noSerialReason || '').trim().length >= 3, `Item ${n + 1}: write why there is no serial number (e.g. sticker removed)`);
+      r = '';
+    } else assert(r, `Item ${n + 1}: type the serial / IMEI, or tick “No serial number”`);
+    assert(!r || !i.has(r), `Item ${n + 1}: serial ${r} is entered twice`);
     assert(
-      !e.units.some((e) => e.serial.toUpperCase() === r && !GONE.includes(e.status)),
+      !r || !e.units.some((e) => e.serial.toUpperCase() === r && !GONE.includes(e.status)),
       `Serial / IMEI ${r} is already in the system — duplicate refused`
     );
     assert(t.item || (t.brand && t.model), `Item ${n + 1}: choose an SKU or type brand and model`);
     assert(+t.price > 0, `Item ${n + 1}: enter the agreed price`);
-    i.add(r);
+    if (r) i.add(r);
   });
   let a = t.lines.reduce((e, t) => e + +t.price, 0);
   let o = +t.payNow || 0;
@@ -190,6 +235,7 @@ export function createPurchase(e, t, n) {
   assert(!kyc.need || t.byAdmin || kycReason.length >= 4, `Seller ID photo is needed${kyc.above ? ` for purchases above ${inr(kyc.above)}` : ''} — add Aadhaar / PAN in step 5, or write why it is missing`);
   let s = nextDocNo(e, 'PB', t.date);
   let c = t.goods === 'received';
+  let billDate = t.date;
   let l = t.lines.map((t) => {
     let t_item = t.item;
     if (!t_item) {
@@ -205,14 +251,15 @@ export function createPurchase(e, t, n) {
     }
     let r = byId(e.items, t_item);
     let i = {
-      id: nextDocNo(e, 'U', t.date), // stock number, printed on the label: U/26-27/0001
+      id: nextDocNo(e, 'U', billDate), // stock number, printed on the label: U/26-27/0001
       item: r.id,
       sku: r.sku,
       cat: r.cat,
       brand: r.brand,
       model: r.model,
       hsn: r.hsn,
-      serial: String(t.serial).trim().toUpperCase(),
+      serial: t.noSerial ? nextTempId(e, billDate) : String(t.serial).trim().toUpperCase(),
+      ...(t.noSerial ? { noSerial: { reason: String(t.noSerialReason).trim(), by: n || '', at: new Date().toISOString() } } : {}),
       cond: t.cond,
       price: +t.price,
       status: c ? 'in_stock' : 'incoming',
@@ -252,6 +299,7 @@ export function createPurchase(e, t, n) {
     status: c ? 'received' : 'ordered',
     receivedOn: c ? t.date : '',
     notes: t.notes || '',
+    ...remarkOf(t),
     by: n,
     ...(kyc.need ? { kycSkip: { reason: kycReason || 'Allowed by an admin', by: n } } : {}),
     ...(checks.length
@@ -272,7 +320,7 @@ export function createPurchase(e, t, n) {
       doc: s,
       date: t.date,
       amount: o,
-      mode: t.mode,
+      ...payVia(e, t),
       ref: t.ref || '',
     });
   }
@@ -307,9 +355,10 @@ function assertNewUtr(e, utr, exceptId) {
   let twin = findUtr(e, utr, exceptId);
   assert(!twin, `This payment is already entered on ${twin?.rcpt || twin?.id}`);
 }
-export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
+export function recordPayment(e, { kind, doc, amount, mode, acct, ref, date }) {
   amount = Number(amount);
   assert(amount > 0, 'Enter an amount');
+  ({ mode, acct } = payVia(e, { mode, acct }));
   let s = createEngine(e);
   if (kind === 'out') {
     let s = byId(e.purchases, doc);
@@ -322,6 +371,7 @@ export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
       date: date || TODAY,
       amount: amount,
       mode: mode,
+      acct,
       ref: ref || '',
     });
   } else {
@@ -339,10 +389,11 @@ export function recordPayment(e, { kind, doc, amount, mode, ref, date }) {
       date: date || TODAY,
       amount: amount,
       mode: mode,
+      acct,
       ref: ref || '',
       ...(mode !== 'Cash' && refKey(ref).length >= 6 ? { utr: ref } : {}),
     });
-    (e.receipts ||= []).push({ id: l, date: date || TODAY, contact: c.contact, amount, mode, alloc: 'invoice', payers: [], utr: mode !== 'Cash' ? ref || '' : '', note: '', status: 'ok' });
+    (e.receipts ||= []).push({ id: l, date: date || TODAY, contact: c.contact, amount, mode, acct, alloc: 'invoice', payers: [], utr: mode !== 'Cash' ? ref || '' : '', note: '', status: 'ok' });
   }
   return e.pay.at(-1).id;
 }
@@ -388,7 +439,7 @@ export function createProforma(e, t) {
     contact: n,
     tax: t.tax,
     lines: saleLines(t),
-    note: t.note || '',
+    note: t.note || t.remark || '',
   };
   if (t.id) {
     let n = byId(e.proformas, t.id);
@@ -420,6 +471,7 @@ export function convertProforma(e, t, n, r = TODAY, opts = {}) {
       exp: 0,
       comm: 0,
       notes: `From ${i.id}`,
+      remark: i.note || '',
       byAdmin: opts.byAdmin,
       floorReason: opts.floorReason,
       billOverride: opts.billOverride,
@@ -429,6 +481,11 @@ export function convertProforma(e, t, n, r = TODAY, opts = {}) {
   i.status = 'converted';
   i.invoice = a;
   return a;
+}
+/** Delivery, packing and commission written on an invoice are paid out of one account. */
+function saleExpVia(e, t) {
+  let v = payVia(e, { acct: t.expAcct, mode: t.expMode || 'Cash' });
+  return { expAcct: v.acct, expMode: v.mode };
 }
 /** Number series of a Normal bill. The CA decides; BOS/ stays until it is changed in Settings. */
 export const NORMAL_SERIES = ['BOS', 'NB', 'CM', 'SB'];
@@ -458,6 +515,7 @@ export function createSale(e, t, n) {
     ...(low.length ? { floor: { reason: floorReason, approvedBy: t.floorApprovedBy || n, lines: low.map((x) => ({ unit: x.unit, floor: x.floor, price: x.price })) } } : {}),
     exp: +t.exp || 0,
     comm: +t.comm || 0,
+    ...(+t.exp > 0 || +t.comm > 0 ? saleExpVia(e, t) : {}),
     tax: t.tax,
     status: 'confirmed',
     locked: true,
@@ -465,6 +523,7 @@ export function createSale(e, t, n) {
     deliveredOn: '',
     by: n,
     notes: t.notes || '',
+    ...remarkOf(t),
   };
   let o = a.lines.reduce((e, t) => e + t.price, 0);
   assert((+t.recvNow || 0) <= o + 0.5, 'Received now cannot be more than the invoice total');
@@ -476,6 +535,8 @@ export function createSale(e, t, n) {
     n.dealer = n.dealer || '';
   });
   if (+t.recvNow > 0) {
+    let via = payVia(e, t);
+    t = { ...t, ...via };
     if (t.mode !== 'Cash') assertNewUtr(e, t.ref);
     let n = nextDocNo(e, 'PR', t.date);
     e.pay.push({
@@ -486,11 +547,11 @@ export function createSale(e, t, n) {
       contact: r,
       date: t.date,
       amount: +t.recvNow,
-      mode: t.mode,
+      ...via,
       ref: t.ref || '',
       ...(t.mode !== 'Cash' && refKey(t.ref).length >= 6 ? { utr: t.ref } : {}),
     });
-    (e.receipts ||= []).push({ id: n, date: t.date, contact: r, amount: +t.recvNow, mode: t.mode, alloc: 'invoice', payers: [], utr: t.mode !== 'Cash' ? t.ref || '' : '', note: '', status: 'ok' });
+    (e.receipts ||= []).push({ id: n, date: t.date, contact: r, amount: +t.recvNow, ...via, alloc: 'invoice', payers: [], utr: t.mode !== 'Cash' ? t.ref || '' : '', note: '', status: 'ok' });
   }
   if (t.useAdvance !== false) {
     applyAdvance(e, i);
@@ -505,12 +566,13 @@ export function createSale(e, t, n) {
   }
   return i;
 }
-export function shipSale(e, t, n = TODAY) {
+export function shipSale(e, t, n = TODAY, more = {}) {
   let r = byId(e.sales, t);
   assert(r.status === 'confirmed', 'Only confirmed sales can be shipped');
   r.status = 'shipped';
   r.shippedOn = n;
   r.challan = nextDocNo(e, 'DC', n);
+  Object.assign(r, remarkOf(more, 'challanRemark'));
 }
 export function deliverSale(e, t, n = TODAY) {
   let r = byId(e.sales, t);
@@ -605,12 +667,24 @@ export function setLineHold(e, t, n, r, i = '') {
   a.hold = !!r;
   a.holdNote = r ? i : '';
 }
+/** Big amounts read from a screenshot are typed a second time. */
+export const needsRetype = (e, amount) => amount >= (+e.settings.retypeAbove || 50000);
+/** What the reader saw and what was saved: kept on the receipt and in the audit log, so the reader can be improved. */
+export const readingLog = (read, t) => {
+  if (!read) return '';
+  let show = (v) => (v ? String(v) : 'nothing');
+  let was = [['amount', read.amount ? inr(read.amount) : '', inr(+t.amount)], ['UTR', read.utr, t.utr], ['date', read.date, t.date], ['payer', read.payer, t.payer]];
+  let fixed = was.filter(([, a, b]) => String(a || '').toUpperCase() !== String(b || '').toUpperCase() && (a || b)).map(([k, a, b]) => `${k}: read ${show(a)}, saved ${show(b)}`);
+  return `Screenshot read: ${show(was[0][1])} (${read.conf?.amount || 0}% sure)${fixed.length ? ` · corrected ${fixed.join(' · ')}` : ' · nothing corrected'}`;
+};
 const RECEIPT_FIELDS = (t) => ({
+  ...(t.read ? { read: { amount: +t.read.amount || 0, utr: t.read.utr || '', date: t.read.date || '', payer: t.read.payer || '', conf: t.read.conf || {} }, checkedBy: t.checkedBy || '' } : {}),
   utr: String(t.utr || '').trim(),
   payer: String(t.payer || '').trim(),
   app: String(t.app || '').trim(),
   time: t.time || '',
   note: String(t.note || '').trim(),
+  ...remarkOf(t),
   ...(t.shot?.id ? { shot: { id: t.shot.id, name: t.shot.name || '', mime: t.shot.mime || '' } } : {}),
 });
 /** Splits a receipt over what is due: oldest first, chosen invoices, or chosen units (serials). */
@@ -658,7 +732,7 @@ export function allocateReceipt(e, t) {
 function postReceipt(e, id, t, payers, round = 0) {
   let { rows, advance } = allocateReceipt(e, t);
   let mark = round ? `-E${round}` : '';
-  let base = { rcpt: id, kind: 'in', contact: t.contact, date: t.date, mode: t.mode, payers };
+  let base = { rcpt: id, kind: 'in', contact: t.contact, date: t.date, mode: t.mode, acct: t.acct || '', payers };
   let ref = String(t.utr || t.ref || '').trim();
   rows.forEach((n, i) => e.pay.push({ ...base, id: id + mark + (i ? `-${i + 1}` : ''), doc: n.doc, amount: n.amount, ref, ...(t.utr ? { utr: String(t.utr).trim() } : {}), ...(n.units ? { units: n.units } : {}) }));
   if (advance) e.pay.push({ ...base, id: `${id}${mark}-ADV`, doc: '', amount: advance, ref: ref ? `${ref} · advance` : 'Advance (not allocated)', ...(t.utr ? { utr: String(t.utr).trim() } : {}) });
@@ -668,6 +742,9 @@ export function recordDealerReceipt(e, t) {
   assert(byId(e.contacts, t.contact), 'Dealer not found');
   let amount = r2(+t.amount);
   assert(amount > 0, 'Enter the amount received');
+  // A screenshot is read by a machine: nobody's money is posted before a person has compared the amount.
+  assert(!t.shot || t.amountChecked, 'Look at the screenshot and tick “Amount checked”');
+  assert(!t.shot || !needsRetype(e, amount) || r2(+t.amountAgain) === amount, `Type the amount again — it is ${inr(+e.settings.retypeAbove || 50000)} or more`);
   let payers = (t.payers || [])
     .filter((p) => String(p.name || '').trim() && +p.amount > 0)
     .map((p) => ({ name: p.name.trim(), amount: +p.amount, ref: p.ref || '' }));
@@ -678,9 +755,10 @@ export function recordDealerReceipt(e, t) {
   payers.forEach((p) => p.ref && assertNewUtr(e, p.ref));
   let date = t.date || TODAY;
   assert(date <= TODAY, 'The payment date is in the future');
+  t = { ...t, ...payVia(e, t) };
   let id = nextDocNo(e, 'PR', date);
   postReceipt(e, id, { ...t, amount, date }, payers);
-  (e.receipts ||= []).push({ id, date, contact: t.contact, amount, mode: t.mode, alloc: t.alloc || 'fifo', payers, ...RECEIPT_FIELDS(t), status: 'ok' });
+  (e.receipts ||= []).push({ id, date, contact: t.contact, amount, mode: t.mode, acct: t.acct, alloc: t.alloc || 'fifo', payers, ...RECEIPT_FIELDS(t), status: 'ok' });
   return id;
 }
 
@@ -696,21 +774,22 @@ export function editReceipt(e, t) {
   if (t.utr) assertNewUtr(e, t.utr, r.id);
   let round = (r.history || []).length + 1;
   let money = Math.abs(amount - r.amount) > 0.005 || (t.contact && t.contact !== r.contact) || (t.alloc && t.alloc !== r.alloc) || t.manual || t.units;
-  r.history = [...(r.history || []), { at: new Date().toISOString(), amount: r.amount, date: r.date, mode: r.mode, utr: r.utr || '', contact: r.contact, reason: String(t.reason).trim() }];
+  r.history = [...(r.history || []), { at: new Date().toISOString(), amount: r.amount, date: r.date, mode: r.mode, acct: r.acct || '', utr: r.utr || '', contact: r.contact, reason: String(t.reason).trim() }];
+  let via = t.acct || t.mode ? payVia(e, { acct: t.acct || (t.mode === r.mode ? r.acct : ''), mode: t.mode || r.mode }) : { acct: r.acct || '', mode: r.mode };
   let live = e.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled');
   // Same way of splitting as before; a split by hand cannot be kept when the amount changes, so oldest first.
   let units = t.units || live.flatMap((p) => p.units || []);
   let alloc = t.alloc || r.alloc || 'fifo';
   if (alloc === 'units' && !units.length) alloc = 'fifo';
   if (alloc === 'manual' && !t.manual) alloc = 'fifo';
-  let next = { ...r, ...t, id: r.id, amount, date, units, mode: t.mode || r.mode, contact: t.contact || r.contact, alloc, utr: t.utr ?? r.utr ?? '' };
+  let next = { ...r, ...t, id: r.id, amount, date, units, ...via, contact: t.contact || r.contact, alloc, utr: t.utr ?? r.utr ?? '' };
   if (money) {
     live.forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: `Receipt corrected: ${String(t.reason).trim()}` }));
     postReceipt(e, r.id, next, r.payers?.length === 1 ? [{ ...r.payers[0], amount }] : [], round);
   } else {
-    live.forEach((p) => Object.assign(p, { date, mode: next.mode, ref: next.utr || p.ref, ...(next.utr ? { utr: next.utr } : {}) }));
+    live.forEach((p) => Object.assign(p, { date, mode: next.mode, acct: next.acct, ref: next.utr || p.ref, ...(next.utr ? { utr: next.utr } : {}) }));
   }
-  Object.assign(r, { date, amount, mode: next.mode, contact: next.contact, alloc: next.alloc, utr: next.utr, payer: t.payer ?? r.payer ?? '', app: t.app ?? r.app ?? '', note: t.note ?? r.note ?? '' });
+  Object.assign(r, { date, amount, mode: next.mode, acct: next.acct, contact: next.contact, alloc: next.alloc, utr: next.utr, payer: t.payer ?? r.payer ?? '', app: t.app ?? r.app ?? '', note: t.note ?? r.note ?? '', ...remarkOf(t) });
   return r.id;
 }
 
@@ -746,7 +825,7 @@ export function addExpense(e, t) {
     date: t.date,
     cat: t.cat,
     desc: (t.desc || '').trim() || t.cat,
-    mode: t.mode,
+    ...payVia(e, t),
     amount: +t.amount,
     exclude: !!t.exclude,
     remarks: (t.remarks || '').trim(),
@@ -768,11 +847,11 @@ export function addCredit(e, t) {
     amount: +t.amount,
     returns: [],
     note: t.note || '',
-    mode: t.mode || 'Cash',
+    ...payVia(e, t),
   });
   return n;
 }
-export function addCreditReturn(e, t, n, r = TODAY) {
+export function addCreditReturn(e, t, n, r = TODAY, via = {}) {
   let i = byId(e.credits, t);
   assert(i, 'Credit not found');
   let a = i.amount - i.returns.reduce((e, t) => e + t.amount, 0);
@@ -780,7 +859,7 @@ export function addCreditReturn(e, t, n, r = TODAY) {
   i.returns.push({
     date: r,
     amount: Number(n),
-    mode: 'Cash',
+    ...payVia(e, via),
   });
 }
 export function addAdvance(e, t) {
@@ -792,7 +871,7 @@ export function addAdvance(e, t) {
     staff: t.staff,
     date: t.date || TODAY,
     amount: +t.amount,
-    mode: t.mode || 'Cash',
+    ...payVia(e, t),
     periodOverride: checkPeriodOverride(e, t.periodOverride),
     note: (t.note || '').trim(),
   });
@@ -804,6 +883,8 @@ export function paySalary(e, t) {
   let r = byId(e.staff, t.staff);
   let i = n.payrollLine(r, t.period);
   assert(!i.inactive, 'Not on payroll in that period');
+  assert(i.state === 'approved', `Approve ${r.name}'s salary first, then pay it`);
+  assert(!t.date || t.date <= TODAY, 'The payment date is in the future');
   let a = +t.amount || i.balance;
   assert(a > 0, 'Nothing due for this period');
   assert(a <= i.balance + 0.5, `Balance for ${r.name} is only ${Math.round(i.balance)}`);
@@ -814,7 +895,7 @@ export function paySalary(e, t) {
     period: t.period,
     date: t.date || TODAY,
     amount: a,
-    mode: t.mode || 'Bank',
+    ...payVia(e, { acct: t.acct, mode: t.mode || 'Bank' }),
   });
   return o;
 }
@@ -832,11 +913,21 @@ export function saveStaff(e, t) {
   };
   let r = t.effectiveFrom || periodOf(TODAY, rulesOf(e));
   assert(PERIOD_RE.test(r), 'Choose the period the salary starts from');
+  let pan = normalizeId(t.idno);
+  assert(!t.left || !t.joined || t.left >= t.joined, 'The leaving date is before the joining date');
   let i = {
     name: t.name.trim(),
     phone: t.phone,
     designation: (t.designation || '').trim(),
     joined: t.joined || TODAY,
+    salaryType: 'monthly',
+    ...(t.team != null ? { team: t.team } : {}),
+    ...(t.payTo ? { payTo: { upi: String(t.payTo.upi || '').trim(), bank: String(t.payTo.bank || '').trim(), account: String(t.payTo.account || '').replace(/\s/g, ''), ifsc: String(t.payTo.ifsc || '').trim().toUpperCase() } } : {}),
+    // only the last 4 digits of an Aadhaar number are ever stored
+    ...(t.idno != null && !/•/.test(t.idno) ? { idno: pan.pan || pan.idno } : {}),
+    ...(t.photo !== undefined ? { photo: t.photo?.id ? { id: t.photo.id, mime: t.photo.mime || '' } : null } : {}),
+    ...(t.left !== undefined ? { left: t.left || '' } : {}),
+    ...(t.openingAdvance != null && t.openingAdvance !== '' ? { openingAdvance: +t.openingAdvance || 0 } : {}),
   };
   if (t.id) {
     let a = byId(e.staff, t.id);
@@ -864,6 +955,189 @@ export function saveStaff(e, t) {
     ],
   });
   return a;
+}
+// ---------------------------------------------------------------------------------------------
+// Monthly salary sheet: draft → approved (figures fixed) → paid
+// ---------------------------------------------------------------------------------------------
+const sheetId = (period, staff) => `SS-${period}-${staff}`;
+const sheetFor = (e, period, staff) => (e.salarySheets || []).find((x) => x.period === period && x.staff === staff);
+const numOrNull = (v) => (v === '' || v == null ? null : r2(+v));
+
+/** Changes one row of the salary sheet. Empty fields go back to the automatic figure. */
+export function saveSalarySheet(e, t, user) {
+  let st = byId(e.staff, t.staff);
+  assert(st, 'Staff not found');
+  assert(PERIOD_RE.test(t.period || ''), 'Choose the period');
+  let old = sheetFor(e, t.period, t.staff);
+  assert(old?.status !== 'approved', `${st.name}'s salary is approved — an admin must open it again before it can be changed`);
+  let rec = { id: sheetId(t.period, t.staff), period: t.period, staff: t.staff, status: 'draft' };
+  for (let k of ['workDays', 'present', 'leave', 'leaveDed', 'inc', 'advDed', 'plus', 'minus']) rec[k] = numOrNull(t[k]);
+  for (let k of ['workDays', 'present', 'leave', 'leaveDed', 'inc', 'advDed', 'plus', 'minus']) assert(rec[k] == null || rec[k] >= 0, 'Amounts and days cannot be below zero');
+  Object.assign(rec, { plusNote: String(t.plusNote || '').trim(), minusNote: String(t.minusNote || '').trim(), note: String(t.note || '').trim(), by: user?.name || '', at: new Date().toISOString() });
+  assert(!rec.plus || rec.plusNote, 'Write what is added (remark)');
+  assert(!rec.minus || rec.minusNote, 'Write what is deducted (remark)');
+  assert(rec.advDed == null || rec.advDed <= createEngine(e).payrollLine(st, t.period).advDue + 0.5, `Only ${inr(createEngine(e).payrollLine(st, t.period).advDue)} advance is open for ${st.name}`);
+  if (old) Object.assign(old, rec);
+  else (e.salarySheets ||= []).push(rec);
+  return rec.id;
+}
+
+/** Approves salaries: from now on a new purchase, leave or advance no longer changes them. */
+export function approveSalaries(e, { period, staff }, user) {
+  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can approve salaries');
+  assert(staff?.length, 'Choose the staff');
+  for (let id of staff) {
+    let st = byId(e.staff, id);
+    let l = createEngine(e).payrollLine(st, period);
+    assert(!l.inactive, `${st?.name || id} is not on payroll in ${period}`);
+    if (l.state === 'approved') continue;
+    let old = sheetFor(e, period, id);
+    let rec = {
+      ...(old || {}),
+      id: sheetId(period, id),
+      period,
+      staff: id,
+      status: 'approved',
+      basic: l.sal.basic,
+      allow: l.sal.allow,
+      other: l.sal.other || 0,
+      workDays: l.workDays,
+      present: l.present,
+      leave: l.leaveDays,
+      leaveDed: l.leaveDed,
+      inc: l.inc,
+      advDed: l.deduct,
+      plus: l.plus,
+      minus: l.minus,
+      approvedBy: user.name,
+      approvedAt: new Date().toISOString(),
+    };
+    if (old) Object.assign(old, rec);
+    else (e.salarySheets ||= []).push(rec);
+  }
+  return period;
+}
+/** Back to draft, to correct something. Only while nothing is paid. */
+export function reopenSalary(e, { period, staff }, user) {
+  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can open an approved salary');
+  let s = sheetFor(e, period, staff);
+  assert(s?.status === 'approved', 'This salary is not approved');
+  assert(!(e.salPay || []).some((p) => p.staff === staff && p.period === period), 'It is already paid. Delete the salary payment first (Payroll → payslip → payments)');
+  Object.assign(s, { status: 'draft', approvedBy: '', approvedAt: '', reopenedBy: user.name });
+  // back to the automatic figures, but what was typed by hand stays
+  for (let k of ['basic', 'allow', 'other', 'workDays', 'present', 'leave', 'leaveDed', 'advDed']) s[k] = null;
+  return s.id;
+}
+/** Pays every approved salary with a balance from one account. Each payment gets its own line in the audit log. */
+export function payAllSalaries(e, { period, staff, date, acct, mode }, user) {
+  let paid = [];
+  for (let id of staff) {
+    let st = byId(e.staff, id);
+    let l = createEngine(e).payrollLine(st, period);
+    if (l.inactive || l.state !== 'approved' || l.balance < 0.5) continue;
+    paySalary(e, { staff: id, period, date, amount: l.balance, acct, mode });
+    paid.push({ name: st.name, amount: l.balance });
+    e.audit.unshift({ id: newId('L'), at: new Date().toISOString(), user: user?.name || '', action: 'Paid salary', ref: st.name, detail: `${period} · ${inr(l.balance)} · ${byId(e.accounts, acct)?.name || mode || ''}` });
+  }
+  assert(paid.length, 'Nothing to pay: approve the salaries first');
+  return paid;
+}
+
+/** One tap on the attendance sheet: 0 = present, 0.5 = half day, 1 = leave. */
+export function setAttendance(e, { staff, date, days }) {
+  let st = byId(e.staff, staff);
+  assert(st, 'Choose staff');
+  assert(date && [0, 0.5, 1].includes(days), 'Choose the day');
+  let s = sheetFor(e, periodOf(date, rulesOf(e)), staff);
+  assert(s?.status !== 'approved', `${st.name}'s salary for this month is approved already`);
+  let single = (l) => l.staff === staff && l.date === date && +l.days <= 1;
+  e.leaves = (e.leaves || []).filter((l) => !single(l));
+  if (days) e.leaves.push({ id: newId('LV'), staff, date, type: days === 0.5 ? 'Half day' : 'Casual', days, note: '' });
+}
+
+/** Rows of the salary Excel → checked rows with their problems. Nothing is changed. */
+export function checkSalaryRows(e, period, rows) {
+  let eng = createEngine(e);
+  let seen = new Set();
+  return rows.map((r, i) => {
+    let bad = [];
+    let name = String(r.name || '').trim();
+    let st = e.staff.find((x) => !x.office && x.name.trim().toLowerCase() === name.toLowerCase());
+    if (!name) bad.push('Name is empty');
+    if (seen.has(name.toLowerCase())) bad.push('This name is in the file twice');
+    seen.add(name.toLowerCase());
+    let n = {};
+    for (let k of ['basic', 'allow', 'days', 'leave', 'inc', 'advance', 'net']) {
+      let v = String(r[k] ?? '').replace(/[₹,\s]/g, '');
+      n[k] = v === '' ? 0 : Number(v);
+      if (!Number.isFinite(n[k]) || n[k] < 0) (bad.push(`${k}: “${r[k]}” is not a number`), (n[k] = 0));
+    }
+    let gaveNet = String(r.net ?? '').trim() !== '';
+    let unpaid = Math.max(0, n.leave - (e.settings.paidLeave ?? 1));
+    let leaveDed = Math.round(unpaid * ((n.basic + n.allow) / 30));
+    let calc = n.basic + n.allow + n.inc - leaveDed - n.advance;
+    if (!gaveNet) n.net = Math.max(0, calc);
+    let diff = r2(n.net - calc); // the file is right: the difference is shown as "other"
+    if (n.basic + n.allow <= 0) bad.push('Basic salary is empty');
+    let date = r.paidDate || '';
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) bad.push(`Paid date “${date}” is not a date`);
+    if (date > TODAY) bad.push('Paid date is in the future');
+    let from = String(r.paidFrom || '').trim();
+    let acct = from ? matchAccount(e, from) : null;
+    if (from && !acct) bad.push(`Paid from “${from}” is not one of the money accounts`);
+    if (date && !from) bad.push('Paid from is empty');
+    let line = st ? eng.payrollLine(st, period) : null;
+    if (st && (e.salPay || []).some((p) => p.staff === st.id && p.period === period)) bad.push(`${st.name}'s salary for this period is already paid`);
+    let open = line ? line.advDue ?? line.carryOut ?? 0 : 0;
+    return { row: i + 2, name, staff: st?.id || '', isNew: !!name && !st, ...n, leaveDed, diff, paidDate: date, acct: acct?.id || '', acctName: acct ? acct.name : '', missingAdvance: Math.max(0, r2(n.advance - open)), bad };
+  });
+}
+/** "Federal Bank", "federal bank ••1234", "1234", "cash" → the money account. */
+export function matchAccount(e, text) {
+  let q = String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
+  let list = (e.accounts || []).filter((a) => !a.closed);
+  let key = (a) => `${a.name}${a.last4 || ''}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return list.find((a) => key(a) === q) || list.find((a) => a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === q) || list.find((a) => a.last4 && q.endsWith(a.last4)) || (q === 'cash' ? list.find((a) => a.kind === 'cash') : q === 'upi' || q === 'gpay' ? list.find((a) => a.kind === 'upi') : q === 'bank' ? list.find((a) => a.kind === 'bank') : null) || null;
+}
+/**
+ * Saves a whole month of salaries from the Excel sheet: approved rows, the salary cost of that period and the money
+ * out of the chosen accounts. `advances`: 'opening' = given before the books began (no money moves now),
+ * 'post' = given in this period and not entered yet (the money leaves the same account).
+ */
+export function importSalaries(e, { period, rows, advances = 'opening' }, user) {
+  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can add salaries from Excel');
+  assert(PERIOD_RE.test(period || ''), 'Choose the period');
+  let list = checkSalaryRows(e, period, rows);
+  assert(list.length, 'The file has no rows');
+  let wrong = list.find((r) => r.bad.length);
+  assert(!wrong, `Row ${wrong?.row} (${wrong?.name || 'no name'}): ${wrong?.bad[0]}`);
+  let rules = rulesOf(e);
+  let { start, end } = createEngine(e).pRange(period);
+  for (let r of list) {
+    let st = byId(e.staff, r.staff);
+    if (!st) {
+      st = { id: newId('S'), name: r.name, phone: '', designation: '', joined: start, salaryType: 'monthly', history: [] };
+      e.staff.push(st);
+    }
+    if (!st.joined || periodOf(st.joined, rules) > period) st.joined = start;
+    if (!(st.history || []).some((h) => h.from <= period)) {
+      let next = (st.history || []).slice().sort((a, b) => a.from.localeCompare(b.from))[0] || {};
+      st.history = [{ target: 0, rate: 0, profitPct: 0, bonus: 0, other: 0, ...next, from: period, basic: r.basic, allow: r.allow }, ...(st.history || [])];
+    }
+    if (r.missingAdvance > 0) {
+      if (advances === 'post') (e.advances ||= []).push({ id: newId('A'), staff: st.id, date: r.paidDate && r.paidDate < end ? r.paidDate : start, amount: r.missingAdvance, ...payVia(e, { acct: r.acct, mode: r.acct ? '' : 'Cash' }), periodOverride: period, note: 'From the salary Excel' });
+      else st.openingAdvance = r2((+st.openingAdvance || 0) + r.missingAdvance);
+    }
+    let rec = { id: sheetId(period, st.id), period, staff: st.id, status: 'approved', basic: r.basic, allow: r.allow, other: 0, workDays: r.days || null, present: r.days ? Math.max(0, r.days - r.leave) : null, leave: r.leave, leaveDed: r.leaveDed, inc: r.inc, advDed: r.advance, plus: r.diff > 0 ? r.diff : 0, plusNote: r.diff > 0 ? 'As in the Excel sheet' : '', minus: r.diff < 0 ? -r.diff : 0, minusNote: r.diff < 0 ? 'As in the Excel sheet' : '', source: 'excel', approvedBy: user.name, approvedAt: new Date().toISOString() };
+    let old = sheetFor(e, period, st.id);
+    if (old) Object.assign(old, rec);
+    else (e.salarySheets ||= []).push(rec);
+    if (r.paidDate && r.net > 0) {
+      (e.salPay ||= []).push({ id: newId('SP'), staff: st.id, period, date: r.paidDate, amount: r.net, ...payVia(e, { acct: r.acct }), source: 'excel' });
+      e.audit.unshift({ id: newId('L'), at: new Date().toISOString(), user: user.name, action: 'Paid salary', ref: st.name, detail: `${period} · ${inr(r.net)} · ${r.acctName} · from the Excel sheet` });
+    }
+  }
+  return list.length;
 }
 export function addLeave(e, t) {
   assert(t.staff, 'Choose staff');
@@ -905,7 +1179,7 @@ export function saveSettings(e, t) {
     let st = stateFromGstin(t.gstin);
     assert(!st || !t.state || st === t.state, `This GSTIN is from ${st}, but the company state is ${t.state}`);
   }
-  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'opening', 'paidLeave', 'expenseLimit', 'billRequiredAbove', 'minProfit', 'kycAbove', 'ewayAbove'];
+  let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'paidLeave', 'retypeAbove', 'expenseLimit', 'billRequiredAbove', 'minProfit', 'kycAbove', 'ewayAbove'];
   if (Array.isArray(t.locations)) {
     t.locations = [...new Set(t.locations.map((x) => String(x).trim()).filter(Boolean))];
     assert(t.locations.length >= 5, 'Keep at least 5 stock locations (the 4th is “with dealer”, the 5th “damaged / repair”)');
@@ -1155,7 +1429,7 @@ export function createSalesReturn(e, t) {
       contact: s.contact,
       date,
       amount: refund,
-      mode: t.refund.mode,
+      ...payVia(e, t.refund),
       ref: `Refund for ${id}`,
     });
   }
@@ -1203,7 +1477,7 @@ export function createPurchaseReturn(e, t) {
       contact: pb.contact,
       date,
       amount: refund,
-      mode: t.refund.mode,
+      ...payVia(e, t.refund),
       ref: `Refund for ${id}`,
     });
   }
@@ -1321,6 +1595,10 @@ export function editPurchase(e, t) {
       let serial = String(l.serial).trim().toUpperCase();
       assert(serial, 'Serial / IMEI is required');
       assert(!e.units.some((x) => x.id !== u.id && x.serial.toUpperCase() === serial && !GONE.includes(x.status)), `Serial / IMEI ${serial} is already in the system`);
+      if (u.noSerial && serial !== u.serial) {
+        u.tempId = u.serial;
+        delete u.noSerial;
+      }
       u.serial = serial;
     }
     if (l.cond) u.cond = l.cond;
@@ -1343,13 +1621,13 @@ export function editExpense(e, t) {
   assert(x && x.status !== 'cancelled', 'Expense not found');
   reasonOk(t.reason);
   assert(+t.amount > 0, 'Enter the amount');
-  x.history = [...(x.history || []), { at: new Date().toISOString(), date: x.date, cat: x.cat, desc: x.desc, amount: x.amount, mode: x.mode }];
+  x.history = [...(x.history || []), { at: new Date().toISOString(), date: x.date, cat: x.cat, desc: x.desc, amount: x.amount, mode: x.mode, acct: x.acct || '' }];
   Object.assign(x, {
     date: t.date || x.date,
     cat: t.cat || x.cat,
     desc: (t.desc ?? x.desc).trim() || x.cat,
     amount: +t.amount,
-    mode: t.mode || x.mode,
+    ...(t.acct || (t.mode && t.mode !== x.mode) ? payVia(e, { acct: t.acct, mode: t.mode || x.mode }) : {}),
     remarks: t.remarks != null ? String(t.remarks).trim() : x.remarks || '',
   });
   if (x.cat === 'GST payment') {
@@ -1600,11 +1878,33 @@ export function addCapitalEntry(e, t) {
     who: p.id,
     kind: t.kind,
     amount,
-    mode: t.mode || 'Bank',
+    ...payVia(e, { acct: t.acct, mode: t.mode || 'Bank' }),
     remark: String(t.remark || '').trim(),
     status: 'ok',
   });
   return id;
+}
+
+/** Money moved between our own accounts: cash put into the bank, cash taken out, bank to bank. */
+export function addTransfer(e, t, user) {
+  let from = byId(e.accounts, t.from);
+  let to = byId(e.accounts, t.to);
+  assert(from && !from.closed && from.kind !== 'upi', 'Choose the account the money leaves');
+  assert(to && !to.closed && to.kind !== 'upi', 'Choose the account the money goes into');
+  assert(from.id !== to.id, 'Choose two different accounts');
+  assert(+t.amount > 0, 'Enter the amount');
+  assert(t.date && t.date <= TODAY, 'Choose the date (not in the future)');
+  let id = nextDocNo(e, 'TR', t.date);
+  (e.transfers ||= []).push({ id, date: t.date, from: from.id, to: to.id, amount: r2(+t.amount), ref: String(t.ref || '').trim(), note: String(t.note || '').trim(), by: user?.name || '', status: 'ok' });
+  return id;
+}
+
+export function voidTransfer(e, t) {
+  let x = byId(e.transfers, t.id);
+  assert(x && x.status !== 'cancelled', 'Not found or already cancelled');
+  reasonOk(t.reason);
+  Object.assign(x, { status: 'cancelled', cancelReason: String(t.reason).trim() });
+  return x.id;
 }
 
 /** Freezes a month: profit / loss shares are credited to each partner and investor account. */
@@ -1666,36 +1966,53 @@ export function markRepaired(e, id) {
 // v3 · L. Seller's original bill & documents on purchases / units
 // ---------------------------------------------------------------------------------------------
 export const DOC_TYPES = {
-  bill: 'Original purchase bill',
-  warranty: 'Warranty card',
+  bill: 'Invoice / original purchase bill',
   aadhaar_front: 'Aadhaar – front',
   aadhaar_back: 'Aadhaar – back',
   pan: 'PAN card',
+  warranty: 'Warranty card',
   other_id: 'Other ID',
   photo: 'Product / condition photo',
   box: 'Serial / box sticker',
+  payment: 'Payment screenshot',
   other: 'Other',
 };
+/** Type as shown on screens; "Other" shows the name that was typed for it. */
+export const docLabel = (d) => (d?.type === 'other' && d.typeName ? d.typeName : DOC_TYPES[d?.type] || 'File');
 /** Only these may ever leave the company (shared with a dealer). Seller ID never. */
 export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo'];
 export const MAX_DOCS_PER_PURCHASE = 15;
 export const BILL_STATUS = { received: 'Bill received', pending: 'Bill pending', none: 'No bill (seller does not have)' };
 
-const liveDocs = (e, pb) => (e.docs || []).filter((d) => d.pb === pb && d.status !== 'removed');
+/** The deal or person a file belongs to: a purchase, a sale, a dealer receipt, or only a customer. */
+export const docHome = (d) => (d.pb ? ['pb', d.pb] : d.sale ? ['sale', d.sale] : d.rcpt ? ['rcpt', d.rcpt] : ['contact', d.contact || '']);
+/** Whose file it is. */
+export const docParty = (e, d) =>
+  d.contact || byId(e.purchases, d.pb)?.contact || byId(e.sales, d.sale)?.contact || byId(e.receipts, d.rcpt)?.contact || '';
+const liveDocs = (e, d) => {
+  let [k, id] = docHome(d);
+  return (e.docs || []).filter((x) => x.status !== 'removed' && docHome(x)[0] === k && docHome(x)[1] === id);
+};
 
-/** Adds a file to a purchase (or one unit of it), or a seller's ID to their profile. No money changes, so no approval. */
+/** Adds a file to a purchase (or one unit of it), a sale, a receipt or a customer. No money changes, so no approval. */
 export function addDocument(e, t, user) {
   let pb = t.pb ? byId(e.purchases, t.pb) : null;
+  let sale = t.sale ? byId(e.sales, t.sale) : null;
+  let rcpt = t.rcpt ? byId(e.receipts, t.rcpt) : null;
   assert(!t.pb || pb, 'Purchase not found');
-  assert(DOC_TYPES[t.type], 'Choose the document type');
+  assert(!t.sale || sale, 'Sale not found');
+  assert(!t.rcpt || rcpt, 'Receipt not found');
+  assert(DOC_TYPES[t.type], 'Choose “What is this?” for the file');
+  assert(t.type !== 'other' || t.old || String(t.typeName || '').trim(), 'Type a name for the file marked “Other”');
   assert(t.file?.id, 'Upload the file first');
   let kyc = isKycType(t.type);
-  let contact = kyc ? byId(e.contacts, t.contact || pb?.contact) : null;
+  let contact = byId(e.contacts, t.contact || pb?.contact || sale?.contact || rcpt?.contact);
   assert(!kyc || contact, 'Choose whose ID this is');
-  assert(kyc || pb, 'Purchase not found');
+  assert(kyc || pb || sale || rcpt || contact, 'Choose the bill or the customer this file belongs to');
   if (AADHAAR_TYPES.includes(t.type)) assert(t.file.masked || t.masked, 'Cover the first 8 digits and the QR code before saving an Aadhaar photo');
-  if (t.unit) assert(pb.lines.includes(t.unit), 'That unit is not on this purchase');
-  if (pb) assert(liveDocs(e, pb.id).length < MAX_DOCS_PER_PURCHASE, `A purchase can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
+  if (t.unit) assert(pb?.lines.includes(t.unit), 'That unit is not on this purchase');
+  let home = { pb: pb?.id || '', sale: pb ? '' : sale?.id || '', rcpt: pb || sale ? '' : rcpt?.id || '', contact: contact?.id || '' };
+  assert(liveDocs(e, home).length < MAX_DOCS_PER_PURCHASE, `${docHome(home)[1] === home.contact ? 'A customer' : 'A deal'} can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
   let o = t.type === 'bill' ? t.original || {} : {};
   let original =
     t.type === 'bill'
@@ -1710,10 +2027,13 @@ export function addDocument(e, t, user) {
   let id = newId('D');
   (e.docs ||= []).push({
     id,
-    pb: pb?.id || '',
+    pb: home.pb,
+    ...(home.sale ? { sale: home.sale } : {}),
+    ...(home.rcpt ? { rcpt: home.rcpt } : {}),
     unit: t.unit || '',
     type: t.type,
-    ...(kyc ? { contact: contact.id, kyc: true, ...(AADHAAR_TYPES.includes(t.type) ? { masked: true } : {}) } : {}),
+    ...(t.type === 'other' && t.typeName ? { typeName: String(t.typeName).trim().slice(0, 40) } : {}),
+    ...(kyc ? { contact: contact.id, kyc: true, ...(AADHAAR_TYPES.includes(t.type) ? { masked: true } : {}) } : !home.pb && !home.sale && !home.rcpt ? { contact: home.contact } : {}),
     fileId: t.file.id,
     name: t.file.name || '',
     mime: t.file.mime || '',
@@ -1726,11 +2046,43 @@ export function addDocument(e, t, user) {
     status: 'ok',
   });
   if (kyc && pb?.kycSkip) pb.kycSkip = { ...pb.kycSkip, addedLater: TODAY };
-  let units = kyc ? [] : (t.unit ? [t.unit] : pb.lines).map((u) => byId(e.units, u)).filter(Boolean);
+  let units = kyc || !pb ? [] : (t.unit ? [t.unit] : pb.lines).map((u) => byId(e.units, u)).filter(Boolean);
   if (t.type === 'bill') units.forEach((u) => (u.billStatus = 'received'));
   let till = original?.warrantyTill || (t.type === 'warranty' ? t.warrantyTill : '');
   if (till) units.forEach((u) => (u.warrantyTill = till));
   return id;
+}
+
+/**
+ * Another answer to "What is this?". `file` replaces the picture (an open Aadhaar photo becomes the covered one).
+ * Runs on the server only (POST /documents/:id/type), which also moves ID files into the private folder.
+ */
+export function changeDocType(e, t, user) {
+  let d = byId(e.docs, t.id);
+  assert(d && d.status !== 'removed', 'Document not found');
+  assert(DOC_TYPES[t.type], 'Choose “What is this?”');
+  assert(t.type !== 'other' || String(t.typeName || '').trim(), 'Type a name for the file marked “Other”');
+  let was = d.type;
+  let party = docParty(e, d);
+  if (AADHAAR_TYPES.includes(t.type)) assert(t.file?.masked || d.masked, 'Cover the first 8 digits and the QR code first');
+  assert(!isKycType(t.type) || party, 'Choose whose ID this is');
+  d.typeHistory = [...(d.typeHistory || []), { at: new Date().toISOString(), by: user?.name || '', from: docLabel(d), to: t.type === 'other' ? t.typeName : DOC_TYPES[t.type] }];
+  if (t.file) Object.assign(d, { fileId: t.file.id, name: t.file.name || d.name, mime: t.file.mime || d.mime, size: +t.file.size || d.size });
+  d.type = t.type;
+  if (t.type === 'other') d.typeName = String(t.typeName).trim().slice(0, 40);
+  else delete d.typeName;
+  if (isKycType(t.type)) Object.assign(d, { contact: party, kyc: true, unit: '' }, AADHAAR_TYPES.includes(t.type) ? { masked: true } : {});
+  else delete d.kyc;
+  if (t.type === 'bill') d.original ||= { shop: '', billNo: '', billDate: '', price: 0, warrantyTill: '' };
+  // the unit's "original bill" mark follows the files that are really there
+  let pb = byId(e.purchases, d.pb);
+  if (pb && (was === 'bill' || t.type === 'bill'))
+    (d.unit ? [d.unit] : pb.lines).forEach((uid) => {
+      let has = (e.docs || []).some((x) => x.status !== 'removed' && x.type === 'bill' && x.pb === d.pb && (!x.unit || x.unit === uid));
+      let u = byId(e.units, uid);
+      if (u) u.billStatus = has ? 'received' : u.billStatus === 'received' ? 'pending' : u.billStatus;
+    });
+  return d.id;
 }
 
 /** Removing a file needs an admin (approval flow). The entry is marked removed; an ID file then goes to the Drive bin, other files stay in their folder. */
@@ -1858,8 +2210,8 @@ export function saveJob(e, t, user) {
 function finishJob(e, j, t, u) {
   let cost = +t.cost || 0;
   assert(cost >= 0, 'Cost cannot be negative');
-  if (cost > 0) assert(['Cash', 'Bank', 'UPI'].includes(t.mode), 'How was the repair paid? (Cash / Bank / UPI)');
-  Object.assign(j, { status: 'Done', cost, mode: cost > 0 ? t.mode : '', doneOn: t.doneOn || TODAY });
+  if (cost > 0) assert(t.acct || ['Cash', 'Bank', 'UPI'].includes(t.mode), 'How was the repair paid? (Cash / Bank / UPI)');
+  Object.assign(j, { status: 'Done', cost, ...(cost > 0 ? payVia(e, t) : { mode: '' }), doneOn: t.doneOn || TODAY });
   if (u.status === 'damaged') u.status = 'in_stock';
   if (locationOf(u, e.settings) === locationsOf(e.settings)[4]) {
     u.location = t.backTo && locationsOf(e.settings).includes(t.backTo) ? t.backTo : locationsOf(e.settings)[0];

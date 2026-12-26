@@ -1,12 +1,13 @@
 // v3 · L. Seller's original bill and other documents on purchases / units.
-import { BadgeCheckIcon, CameraIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileTextIcon, LockIcon, Share2Icon, Trash2Icon, XIcon } from 'lucide-react';
+import { BadgeCheckIcon, CameraIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileTextIcon, LockIcon, Share2Icon, TagIcon, Trash2Icon } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BILL_STATUS, DOC_TYPES, SHAREABLE_DOCS, addDocument, setBillStatus } from '../lib/actions.js';
+import { BILL_STATUS, DOC_TYPES, SHAREABLE_DOCS, addDocument, docHome, docLabel, docParty, setBillStatus } from '../lib/actions.js';
 import { TODAY, fmtDate, fmtDateTime, inr, waLink } from '../lib/format.js';
 import { useChange } from '../lib/useChange.js';
 import { AADHAAR_TYPES, KYC_TYPES, canOpenKyc, isKycType, maskId, showPan } from '../lib/kyc.js';
-import { api, downloadFile, fileUrl, prepareFile, uploadFile } from '../sync/client.js';
-import { FileButtons, MaskEditor } from './capture.jsx';
+import { renameText } from '../sync/renumber.js';
+import { api, downloadFile, fileUrl, uploadFile } from '../sync/client.js';
+import { MaskEditor, StagedFiles, filesProblem } from './capture.jsx';
 import { useStore } from '../store.jsx';
 import { Badge, Button, Callout, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, Toggle, cx } from './ui.jsx';
 
@@ -61,7 +62,7 @@ export function Thumb({ doc }) {
 }
 
 /** Opens a file in a new tab (ID files are logged by the server). */
-function useOpenFile() {
+export function useOpenFile() {
   const { toast } = useStore();
   return async (d) => {
     const w = window.open('', '_blank');
@@ -77,110 +78,93 @@ function useOpenFile() {
 }
 
 /**
- * Adds files to a purchase, or — with `contact` — a seller's ID to their profile.
- * Aadhaar photos go through the cover editor first.
+ * Uploads chosen files one after the other and writes each into the book. target: { pb } · { sale } · { rcpt } · { contact }
+ * → the files that could not be sent (each with its error), so they can be tried again.
  */
-export function AddDocSheet({ pb, unit, contact, onClose, defaultType = 'bill' }) {
-  const { c, act, user, toast, saveNow } = useStore();
+export function useSendFiles() {
+  const { act, user, saveNow } = useStore();
+  return async ({ target, files, unit = '', extra = {}, onStep }) => {
+    const saved = await saveNow();
+    if (saved.error) return files.map((f) => ({ ...f, error: saved.error }));
+    const to = Object.fromEntries(Object.entries(target).map(([k, v]) => [k, renameText(v, saved.renamed || {})]));
+    const failed = [];
+    for (const [i, f] of files.entries()) {
+      onStep?.(files.length > 1 ? `Saving file ${i + 1} of ${files.length}…` : 'Saving the file…');
+      try {
+        const kyc = isKycType(f.type);
+        const up = await uploadFile({ target: { kind: kyc ? 'kyc' : docHome({ pb: '', ...to })[0] === 'pb' ? 'purchase' : 'deal', ...to }, type: f.type, typeName: f.typeName, file: f.file, masked: f.file.masked });
+        if (f.file.url) localPreviews.set(up.id, f.file.url);
+        const ok = act((s) => addDocument(s, { ...to, unit: kyc ? '' : unit, type: f.type, typeName: f.typeName, file: up, ...(f.type === 'bill' || f.type === 'warranty' ? extra : { note: extra.note }) }, user), {
+          action: kyc ? 'Added seller ID' : 'Added a document',
+          ref: to.pb || to.sale || to.rcpt || '',
+          detail: docLabel(f),
+        });
+        if (!ok) failed.push(f);
+      } catch (e) {
+        failed.push({ ...f, error: e.message });
+      }
+    }
+    return failed;
+  };
+}
+
+/**
+ * Adds files to a purchase, a sale, a receipt or a customer. Every file gets its own "What is this?".
+ * `kycOnly`: only Aadhaar, PAN and other ID can be chosen (from the seller's profile).
+ */
+export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, onClose }) {
+  const { c, toast, S } = useStore();
+  const send = useSendFiles();
+  const target = pb ? { pb } : sale ? { sale } : rcpt ? { rcpt } : { contact };
   const purchase = pb ? c.P(pb) : null;
-  const owner = contact || purchase?.contact || '';
-  const [f, setF] = useState({ type: contact ? 'aadhaar_front' : defaultType, unit: unit || '', note: '', original: { shop: '', billNo: '', billDate: '', price: '', warrantyTill: '' }, warrantyTill: '' });
+  const party = docParty(S, target);
+  const [f, setF] = useState({ unit: unit || '', note: '', original: { shop: '', billNo: '', billDate: '', price: '', warrantyTill: '' }, warrantyTill: '' });
   const [files, setFiles] = useState([]);
-  const [mask, setMask] = useState(null);
   const [busy, setBusy] = useState('');
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const so = (o) => setF((x) => ({ ...x, original: { ...x.original, ...o } }));
-  const kyc = isKycType(f.type);
-  const aadhaar = AADHAAR_TYPES.includes(f.type);
-  const pick = async (list) => {
-    if (aadhaar) {
-      if (list[0].type === 'application/pdf') return toast('Take a photo or screenshot of the Aadhaar — a PDF cannot be covered', 'neg');
-      return setMask(list[0]);
-    }
-    setBusy('Preparing…');
-    for (const x of list.slice(0, 15)) {
-      try {
-        const ready = await prepareFile(x);
-        setFiles((l) => [...l, ready]);
-      } catch (e) {
-        toast(e.message, 'neg');
-      }
-    }
-    setBusy('');
-  };
+  const has = (t) => files.some((x) => x.type === t);
   const save = async () => {
-    if (!files.length) return toast('Take a photo or choose a file', 'neg');
-    setBusy('Uploading…');
-    try {
-      await saveNow();
-      const up = [];
-      for (const [i, file] of files.entries()) {
-        setBusy(files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : 'Uploading…');
-        const saved = await uploadFile({ target: kyc ? { kind: 'kyc', contact: owner, pb } : { kind: 'purchase', pb }, type: f.type, file, masked: file.masked, onProgress: (p) => setBusy(`Uploading… ${Math.round(p * 100)}%`) });
-        if (file.url) localPreviews.set(saved.id, file.url);
-        up.push(saved);
-      }
-      const ok = act(
-        (s) => up.forEach((file) => addDocument(s, { pb, contact: owner, unit: kyc ? '' : f.unit, type: f.type, file, note: f.note, original: f.original, warrantyTill: f.warrantyTill }, user)),
-        { action: kyc ? 'Added seller ID' : 'Added purchase document', ref: pb || c.C(owner).name, detail: `${DOC_TYPES[f.type]} · ${up.length} file${up.length === 1 ? '' : 's'}${f.unit && !kyc ? ` · ${c.U(f.unit)?.serial}` : ''}` },
-        `${up.length} file${up.length === 1 ? '' : 's'} saved in Google Drive`
-      );
-      if (ok) onClose();
-    } catch (e) {
-      toast(e.message, 'neg');
-    } finally {
-      setBusy('');
-    }
+    const wrong = files.length ? filesProblem(files) : 'Take a photo or choose a file';
+    if (wrong) return toast(wrong, 'neg');
+    setBusy('Saving…');
+    const failed = await send({ target, files, unit: f.unit, extra: { note: f.note, original: f.original, warrantyTill: f.warrantyTill }, onStep: setBusy });
+    setBusy('');
+    const done = files.length - failed.length;
+    if (done) toast(`${done} file${done === 1 ? '' : 's'} saved in Google Drive`);
+    if (!failed.length) return onClose();
+    setFiles(failed);
+    toast(`${failed.length} not saved: ${failed[0].error || 'try again'}`, 'neg');
   };
-  const types = contact ? KYC_TYPES.map((k) => [k, DOC_TYPES[k]]) : Object.entries(DOC_TYPES);
   return (
     <Sheet
       open
       onClose={onClose}
-      title={contact ? `Add ID · ${c.C(contact).name}` : `Add document · ${pb}`}
+      title={`Add files · ${pb || sale || rcpt || c.C(contact).name}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={save} disabled={!!busy || !files.length}>
-            {busy || 'Save'}
+            {busy || `Save ${files.length || ''} file${files.length === 1 ? '' : 's'}`}
           </Button>
         </>
       }
     >
       <div className="grid gap-3">
-        <Field label="Document type">
-          <Select
-            value={f.type}
-            onChange={(e) => {
-              set({ type: e.target.value });
-              setFiles([]);
-            }}
-            options={types}
-          />
-        </Field>
-        {kyc && <Callout tone="warn">ID files stay private: only the owner, an admin and the CA can open them, every opening is logged, and they are never shared with a dealer.</Callout>}
-        {!kyc && purchase?.lines.length > 1 && (
+        <StagedFiles value={files} onChange={setFiles} only={kycOnly ? KYC_TYPES : undefined} hint="PDF up to 5 MB." />
+        {files.some((x) => isKycType(x.type)) && (
+          <Callout tone="warn">
+            ID files go to {c.C(party).name}&apos;s profile and stay private: only the owner, an admin and the CA can open them, every opening is logged, and they are never shared outside.
+          </Callout>
+        )}
+        {purchase?.lines.length > 1 && files.some((x) => x.type && !isKycType(x.type)) && (
           <Field label="For which unit">
             <Select value={f.unit} onChange={(e) => set({ unit: e.target.value })} options={[['', 'Whole purchase'], ...purchase.lines.map((u) => [u, `${c.uname(c.U(u))} · ${c.U(u)?.serial}`])]} />
           </Field>
         )}
-        <FileButtons onFiles={pick} busy={!!busy} multiple={!aadhaar} accept={aadhaar ? 'image/*' : undefined} />
-        {files.length > 0 && (
-          <ul className="flex flex-wrap gap-2">
-            {files.map((x, i) => (
-              <li key={i} className="relative">
-                <span className="grid h-20 w-20 place-items-center overflow-hidden rounded-xl bg-surface2 ring-1 ring-line">{x.url ? <img src={x.url} alt="" className="h-full w-full object-cover" /> : <FileTextIcon className="h-7 w-7 text-muted" />}</span>
-                <button type="button" aria-label="Remove" className="absolute -right-1.5 -top-1.5 grid h-6 w-6 place-items-center rounded-full bg-ink text-surface" onClick={() => setFiles(files.filter((_, n) => n !== i))}>
-                  <XIcon className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <Hint>{contact ? 'Photos are shrunk before saving.' : 'Up to 15 files per purchase · photos about 300–500 KB, PDF up to 5 MB'}</Hint>
-        {f.type === 'bill' && (
+        {has('bill') && (
           <div className="grid grid-cols-2 gap-3 rounded-xl bg-surface2 p-3">
             <b className="col-span-2 text-[12.5px]">From the original bill (all optional)</b>
             <Field label="Shop / seller name">
@@ -193,14 +177,14 @@ export function AddDocSheet({ pb, unit, contact, onClose, defaultType = 'bill' }
               <Input type="date" value={f.original.billDate} max={TODAY} onChange={(e) => so({ billDate: e.target.value })} />
             </Field>
             <Field label="Original price">
-              <Input type="number" value={f.original.price} onChange={(e) => so({ price: e.target.value })} />
+              <Input type="number" inputMode="decimal" value={f.original.price} onChange={(e) => so({ price: e.target.value })} />
             </Field>
             <Field label="Warranty valid till" className="col-span-2">
               <Input type="date" value={f.original.warrantyTill} onChange={(e) => so({ warrantyTill: e.target.value })} />
             </Field>
           </div>
         )}
-        {f.type === 'warranty' && (
+        {has('warranty') && !has('bill') && (
           <Field label="Warranty valid till">
             <Input type="date" value={f.warrantyTill} onChange={(e) => set({ warrantyTill: e.target.value })} />
           </Field>
@@ -209,18 +193,166 @@ export function AddDocSheet({ pb, unit, contact, onClose, defaultType = 'bill' }
           <Input value={f.note} onChange={(e) => set({ note: e.target.value })} />
         </Field>
       </div>
+    </Sheet>
+  );
+}
+
+/** Another answer to "What is this?" for a saved file. An Aadhaar photo must be covered first. */
+export function ChangeTypeSheet({ doc, onClose }) {
+  const { toast, syncNow, saveNow, S } = useStore();
+  const [type, setType] = useState(doc.type);
+  const [typeName, setName] = useState(doc.typeName || '');
+  const [mask, setMask] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const finish = async (file) => {
+    setBusy(true);
+    try {
+      await saveNow();
+      await api.docType(doc.id, { type, typeName, file });
+      await syncNow();
+      toast(`Now marked as ${type === 'other' ? typeName : DOC_TYPES[type]}`);
+      onClose();
+    } catch (e) {
+      toast(e.message, 'neg');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async () => {
+    if (!AADHAAR_TYPES.includes(type) || doc.masked) return finish(null);
+    if (doc.mime === 'application/pdf') return toast('A PDF cannot be covered. Take a photo of the Aadhaar and upload that.', 'neg');
+    setBusy(true);
+    try {
+      const blob = await (await fetch(await openUrl(doc.fileId, 2))).blob();
+      setMask(new File([blob], doc.name || 'aadhaar.jpg', { type: blob.type || 'image/jpeg' }));
+    } catch (e) {
+      toast(e.message, 'neg');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="What is this?"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={busy || (type === doc.type && typeName === (doc.typeName || '')) || (type === 'other' && !typeName.trim())} onClick={save}>
+            {busy ? 'Saving…' : AADHAAR_TYPES.includes(type) && !doc.masked ? 'Next: cover the number' : 'Save type'}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <Field label="Type of the file" required>
+          <Select value={type} onChange={(e) => setType(e.target.value)} options={Object.entries(DOC_TYPES)} />
+        </Field>
+        {type === 'other' && (
+          <Field label="Name" required>
+            <Input value={typeName} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="e.g. Courier slip" />
+          </Field>
+        )}
+        {isKycType(type) && !isKycType(doc.type) && <Callout tone="warn">It moves to the private ID folder. After that only the owner, an admin and the CA can open it.</Callout>}
+        <Hint>The change is written to the audit log.</Hint>
+      </div>
       {mask && (
         <MaskEditor
           file={mask}
-          title={`${DOC_TYPES[f.type]} · cover the number`}
+          title={`${DOC_TYPES[type]} · cover the number`}
           onCancel={() => setMask(null)}
-          onDone={(file) => {
-            setFiles([file]);
+          onDone={async (file) => {
             setMask(null);
+            setBusy(true);
+            try {
+              finish(await uploadFile({ target: { kind: 'kyc', contact: docParty(S, doc) }, type, file, masked: true }));
+            } catch (e) {
+              toast(e.message, 'neg');
+              setBusy(false);
+            }
           }}
         />
       )}
     </Sheet>
+  );
+}
+
+/** One saved file: preview, whose it is, and what can be done with it. */
+export function DocRow({ doc, showDeal, note }) {
+  const { S, c, user, toast } = useStore();
+  const change = useChange();
+  const open = useOpenFile();
+  const [sheet, setSheet] = useState('');
+  const kyc = isKycType(doc.type);
+  const locked = !doc.fileId; // an ID file this login may not open
+  const deal = doc.pb || doc.sale || doc.rcpt || '';
+  const share = SHAREABLE_DOCS.includes(doc.type);
+  const mayChange = !locked && (!kyc || canOpenKyc(user)) && user.role !== 'investor';
+  const act = 'min-h-10 min-w-10';
+  return (
+    <li className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-line p-2.5">
+      <button type="button" disabled={locked} onClick={() => open(doc)} aria-label={`Open ${docLabel(doc)}`}>
+        <Thumb doc={doc} />
+      </button>
+      <div className="min-w-[190px] flex-1 text-[12.5px]">
+        <b className="block">{docLabel(doc)}</b>
+        {doc.original && (doc.original.shop || doc.original.billNo) && (
+          <span className="block text-muted">{[doc.original.shop, doc.original.billNo && `#${doc.original.billNo}`, doc.original.billDate && fmtDate(doc.original.billDate), doc.original.price ? inr(doc.original.price) : ''].filter(Boolean).join(' · ')}</span>
+        )}
+        <span className="block text-[11.5px] text-muted">{[showDeal && c.C(docParty(S, doc)).name, showDeal && (deal || 'No bill'), doc.unit && c.U(doc.unit)?.serial, doc.byName, fmtDateTime(doc.at)].filter(Boolean).join(' · ')}</span>
+        {kyc && doc.type !== 'pan' && doc.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
+        {locked && <span className="block text-[11.5px] font-semibold text-muted">Only the owner, an admin and the CA can open it</span>}
+        {note}
+      </div>
+      <span className="ml-auto flex flex-wrap items-center gap-0.5">
+        {!locked && <Button size="icon-sm" variant="ghost" className={act} icon={ExternalLinkIcon} aria-label="Open" onClick={() => open(doc)} />}
+        {!locked && <Button size="icon-sm" variant="ghost" className={act} icon={DownloadIcon} aria-label="Download" onClick={() => downloadFile(doc.fileId).catch((e) => toast(e.message, 'neg'))} />}
+        {share && !locked && <Button size="icon-sm" variant="ghost" className={act} icon={Share2Icon} aria-label="Share" onClick={() => setSheet('share')} />}
+        {mayChange && <Button size="icon-sm" variant="ghost" className={act} icon={TagIcon} aria-label="Change the type" onClick={() => setSheet('type')} />}
+        {user.role !== 'investor' && <Button size="icon-sm" variant="ghost" className={cx(act, 'text-neg')} icon={Trash2Icon} aria-label="Delete (needs approval)" onClick={() => setSheet('remove')} />}
+      </span>
+      {sheet === 'type' && <ChangeTypeSheet doc={doc} onClose={() => setSheet('')} />}
+      {sheet === 'share' && <ShareDocsSheet docs={[doc]} phone="" title={`Share ${docLabel(doc)}`} onClose={() => setSheet('')} />}
+      <PromptDialog
+        open={sheet === 'remove'}
+        onClose={() => setSheet('')}
+        title="Delete this file?"
+        label="Reason (an admin approves it)"
+        okText="Delete file"
+        tone="danger"
+        onOk={(reason) => change('removeDocument', { id: doc.id, reason }, { ref: deal || c.C(docParty(S, doc)).name, summary: docLabel(doc), okMessage: 'File deleted' }) && setSheet('')}
+      />
+    </li>
+  );
+}
+
+/** Files of a sale, a receipt or a customer: list and "Add files". */
+export function FilesPanel({ sale, rcpt, contact, empty = 'No files yet.' }) {
+  const { S } = useStore();
+  const [add, setAdd] = useState(false);
+  const target = sale ? { sale } : rcpt ? { rcpt } : { contact };
+  const [k, id] = docHome(target);
+  const docs = (S.docs || []).filter((d) => d.status !== 'removed' && !isKycType(d.type) && docHome(d)[0] === k && docHome(d)[1] === id);
+  return (
+    <div className="flex flex-col gap-3">
+      {docs.length > 0 && (
+        <ul className="grid gap-2">
+          {docs.map((d) => (
+            <DocRow key={d.id} doc={d} />
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" variant="soft" icon={CameraIcon} onClick={() => setAdd(true)}>
+          Add files
+        </Button>
+        {!docs.length && <Hint>{empty}</Hint>}
+      </div>
+      {add && <AddDocSheet {...target} onClose={() => setAdd(false)} />}
+    </div>
   );
 }
 
@@ -235,15 +367,11 @@ export function KycBadge({ contact }) {
 }
 
 /** Seller's ID on their profile: files, last digits, add / open / replace. */
-export function KycCard({ contact, pb, compact }) {
-  const { c, user, toast } = useStore();
-  const change = useChange();
-  const open = useOpenFile();
+export function KycCard({ contact, compact }) {
+  const { c, user } = useStore();
   const [add, setAdd] = useState(false);
-  const [removing, setRemoving] = useState(null);
   const k = c.C(contact);
   const docs = c.kycOf(contact);
-  const mayOpen = canOpenKyc(user);
   return (
     <div className="flex flex-col gap-2.5 rounded-2xl border border-line p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -263,40 +391,13 @@ export function KycCard({ contact, pb, compact }) {
         </span>
       </div>
       {docs.length > 0 && (
-        <ul className={cx('grid grid-cols-1 gap-2', !compact && 'sm:grid-cols-2')}>
+        <ul className={cx('grid grid-cols-1 gap-2', !compact && 'lg:grid-cols-2')}>
           {docs.map((d) => (
-            <li key={d.id} className="flex min-w-0 items-center gap-2.5 rounded-xl bg-surface2 px-3 py-2 text-[12.5px]">
-              <LockIcon className="h-4 w-4 shrink-0 text-muted" />
-              <span className="min-w-0 flex-1">
-                <b className="block">{DOC_TYPES[d.type] || 'Seller ID'}</b>
-                <span className="text-[11.5px] text-muted">
-                  {d.byName} · {fmtDateTime(d.at)}
-                </span>
-                {/* only files from before the cover tool have masked = false */}
-                {d.type !== 'pan' && d.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
-              </span>
-              {mayOpen && (
-                <>
-                  <Button size="icon-sm" variant="ghost" icon={ExternalLinkIcon} aria-label="Open ID file" onClick={() => open(d)} />
-                  <Button size="icon-sm" variant="ghost" icon={DownloadIcon} aria-label="Download ID file" onClick={() => downloadFile(d.fileId).catch((e) => toast(e.message, 'neg'))} />
-                </>
-              )}
-              <Button size="icon-sm" variant="ghost" className="text-neg" icon={Trash2Icon} aria-label="Remove ID file" onClick={() => setRemoving(d)} />
-            </li>
+            <DocRow key={d.id} doc={d} />
           ))}
         </ul>
       )}
-      {!mayOpen && docs.length > 0 && <Hint>Only the owner, an admin and the CA can open ID files.</Hint>}
-      {add && <AddDocSheet contact={contact} pb={pb} onClose={() => setAdd(false)} />}
-      <PromptDialog
-        open={!!removing}
-        onClose={() => setRemoving(null)}
-        title="Remove this ID file?"
-        label="Reason (an admin approves removals)"
-        okText="Remove"
-        tone="danger"
-        onOk={(reason) => change('removeDocument', { id: removing.id, reason }, { ref: k.name, okMessage: 'ID file removed' }) && setRemoving(null)}
-      />
+      {add && <AddDocSheet contact={contact} kycOnly onClose={() => setAdd(false)} />}
     </div>
   );
 }
@@ -304,15 +405,11 @@ export function KycCard({ contact, pb, compact }) {
 /** Documents of a purchase (or of one unit of it) with add / open / remove and bill status. */
 export function DocsPanel({ pb, unit, compact }) {
   const { c, act, user } = useStore();
-  const change = useChange();
   const [add, setAdd] = useState(false);
-  const [removing, setRemoving] = useState(null);
   const docs = c.docsOf(pb, unit).filter((d) => !isKycType(d.type));
-  const openFile = useOpenFile();
   const purchase = c.P(pb);
   const units = (unit ? [unit] : purchase?.lines || []).map((u) => c.U(u)).filter(Boolean);
   const canAdd = !!purchase?.contact || ['owner', 'admin', 'accountant', 'ops'].includes(user.role);
-  const open = openFile;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -343,53 +440,24 @@ export function DocsPanel({ pb, unit, compact }) {
         )}
       </div>
       {docs.length ? (
-        <ul className={cx('grid gap-2', !compact && 'sm:grid-cols-2')}>
+        <ul className={cx('grid gap-2', !compact && 'lg:grid-cols-2')}>
           {docs.map((d) => (
-            <li key={d.id} className="flex items-center gap-3 rounded-xl border border-line p-2">
-              <button type="button" onClick={() => open(d)} aria-label="Open">
-                <Thumb doc={d} />
-              </button>
-              <div className="min-w-0 flex-1 text-[12.5px]">
-                <b className="block">{DOC_TYPES[d.type]}</b>
-                {d.original && (d.original.shop || d.original.billNo) && (
-                  <span className="block text-muted">
-                    {[d.original.shop, d.original.billNo && `#${d.original.billNo}`, d.original.billDate && fmtDate(d.original.billDate), d.original.price ? inr(d.original.price) : ''].filter(Boolean).join(' · ')}
-                  </span>
-                )}
-                <span className="block text-[11.5px] text-muted">
-                  {d.unit ? `${c.U(d.unit)?.serial} · ` : ''}
-                  {d.byName} · {fmtDateTime(d.at)}
-                </span>
-              </div>
-              <span className="flex flex-col gap-1">
-                <Button size="icon-sm" variant="ghost" icon={ExternalLinkIcon} aria-label="Open" onClick={() => open(d)} />
-                {canAdd && <Button size="icon-sm" variant="ghost" icon={Trash2Icon} className="text-neg" aria-label="Remove (needs approval)" onClick={() => setRemoving(d)} />}
-              </span>
-            </li>
+            <DocRow key={d.id} doc={d} />
           ))}
         </ul>
       ) : (
         <Hint>No files yet. Add the seller&apos;s original bill, warranty card and condition photos — any time, even weeks later.</Hint>
       )}
-      {purchase?.contact && <KycCard contact={purchase.contact} pb={pb} compact={compact} />}
+      {purchase?.contact && <KycCard contact={purchase.contact} compact={compact} />}
       {add && <AddDocSheet pb={pb} unit={unit} onClose={() => setAdd(false)} />}
-      <PromptDialog
-        open={!!removing}
-        onClose={() => setRemoving(null)}
-        title="Remove this file?"
-        label="Reason (an admin approves removals)"
-        okText="Remove"
-        tone="danger"
-        onOk={(reason) => change('removeDocument', { id: removing.id, reason }, { ref: pb, okMessage: 'File removed' }) && setRemoving(null)}
-      />
     </div>
   );
 }
 
 /** Sends bill / warranty / product photos to a dealer by WhatsApp: a view-only link that expires. Never the seller ID. */
-export function ShareDocsSheet({ unitIds, phone, title, onClose }) {
+export function ShareDocsSheet({ unitIds = [], docs: given, phone, title, onClose }) {
   const { c, act, toast, S } = useStore();
-  const docs = unitIds.flatMap((id) => {
+  const docs = given || unitIds.flatMap((id) => {
     const u = c.U(id);
     return u ? c.docsOf(u.pb, u.id).filter((d) => SHAREABLE_DOCS.includes(d.type)) : [];
   });
@@ -404,20 +472,20 @@ export function ShareDocsSheet({ unitIds, phone, title, onClose }) {
       const ids = uniq.filter((d) => pick[d.id]).map((d) => d.id);
       const r = await api.shareDocs({ docs: ids, days: +days });
       setLink(r.url);
-      act(() => {}, { action: 'Shared bill with dealer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `${ids.length} file(s) · link for ${days} days` });
+      act(() => {}, { action: 'Shared bill with dealer', ref: unitIds.map((u) => c.U(u)?.serial).join(', ') || uniq[0]?.pb || uniq[0]?.sale || '', detail: `${ids.length} file(s) · link for ${days} days` });
     } catch (e) {
       toast(e.message, 'neg');
     } finally {
       setBusy(false);
     }
   };
-  const text = `${S.settings.brand} — documents for ${unitIds.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join(', ')}:\n${link}`;
+  const text = `${S.settings.brand} — documents${unitIds.length ? ` for ${unitIds.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join(', ')}` : ''}:\n${link}`;
   return (
     <Sheet open onClose={onClose} title={title || 'Share bill with dealer'}>
       {uniq.length ? (
         <div className="grid gap-3">
           {uniq.map((d) => (
-            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${DOC_TYPES[d.type]} · ${c.U(d.unit)?.serial || c.P(d.pb)?.id}`} hint={d.original?.shop || d.note || ''} />
+            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${docLabel(d)} · ${c.U(d.unit)?.serial || d.pb || d.sale || d.rcpt || ''}`} hint={d.original?.shop || d.note || ''} />
           ))}
           <Field label="Link works for">
             <Segmented

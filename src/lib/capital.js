@@ -199,14 +199,17 @@ export function attachCapital(e, api) {
     const plAll = months.map((m) => api.monthPL(m));
     const salaryCost = sum(plAll, (m) => m.sal);
     const salaryPaid = sum(e.salPay || [], (x) => x.amount) + sum(e.advances || [], (x) => x.amount);
-    const salaryDue = salaryCost - salaryPaid;
+    // Advances given before the books began are part of the opening position, not a debt of ours.
+    const oldAdvance = sum(e.staff || [], (x) => +x.openingAdvance || 0);
+    const salaryDue = salaryCost - salaryPaid - oldAdvance;
     const capOf = (list) => sum(list, (p) => balance(p.id));
-    const partnersCap = capOf(partners());
+    // The office manager gets this money without names (see server/policy.js).
+    const partnersCap = capOf(partners()) + sum(entries().filter((x) => !x.who), signed);
     const investorsCap = capOf(investors());
     const profitAll = sum(plAll, (m) => m.final);
     const posted = sum(entries().filter((x) => x.kind === 'profit_credit'), (x) => +x.amount) - sum(entries().filter((x) => x.kind === 'loss_debit'), (x) => +x.amount);
     const retained = profitAll - posted;
-    const opening = (+e.settings.opening || 0) + Math.max(0, contactOpening) + Math.min(0, contactOpening);
+    const opening = api.openingMoney() + contactOpening + oldAdvance;
     const assets = [
       ['Cash in hand', cash],
       ['Bank', bank],

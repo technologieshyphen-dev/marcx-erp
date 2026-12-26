@@ -7,24 +7,27 @@ import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
 import { waitUntil } from '@vercel/functions';
 import { EXCEL_NAME, buildWorkbook } from './excel.js';
-import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
+import { codeMail, mailAvailable, maskEmail, requestMail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
-import { can } from '../src/lib/access.js';
+import { can, isAdmin } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
-import { canSeePurchase, visibleDocs } from './policy.js';
-import { SHAREABLE_DOCS } from '../src/lib/actions.js';
-import { isKycType } from '../src/lib/kyc.js';
+import { canSeePurchase, canUseDeal, visibleDocs } from './policy.js';
+import { SHAREABLE_DOCS, changeDocType, docParty } from '../src/lib/actions.js';
+import { decideChange } from '../src/lib/approvals.js';
+import { createEngine } from '../src/lib/engine.js';
+import { planRemoval, removeMany, restoreBin } from '../src/lib/remove.js';
+import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
 import { refreshToday } from '../src/lib/format.js';
 import { periodOf } from '../src/lib/periods.js';
 import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
 import { arrange, arrangeStatus } from './arrange.js';
-import { startReal } from './start.js';
-import { openFile, saveUpload, startUpload, uploadPiece } from './files.js';
+import { resetDemo, startReal } from './start.js';
+import { MAX_PHOTO, openFile, placeAgain, saveUpload, startUpload, uploadPiece } from './files.js';
 import { rulesOf } from './layout.js';
-import { pdfFor, savePdfs, statementPdf } from './pdf.js';
+import { accountPdf, payslipPdf, pdfFor, savePdfs, statementPdf } from './pdf.js';
 import { readData, signData } from './auth.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
@@ -60,6 +63,12 @@ async function readBody(req) {
   }
 }
 
+/** Vercel stops an answer above 4.5 MB unless it is sent in pieces. */
+function sendBytes(res, buffer) {
+  if (buffer.length < 4 * 1024 * 1024) return res.end(buffer);
+  for (let at = 0; at < buffer.length; at += 1024 * 1024) res.write(buffer.subarray(at, at + 1024 * 1024));
+  return res.end();
+}
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 let lastArrange = 0;
 let arranged = false;
@@ -132,7 +141,7 @@ async function createChallenge(r, payload) {
   return { id, code };
 }
 
-async function useChallenge(r, id, code, purpose) {
+async function spendChallenge(r, id, code, purpose) {
   const auth = (await r.storage.read('auth')) || { challenges: {} };
   const ch = auth.challenges?.[id];
   if (!ch || ch.purpose !== purpose || ch.exp < Date.now()) throw httpError(400, 'This code has expired. Start again to get a new code.');
@@ -194,6 +203,38 @@ function session(user, state, rev) {
   return { token: issueToken(user), user: publicUser(user), state: sanitize(state, user), rev };
 }
 
+/** Tells every admin with an e-mail address about new "Request delete" requests. */
+async function mailAdmins(r, req, asked) {
+  if (!(await mailAvailable())) return;
+  const { state } = await r.loadState();
+  const to = (state.users || []).filter((u) => isAdmin(u) && u.active && !u.deleted && u.email);
+  for (const c of asked) {
+    const plan = planRemoval(state, c.args?.items || []);
+    const lines = plan.rows.slice(0, 30).map((x) => `${x.ref}${x.party ? ` · ${x.party}` : ''} · ₹${Math.round(x.amount).toLocaleString('en-IN')} · ${x.how === 'cancel' ? 'cancel, number kept' : x.how === 'blocked' ? `not possible: ${x.why}` : 'delete'}`);
+    const mail = requestMail({ company: state.settings?.company || 'MARCX ERP', who: c.byName || 'Staff', reason: c.reason || c.args?.reason || '', lines, url: `${originOf(req)}/approvals` });
+    await Promise.all(to.map((u) => sendMail({ to: u.email, ...mail }).catch((e) => console.error('[mail]', e.message))));
+  }
+}
+
+/** Sends the 6-digit code an admin must type before records are deleted or the book is reset. */
+const CODE_FOR = { remove: 'delete or cancel records', reset: 'reset all demo data' };
+async function sendCode(r, user, purpose) {
+  if (!CODE_FOR[purpose]) throw httpError(400, 'Unknown code');
+  if (purpose === 'reset' ? user.role !== 'owner' : !isAdmin(user)) throw httpError(403, purpose === 'reset' ? 'Only the super admin can do this' : 'Only Hawas or Rifan can delete directly — send a request instead');
+  if (!user.email) throw httpError(400, 'Your login has no e-mail address. Add it in Users & roles, then try again.');
+  if (!(await mailAvailable())) throw httpError(503, 'E-mail codes are off. Turn them on in Settings → Security, then try again.');
+  const meta = await r.meta();
+  const { id, code } = await createChallenge(r, { purpose, uid: user.id });
+  await sendMail({ to: user.email, ...codeMail(code, { company: meta?.settings?.company || 'MARCX ERP', purpose: CODE_FOR[purpose] }) });
+  return { challenge: id, sentTo: maskEmail(user.email) };
+}
+async function checkCode(r, user, body, purpose) {
+  const ch = await spendChallenge(r, String(body.challenge || ''), body.code, purpose);
+  if (ch.uid !== user.id) throw httpError(403, 'This code was sent to another login');
+}
+const logLine = (user, action, ref, detail) => ({ id: `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date().toISOString(), user: user.name, action, ref, detail });
+const removalLog = (done) => done.map((d) => `${d.ref}${d.party ? ` (${d.party})` : ''} ₹${Math.round(d.amount).toLocaleString('en-IN')} ${d.how === 'cancel' ? 'cancelled' : 'deleted'}`).join(' · ').slice(0, 1500);
+
 const USERNAME_RE = /^[a-z0-9._-]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -230,7 +271,20 @@ async function makePdf(state, user, kind, id, from, to) {
   const ofPurchase = ['purchase', 'checklist'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
-  } else if (user.role === 'investor' || user.role === 'staff') throw httpError(403, 'Your role cannot open this document');
+  } else if (kind !== 'payslip' && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
+  if (kind === 'payslip') {
+    const [period, staff] = String(id).split('|');
+    const st = (state.staff || []).find((x) => x.id === staff);
+    if (!st || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw httpError(404, 'Payslip not found');
+    if (!can(user, 'payroll', 'full') && !(can(user, 'payroll', 'own') && user.staffId === staff)) throw httpError(403, 'You can open only your own payslip');
+    if (createEngine(state).payrollLine(st, period).inactive) throw httpError(404, `${st.name} has no salary in this period`);
+    return { name: `Payslip ${st.name} ${period}`, buffer: await payslipPdf(state, staff, period) };
+  }
+  if (kind === 'account') {
+    if (!can(user, 'banking')) throw httpError(403, 'Your role cannot open account statements');
+    if (id !== 'all' && !(state.accounts || []).some((a) => a.id === id)) throw httpError(404, 'Account not found');
+    return { name: `Account ${id === 'all' ? 'all' : createEngine(state).accountName(id)}`, buffer: await accountPdf(state, id, from, to) };
+  }
   if (kind === 'statement') {
     if (user.role === 'billing' || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');
     const k = (state.contacts || []).find((x) => x.id === id);
@@ -396,7 +450,7 @@ const routes = [
     let company;
     let owner;
     if (body.challenge) {
-      ({ company, owner } = await useChallenge(r, body.challenge, body.code, 'setup'));
+      ({ company, owner } = await spendChallenge(r, body.challenge, body.code, 'setup'));
     } else {
       ({ company, owner } = cleanSetup(body));
       const wantTwoStep = !body.skipTwoStep && !config.twoStepDisabled && (await mailAvailable());
@@ -454,7 +508,7 @@ const routes = [
 
   ['POST', '/auth/verify', async ({ body }) => {
     const r = await repo();
-    const ch = await useChallenge(r, body.challenge, body.code, 'login');
+    const ch = await spendChallenge(r, body.challenge, body.code, 'login');
     const { state, rev } = await r.loadState();
     const user = (state.users || []).find((u) => u.id === ch.uid);
     if (!user || !user.active) throw httpError(403, 'This user is switched off.');
@@ -503,6 +557,14 @@ const routes = [
     const before = now?.rev || 0;
     if (Number.isInteger(body.baseRev) && body.baseRev < (now?.bookRev || 0)) throw httpError(409, 'A new book was started. It is loaded now — please enter your last change again.');
     const result = await r.applyOps(user, body.ops || [], body.meta || {}, String(body.batch || '').slice(0, 40));
+    // Staff ask to delete something: the admins get an e-mail with a link to the Approvals page.
+    const asked = (body.ops || []).filter((o) => o.op === 'create' && o.collection === 'changes' && o.record?.action === 'deleteMany').map((o) => o.record);
+    if (asked.length && result.changed) {
+      const job = mailAdmins(r, req, asked).catch((e) => console.error('[mail]', e.message));
+      try {
+        waitUntil(job);
+      } catch {}
+    }
     // conflict hint: someone else saved since this browser last loaded
     return { ...result, behind: Number.isInteger(body.baseRev) && body.baseRev < before };
   }],
@@ -620,6 +682,17 @@ const routes = [
     return download ? { file: { name: f.name, mime: f.mime, buffer: f.buffer } } : { inline: { buffer: f.buffer, mime: f.mime } };
   }],
 
+  // A second reader for payment screenshots: Google Drive's own text reader, in the company's Google account.
+  ['POST', '/ocr', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role)) throw httpError(403, 'Not allowed');
+    const buf = Buffer.from(String(body.data || ''), 'base64');
+    if (!buf.length || buf.length > MAX_PHOTO) throw httpError(400, 'Send one photo');
+    const text = await r.storage.readPicture(buf, 'image/jpeg').catch((e) => (console.error('[ocr]', e.message), ''));
+    return { text: String(text).slice(0, 8000) };
+  }],
+
   // ---- PDFs: invoice, challan, receipt, note, statement ----
   ['GET', '/pdf/:kind/:id', async ({ req, params }) => {
     const r = await repo();
@@ -654,6 +727,104 @@ const routes = [
   ['POST', '/start', async ({ req, body }) => {
     const r = await repo();
     return startReal(r, await currentUser(req, r), body);
+  }],
+
+  // ---- delete and cancel, recycle bin, approvals of deletions, reset (src/lib/remove.js) ----
+  ['POST', '/codes', async ({ req, body }) => {
+    const r = await repo();
+    return sendCode(r, await currentUser(req, r), String(body.purpose || ''));
+  }],
+  ['POST', '/remove', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can delete directly — send a request instead');
+    const args = { items: (Array.isArray(body.items) ? body.items : []).map((x) => ({ collection: String(x.collection), id: String(x.id) })), reason: body.reason };
+    // Checked first on a copy, so a code is never used up for something that cannot be done.
+    const { state } = await r.loadState();
+    try {
+      removeMany(structuredClone(state), args, user);
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+    await checkCode(r, user, body, 'remove');
+    const done = await r.mutate(user.name, (s) => {
+      const out = removeMany(s, args, user);
+      s.audit.unshift(logLine(user, out.some((d) => d.how === 'delete') ? 'Deleted records' : 'Cancelled records', `${out.length} record${out.length === 1 ? '' : 's'}`, `${String(args.reason).trim()} · ${removalLog(out)} · e-mail code checked`));
+      return out;
+    });
+    return { done };
+  }],
+  ['POST', '/bin/:id/restore', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can restore');
+    return r.mutate(user.name, (s) => {
+      let out;
+      try {
+        out = restoreBin(s, params.id);
+      } catch (e) {
+        throw httpError(409, e.message);
+      }
+      s.audit.unshift(logLine(user, 'Restored from the recycle bin', out.ref, `${out.records} record(s)`));
+      return out;
+    });
+  }],
+  // One or many requests at once. Each is decided by itself: one that is no longer possible does not stop the others.
+  ['POST', '/changes/decide', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can approve');
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 100);
+    if (!ids.length) throw httpError(400, 'Choose a request');
+    return r.mutate(user.name, (s) => {
+      const results = [];
+      for (const id of ids) {
+        const copy = structuredClone(s);
+        const c = (copy.changes || []).find((x) => x.id === id);
+        try {
+          if (body.approve && c?.action === 'deleteMany' && c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list, or ask the other admin');
+          const ref = decideChange(copy, { id, approve: !!body.approve, comment: String(body.comment || '') }, user);
+          copy.audit.unshift(logLine(user, `${body.approve ? 'Approved' : 'Rejected'} · ${c.label}`, ref, [c.byName && `asked by ${c.byName}`, c.reason, c.summary, body.comment].filter(Boolean).join(' · ').slice(0, 1500)));
+          for (const k of Object.keys(copy)) s[k] = copy[k];
+          results.push({ id, ok: true });
+        } catch (e) {
+          results.push({ id, ok: false, error: e.message });
+        }
+      }
+      return { results };
+    });
+  }],
+  // Settings → Reset all demo data: owner, e-mailed code and the word RESET. A backup is made and opened again first.
+  ['POST', '/reset', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only the super admin can do this');
+    if (String(body.confirm || '').trim() !== 'RESET') throw httpError(400, 'Type RESET to confirm');
+    await checkCode(r, user, body, 'reset');
+    return resetDemo(r, user, { confirm: 'RESET', keep: (Array.isArray(body.keep) ? body.keep : []).filter((k) => ['contacts', 'staff'].includes(k)) });
+  }],
+  // Another answer to "What is this?" for a saved file.
+  ['POST', '/documents/:id/type', async ({ req, params, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    const d = (state.docs || []).find((x) => x.id === params.id && x.status !== 'removed');
+    if (!d || !visibleDocs(state, user).some((x) => x.id === d.id) || !canUseDeal(state, user, { ...d, contact: docParty(state, d) })) throw httpError(404, 'File not found or not yours to change');
+    if (isKycType(d.type) && !canOpenKyc(user)) throw httpError(403, 'Only the owner, an admin or the CA can change ID files');
+    if (isKycType(body.type) && user.role === 'billing') throw httpError(403, 'Your role cannot add seller ID');
+    if (AADHAAR_TYPES.includes(body.type) && !d.masked && !body.file?.masked) throw httpError(400, 'Cover the first 8 digits and the QR code first');
+    const old = d.fileId;
+    const saved = await r.mutate(user.name, (s) => {
+      changeDocType(s, { id: d.id, type: body.type, typeName: body.typeName, file: body.file?.id ? body.file : null }, user);
+      const now = s.docs.find((x) => x.id === d.id);
+      const h = now.typeHistory.at(-1);
+      s.audit.unshift(logLine(user, 'Changed the type of a file', now.pb || now.sale || now.rcpt || '', `${h.from} → ${h.to}`));
+      return now;
+    });
+    const { state: after } = await r.loadState();
+    if (saved.fileId === old) await placeAgain(r, after, saved).catch((e) => console.error('[move]', e.message));
+    else await r.storage.trash(old).catch((e) => console.error('[bin]', e.message)); // the uncovered photo must not stay
+    return { ok: true };
   }],
 
   // ---- storage meter and backups ----
@@ -787,7 +958,7 @@ routes.push(
   ...mcpRoutes({
     repo,
     checkLogin,
-    useChallenge,
+    spendChallenge,
     currentUserFromToken: async (req) => currentUser(req, await repo()),
     httpError,
   })
@@ -827,13 +998,13 @@ export async function handle(req, res) {
         res.setHeader('Content-Type', out.file.mime);
         res.setHeader('Content-Disposition', `attachment; filename="${out.file.name}"`);
         res.setHeader('Cache-Control', 'no-store');
-        return res.end(out.file.buffer);
+        return sendBytes(res, out.file.buffer);
       }
       if (out && out.inline) {
         res.statusCode = 200;
         res.setHeader('Content-Type', out.inline.mime);
         res.setHeader('Cache-Control', 'private, max-age=3600');
-        return res.end(out.inline.buffer);
+        return sendBytes(res, out.inline.buffer);
       }
       if (out && out.redirect) {
         res.statusCode = 302;

@@ -174,6 +174,28 @@ export async function createFile({ id, name, parent, content, mimeType = 'applic
   return res.json();
 }
 
+/**
+ * Google Drive's own text reader: the picture becomes a temporary Google Doc, its text is taken and the Doc is
+ * deleted at once. Free, and the picture never leaves the company's Google account.
+ */
+export async function ocrImage(buffer, mime, parent) {
+  const boundary = `marcx${crypto.randomBytes(8).toString('hex')}`;
+  const meta = { name: 'reading a screenshot (temporary)', mimeType: 'application/vnd.google-apps.document', parents: parent ? [parent] : undefined };
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`),
+    buffer,
+    Buffer.from(`\r\n--${boundary}--`),
+  ]);
+  const res = await driveFetch(`${config.driveUpload}/files?uploadType=multipart&supportsAllDrives=true&ocrLanguage=en&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  const { id } = await res.json();
+  try {
+    const out = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent('text/plain')}`);
+    return (await out.text()).replace(/^\uFEFF/, '');
+  } finally {
+    await deleteFile(id).catch((e) => console.error('[ocr] temporary file', e.message));
+  }
+}
+
 /** Replaces the content of an existing file. */
 export async function updateFile(id, content, mimeType = 'application/json') {
   const res = await driveFetch(

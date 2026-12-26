@@ -3,9 +3,10 @@
 //           capital ledger; partners (Rifan 40 · Momi 30 · Hawaz 30) and two buying teams are added.
 import { DEFAULT_TEAMS } from './access.js';
 import { normalizeId } from './kyc.js';
+import { accountForMode } from './money.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './periods.js';
 
-export const DATA_VERSION = 9;
+export const DATA_VERSION = 10;
 
 export const DEFAULT_PARTNERS = [
   { id: 'P-RIFAN', name: 'Rifan', share: 40 },
@@ -17,6 +18,7 @@ const first = (s) => String(s || '').trim().toLowerCase().split(/[\s(]/)[0];
 
 export function migrate(state) {
   if (!state || (state.version || 0) >= DATA_VERSION) return state;
+  if ((state.version || 0) >= 9) return migrateV10(state);
   if ((state.version || 0) >= 8) return migrateV9(state);
   if ((state.version || 0) >= 7) return migrateV8(state);
   if ((state.version || 0) >= 6) return migrateV7(state);
@@ -163,6 +165,70 @@ function migrateV9(s) {
     action: 'Upgraded the book',
     ref: 'version 9',
     detail: `Seller ID numbers shortened to the last 4 digits: ${masked}. Drive folders by month and category.`,
+  });
+  s.version = 9;
+  return migrateV10(s);
+}
+
+/** "Federal Bank, A/c 12345678901234, IFSC …" (printed on bills) → { name, last4 }. */
+function bankFrom(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const digits = t.match(/\d[\d ]{7,20}\d/)?.[0].replace(/ /g, '') || '';
+  const name = (t.split(/[,\n·|:;]|\ba\/?c\b|account|\d/i).map((x) => x.replace(/[-–\s]+$/, '').trim()).find((x) => /bank|[a-z]{3}/i.test(x)) || '').slice(0, 40);
+  return { name: name || 'Bank account', last4: digits.slice(-4) };
+}
+
+//  v9 → v10 (update of 26 December): money accounts with opening balances, an account on every money entry,
+//           moves between accounts, recycle bin, salary sheets, bank statement checks.
+function migrateV10(s) {
+  const now = new Date().toISOString();
+  s.settings = { ...s.settings };
+  const S = s.settings;
+  for (const c of ['accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'pay', 'expenses', 'credits', 'advances', 'salPay', 'capital', 'jobs', 'sales', 'receipts', 'purchases']) s[c] = Array.isArray(s[c]) ? s[c] : [];
+  const openingDate = S.openingDate || now.slice(0, 10);
+  if (!s.accounts.length) {
+    const opening = +S.opening || 0;
+    const inCash = S.openingMode === 'Cash';
+    const bank = bankFrom(S.bank);
+    s.accounts.push(
+      { id: 'A-CASH', kind: 'cash', name: 'Cash in hand', opening: inCash ? opening : 0, openingDate, counted: inCash && opening > 0, closed: false },
+      { id: 'A-BANK', kind: 'bank', ...bank, opening: inCash ? 0 : opening, openingDate, counted: !inCash && opening > 0, closed: false },
+      { id: 'A-UPI', kind: 'upi', name: 'UPI', bank: 'A-BANK', handle: S.upi || '', closed: false }
+    );
+  }
+  delete S.opening; // it is on the money accounts now
+  delete S.openingMode;
+  const at = (mode) => accountForMode(s, mode || 'Cash')?.id || '';
+  let stamped = 0;
+  const put = (r, mode = r.mode, field = 'acct') => {
+    if (r[field]) return;
+    r[field] = at(mode);
+    stamped++;
+  };
+  s.pay.forEach((r) => r.type !== 'realloc' && put(r));
+  s.receipts.forEach((r) => put(r));
+  s.expenses.forEach((r) => put(r));
+  s.credits.forEach((r) => (put(r), (r.returns || []).forEach((x) => put(x))));
+  s.advances.forEach((r) => put(r));
+  s.salPay.forEach((r) => put(r));
+  s.capital.forEach((r) => !['profit_credit', 'loss_debit'].includes(r.kind) && put(r, r.mode || 'Bank'));
+  s.jobs.forEach((r) => r.status === 'Done' && +r.cost > 0 && put(r));
+  s.sales.forEach((r) => (+r.exp > 0 || +r.comm > 0) && put(r, r.expMode || 'Cash', 'expAcct'));
+  const rules = S.periodRules || DEFAULT_PERIOD_RULES;
+  // Live payroll begins with January 2027; December is added from the Excel sheet. Books that already paid salaries go on as before.
+  if (!S.payrollFrom) {
+    const first = periodOf(openingDate, rules);
+    S.payrollFrom = s.salPay.length || first > '2027-01' ? first : '2027-01';
+  }
+  if (S.retypeAbove == null) S.retypeAbove = 50000;
+  if (S.weeklyOff == null) S.weeklyOff = 'Sunday';
+  (s.audit ||= []).unshift({
+    id: `L-v10-${Date.now().toString(36)}`,
+    at: now,
+    user: 'System (upgrade)',
+    action: 'Upgraded the book',
+    ref: 'version 10',
+    detail: `Money accounts: ${s.accounts.map((a) => a.name).join(', ')}. ${stamped} money entries now name their account.`,
   });
   s.version = DATA_VERSION;
   return s;

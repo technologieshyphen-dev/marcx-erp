@@ -1,29 +1,28 @@
-import { ArrowDownLeftIcon, ArrowUpRightIcon } from 'lucide-react';
+import { ArrowDownLeftIcon, ArrowUpRightIcon, PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Badge, Button, Card, DataTable, PageHeader, PromptDialog, SearchInput, Stat, Tabs } from '../components/ui.jsx';
+import { Badge, Button, Card, DataTable, PageHeader, SearchInput, Stat, Tabs } from '../components/ui.jsx';
 import { ReceiptDetail } from '../components/receipts.jsx';
-import { canAsk } from '../lib/access.js';
-import { isApprover } from '../lib/approvals.js';
-import { useChange } from '../lib/useChange.js';
+import { can } from '../lib/access.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { periodName } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 export function PaymentsPage() {
   let { c: e, S, month, user } = useStore();
   let r = useNavigate();
-  let change = useChange();
-  let [voiding, setVoiding] = useState(null);
+  let del = useRemove('pay');
   let [rid, setRid] = useState('');
   let live = (t) => t.status !== 'cancelled' && t.type !== 'realloc';
   let TYPE = { refund: 'Refund to buyer', sellerRefund: 'Refund from seller', realloc: 'Moved between invoices' };
   let [i, a] = useFilterParam('all');
   let [o, s] = useState('');
   let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
+  let acctName = (x) => e.acctOf(x);
   let l = (t) => e.C(t.contact || (e.SL(t.doc) || e.P(t.doc))?.contact);
   let u = c.filter(
-    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, e.ref, e.utr])
+    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, acctName(e), e.ref, e.utr, String(e.amount)])
   );
   let d = S.pay.filter((t) => live(t) && t.kind === 'in' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
   let f = S.pay.filter((t) => live(t) && t.kind === 'out' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
@@ -32,6 +31,13 @@ export function PaymentsPage() {
       <PageHeader
         title="Payments"
         sub="Payments made to sellers (PM/26-27/…) and received from dealers (PR/26-27/…). Each posts to Cash & Bank automatically."
+        actions={
+          can(user, 'receipts', 'full') && (
+            <Button variant="ok" icon={PlusIcon} onClick={() => r('/receipts?new=1')}>
+              Receive payment
+            </Button>
+          )
+        }
       />
       <div className="grid grid-cols-2 gap-3">
         <Stat label={`Received · ${periodName(month)}`} value={inr(d)} icon={ArrowDownLeftIcon} tone="ok" />
@@ -51,6 +57,7 @@ export function PaymentsPage() {
           />
           <DataTable
             rows={u}
+            pick={del.pick}
             exportName="payments"
             onRow={(t) =>
               t.rcpt && (S.receipts || []).some((x) => x.id === t.rcpt)
@@ -91,11 +98,11 @@ export function PaymentsPage() {
               },
               {
                 key: 'mode',
-                label: 'Mode',
+                label: 'Account · reference',
                 mobile: 'badge',
                 render: (e) => (
                   <Badge tone={e.kind === 'in' ? 'ok' : 'warn'}>
-                    {e.mode}
+                    {acctName(e)}
                     {e.utr || e.ref ? ` · ${e.utr || e.ref}` : ''}
                   </Badge>
                 ),
@@ -116,18 +123,17 @@ export function PaymentsPage() {
                 key: 'x',
                 label: '',
                 render: (t) =>
-                  canAsk(user, 'payments') &&
-                  t.status !== 'cancelled' && (
+                  del.allowed && (
                     <Button
                       size="sm"
                       variant="ghost"
                       className="text-neg"
                       onClick={(ev) => {
                         ev.stopPropagation();
-                        setVoiding(t);
+                        del.ask(t.id);
                       }}
                     >
-                      {isApprover(user) ? 'Void' : 'Ask to void'}
+                      {del.word}
                     </Button>
                   ),
               },
@@ -148,16 +154,7 @@ export function PaymentsPage() {
         </div>
       </Card>
       {rid && <ReceiptDetail id={rid} onClose={() => setRid('')} />}
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Void ${voiding?.rcpt && voiding.rcpt !== voiding.id ? `receipt ${voiding.rcpt}` : voiding?.id}?`}
-        label="Reason (kept in the audit log)"
-        okText={isApprover(user) ? 'Void' : 'Send for approval'}
-        tone="danger"
-        hint={voiding?.rcpt ? 'The whole receipt (all its allocations) is voided; invoices become due again.' : 'The payment stays in the book marked void; the bill becomes due again.'}
-        onOk={(reason) => change('voidPayment', { id: voiding.id, rcpt: voiding.rcpt, reason }, { ref: voiding.rcpt || voiding.id, okMessage: 'Payment voided' }) && setVoiding(null)}
-      />
+      {del.ui}
     </>
   );
 }

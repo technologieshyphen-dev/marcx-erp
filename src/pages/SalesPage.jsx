@@ -20,6 +20,11 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import { AccountField, startVia } from '../components/money.jsx';
+import { FilesPanel } from '../components/documents.jsx';
+import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
+import { useRemove } from '../components/remove.jsx';
+import { SerialTag } from '../components/unitExtras.jsx';
 import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { PayStatus, SaleStatus, TAX_LABELS } from '../components/status.jsx';
@@ -55,7 +60,6 @@ import {
   belowFloor,
   confirmPriceNote,
   convertProforma,
-  deleteRecord,
   needsEway,
   setEway,
   createNote,
@@ -74,6 +78,7 @@ import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useChange } from '../lib/useChange.js';
+import { useOpenRef } from '../lib/openref.js';
 function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let { S: a, c, act, user } = useStore();
   let taxOnly = user.role === 'billing';
@@ -109,8 +114,12 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       exp: '',
       comm: '',
       recvNow: '',
-      mode: 'UPI',
+      ...startVia(a, user, 'in'),
+      expAcct: startVia(a, user, 'expense').acct,
+      expMode: '',
       ref: '',
+      remark: '',
+      remarkPrint: true,
     };
   });
   let [d, f] = useState('');
@@ -121,7 +130,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     }));
   let S0 = a.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
   let m = S0
-    .filter((e) => textMatch(d, [e.id, e.sku, c.uname(e), e.serial, e.cat, c.C(e.dealer).name]));
+    .filter((e) => textMatch(d, [e.id, e.sku, c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name]));
   let h = (e) =>
     u((t) => {
       let n = {
@@ -357,6 +366,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {e.sku}
                         {' · '}
                         {e.serial}
+                        {e.noSerial ? ' · serial pending' : ''}
                         {costs && ` · cost ${inr(c.unitCost(e))}`}
                         {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
                         {' · '}
@@ -429,11 +439,16 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
               />
             </Field>
           </div>
+          {l.kind === 'invoice' && (+l.exp > 0 || +l.comm > 0) && (
+            <AccountField className="mt-3" label="Expenses paid from" use="expense" acct={l.expAcct} mode={l.expMode} onChange={(v) => p({ expAcct: v.acct, expMode: v.mode })} />
+          )}
           {l.kind === 'invoice' && (
             <div className="mt-3">
               <PaymentFields
                 label="Received now"
+                from="in"
                 amount={l.recvNow}
+                acct={l.acct}
                 mode={l.mode}
                 refNo={l.ref}
                 max={total}
@@ -442,9 +457,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                     ...(e.amount != null && {
                       recvNow: e.amount,
                     }),
-                    ...(e.mode && {
-                      mode: e.mode,
-                    }),
+                    ...(e.acct && { acct: e.acct, mode: e.mode }),
                     ...(e.ref != null && {
                       ref: e.ref,
                     }),
@@ -454,6 +467,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             </div>
           )}
         </section>
+        <RemarksField remark={l.remark} remarkPrint={l.remarkPrint} onChange={p} label={l.kind === 'invoice' ? 'Remarks on the bill' : 'Remarks'} />
         {(low.length > 0 || (!costs && g.length > 0)) && l.kind === 'invoice' && (
           <div className={cx('rounded-2xl border p-3', low.length ? 'border-neg/40 bg-neg-soft' : 'border-line')}>
             {low.length > 0 && (
@@ -553,14 +567,17 @@ function CreditHelp({ children }) {
   );
 }
 function SaleDetail({ id, onClose }) {
+  const openRef = useOpenRef();
   let { c: n, S: r, act, user } = useStore();
   let change = useChange();
-  let [voiding, setVoiding] = useState(null);
+  let del = useRemove('sales', { onDone: onClose });
+  let delNote = useRemove('notes');
+  let [remarking, setRemarking] = useState('');
+  let [shipping, setShipping] = useState(false);
   let [retype, setRetype] = useState(false);
   let [sharing, setSharing] = useState(false);
   let o = useNavigate();
   let [s, c] = useState(false);
-  let [l, u] = useState(false);
   let [d, f] = useState(null);
   let [p, m] = useState(null);
   let h = n.SL(id);
@@ -579,7 +596,7 @@ function SaleDetail({ id, onClose }) {
   let S = r.pay.filter((e) => e.doc === h.id);
   let C = can(user, 'sales', 'full');
   let w = st.stage === 'confirmed' ? 0 : st.stage === 'shipped' ? 1 : 2;
-  let T = `${r.settings.brand} — Invoice ${h.id}\nDate ${fmtDate(h.date)}\n${h.lines.map((e) => `${n.uname(n.U(e.unit))} (${n.U(e.unit).serial}) ${inr(e.price)}`).join('\n')}\nTotal ${inr(n.saleNet(h))}\nReceived ${inr(n.docPaid(h.id))}\nBalance ${inr(y)}\nUPI: ${r.settings.upi}`;
+  let T = `${r.settings.brand} — Invoice ${h.id}\nDate ${fmtDate(h.date)}\n${h.lines.map((e) => `${n.uname(n.U(e.unit))} (${n.U(e.unit).serial}) ${inr(e.price)}`).join('\n')}\nTotal ${inr(n.saleNet(h))}\nReceived ${inr(n.docPaid(h.id))}\nBalance ${inr(y)}${h.remark && h.remarkPrint !== false ? `\nRemarks: ${h.remark}` : ''}\nUPI: ${r.settings.upi}`;
   return (
     <Modal
       open
@@ -603,7 +620,7 @@ function SaleDetail({ id, onClose }) {
         C && (
           <>
             <MoreActions>
-            <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
+            <Button variant="ghost" icon={BanIcon} onClick={() => del.ask(h.id)} className="mr-auto text-neg">
               Cancel
             </Button>
             <SharePdfButton kind="sale" id={h.id} phone={_.phone} text={T} />
@@ -663,16 +680,7 @@ function SaleDetail({ id, onClose }) {
             {h.status === 'confirmed' && (
               <Button
                 icon={TruckIcon}
-                onClick={() =>
-                  act(
-                    (e) => shipSale(e, h.id),
-                    {
-                      action: 'Marked shipped',
-                      ref: h.id,
-                    },
-                    'Marked shipped · delivery challan made'
-                  )
-                }
+                onClick={() => setShipping(true)}
               >
                 Mark shipped
               </Button>
@@ -735,6 +743,8 @@ function SaleDetail({ id, onClose }) {
             </div>
           </div>
         )}
+        <RemarkLine rec={h} onEdit={C ? () => setRemarking('remark') : null} />
+        {h.challan && <RemarkLine rec={h} field="challanRemark" label="Remarks on the delivery challan" onEdit={C ? () => setRemarking('challanRemark') : null} />}
         <div className="grid gap-3 sm:grid-cols-2">
           <DefList
             rows={[
@@ -777,6 +787,7 @@ function SaleDetail({ id, onClose }) {
           <DataTable
             dense
             rows={h.lines}
+            onRow={(e) => openRef(e.unit)}
             hide={seesCost(user) ? [] : ['cost', 'p']}
             rowKey={(e) => e.unit}
             columns={[
@@ -796,7 +807,7 @@ function SaleDetail({ id, onClose }) {
                 key: 'serial',
                 label: 'Serial / IMEI',
                 mobile: 'sub',
-                render: (e) => <span className="font-mono text-[12px]">{n.U(e.unit).serial}</span>,
+                render: (e) => <SerialTag unit={n.U(e.unit)} />,
               },
               {
                 key: 'h',
@@ -857,6 +868,7 @@ function SaleDetail({ id, onClose }) {
             <DataTable
               dense
               rows={g}
+              onRow={(e) => openRef(e.id)}
               columns={[
                 {
                   key: 'id',
@@ -906,8 +918,8 @@ function SaleDetail({ id, onClose }) {
                             Goods came back
                           </Button>
                         )}
-                        <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => setVoiding(e)}>
-                          Void
+                        <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => delNote.ask(e.id)}>
+                          {delNote.word}
                         </Button>
                       </span>
                     ),
@@ -929,10 +941,15 @@ function SaleDetail({ id, onClose }) {
           </div>
         )}
         <div>
+          <h3 className="mb-2 text-[13.5px] font-bold">Files of this sale</h3>
+          <FilesPanel sale={h.id} empty="Courier slip, payment screenshot, photos… any time." />
+        </div>
+        <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Payments received</h3>
           <DataTable
             dense
             rows={S}
+            onRow={(e) => openRef(e.rcpt || e.id)}
             empty="Nothing received yet"
             columns={[
               {
@@ -948,8 +965,8 @@ function SaleDetail({ id, onClose }) {
               },
               {
                 key: 'mode',
-                label: 'Mode',
-                render: (e) => `${e.mode}${e.ref ? ` · ${e.ref}` : ''}`,
+                label: 'Received in',
+                render: (e) => `${n.acctOf(e)}${e.ref ? ` · ${e.ref}` : ''}`,
               },
               {
                 key: 'amt',
@@ -966,6 +983,7 @@ function SaleDetail({ id, onClose }) {
         open={s}
         onClose={() => c(false)}
         title={`Receive payment · ${h.id}`}
+        from="in"
         max={y}
         onSave={(e) =>
           act(
@@ -1004,28 +1022,10 @@ function SaleDetail({ id, onClose }) {
           ) && m(null)
         }
       />
-      <PromptDialog
-        open={l}
-        onClose={() => u(false)}
-        title={`Cancel ${h.id}?`}
-        label="Reason (kept in the audit log)"
-        type="textarea"
-        okText="Cancel invoice"
-        tone="danger"
-        hint="The number is kept — the invoice stays in the book marked cancelled; units go back to stock."
-        onOk={(e) => change('cancelSale', { id: h.id, reason: e }, { ref: h.id, okMessage: 'Invoice cancelled' }) && u(false)}
-      />
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Void ${voiding?.id}?`}
-        label="Reason (kept in the audit log)"
-        type="textarea"
-        okText="Void"
-        tone="danger"
-        hint={voiding?.units?.length ? 'The returned units go back to “sold” (only if they are still in stock). A refund paid on it is voided too.' : 'The note stays in the book marked void.'}
-        onOk={(e) => change('voidNote', { id: voiding.id, reason: e }, { ref: voiding.id, okMessage: 'Voided' }) && setVoiding(null)}
-      />
+      {del.ui}
+      {delNote.ui}
+      {remarking && <RemarkSheet collection="sales" rec={h} field={remarking} title={remarking === 'remark' ? 'Remarks on the bill' : 'Remarks on the challan'} onClose={() => setRemarking('')} />}
+      {shipping && <ShipSheet sale={h} onClose={() => setShipping(false)} />}
       <PromptDialog
         open={ewayOpen}
         onClose={() => setEwayOpen(false)}
@@ -1292,7 +1292,7 @@ function RetypeDialog({ s, onClose, onSave }) {
   );
 }
 export function SalesReturnForm({ s: e, onClose }) {
-  let { c: i, act } = useStore();
+  let { S, c: i, act, user } = useStore();
   let open = e.lines.filter((t) => !i.isReturned(e, t));
   let [f, setF] = useState({
     units: open.length === 1 ? { [open[0].unit]: 'good' } : {},
@@ -1300,6 +1300,7 @@ export function SalesReturnForm({ s: e, onClose }) {
     date: TODAY,
     refundMode: 'adjust',
     refund: '',
+    ...startVia(S, user, 'out'),
   });
   let picked = Object.keys(f.units);
   let value = open.filter((t) => f.units[t.unit]).reduce((a, t) => a + t.price, 0);
@@ -1325,7 +1326,7 @@ export function SalesReturnForm({ s: e, onClose }) {
                     units: picked.map((u) => ({ unit: u, cond: f.units[u] })),
                     reason: f.reason,
                     date: f.date,
-                    refund: { mode: f.refundMode, amount: f.refundMode === 'adjust' ? 0 : +f.refund || canRefund },
+                    refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || canRefund },
                   }),
                 { action: 'Sales return', ref: e.id, detail: f.reason },
                 'Sales return saved · units back in stock'
@@ -1379,15 +1380,17 @@ export function SalesReturnForm({ s: e, onClose }) {
             onChange={(v) => setF({ ...f, refundMode: v })}
             options={[
               ['adjust', 'Adjust in balance'],
-              ['Cash', 'Cash refund'],
-              ['Bank', 'Bank refund'],
+              ['money', 'Refund the money'],
             ]}
           />
         </Field>
         {f.refundMode !== 'adjust' && (
-          <Field label="Refund amount">
-            <Input type="number" value={f.refund} placeholder={String(Math.round(canRefund))} onChange={(x) => setF({ ...f, refund: x.target.value })} />
-          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Refund amount">
+              <Input type="number" inputMode="decimal" value={f.refund} placeholder={String(Math.round(canRefund))} onChange={(x) => setF({ ...f, refund: x.target.value })} />
+            </Field>
+            <AccountField label="Paid from" use="out" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          </div>
         )}
         <Field label="Reason (prints on the return)">
           <Input value={f.reason} onChange={(x) => setF({ ...f, reason: x.target.value })} placeholder="Cooling issue" />
@@ -1403,7 +1406,7 @@ function ProformaDetail({ id, onClose, onConverted }) {
   let { c: r, S, act, user } = useStore();
   let [askTax, setAskTax] = useState(false);
   let [editing, setEditing] = useState(false);
-  let [removing, setRemoving] = useState(false);
+  let del = useRemove('proformas', { onDone: onClose });
   let s = (S.proformas || []).find((t) => t.id === id);
   if (!s) {
     return null;
@@ -1425,7 +1428,7 @@ function ProformaDetail({ id, onClose, onConverted }) {
         s.status === 'draft' &&
         can(user, 'sales', 'full') && (
           <>
-            <Button variant="ghost" className="mr-auto text-neg" onClick={() => setRemoving(true)}>
+            <Button variant="ghost" className="mr-auto text-neg" onClick={() => del.ask(s.id)}>
               Delete
             </Button>
             <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
@@ -1509,16 +1512,7 @@ function ProformaDetail({ id, onClose, onConverted }) {
         A proforma does not touch stock, profit or GST. It becomes a numbered, locked invoice when converted.
       </Hint>
       {editing && <ProformaPrices s={s} onClose={() => setEditing(false)} />}
-      <PromptDialog
-        open={removing}
-        onClose={() => setRemoving(false)}
-        title={`Delete ${s.id}?`}
-        label="Reason"
-        okText="Delete"
-        tone="danger"
-        hint="It is hidden from the list; its number is not used again."
-        onOk={(reason) => act((e) => deleteRecord(e, { collection: 'proformas', id: s.id, reason }, user), { action: 'Deleted proforma', ref: s.id, detail: reason }, 'Proforma deleted') && (setRemoving(false), onClose())}
-      />
+      {del.ui}
     </Modal>
   );
 }
@@ -1572,6 +1566,8 @@ export function SalesPage() {
   let [d, f] = useState('');
   let [p, m] = useState(false);
   let { isNew, setNew, openId, setOpenId, preset } = useOpenParams();
+  let del = useRemove('sales');
+  let delPf = useRemove('proformas');
   let x = e
     .sales()
     .filter((t) => taxOk(t) && periodMatch(e, month, l, t))
@@ -1591,6 +1587,8 @@ export function SalesPage() {
         <Card>
           <DataTable
             rows={S}
+            pick={delPf.pick}
+            exportName="proformas"
             onRow={(e) => f(e.id)}
             empty="No proformas"
             columns={[
@@ -1675,7 +1673,8 @@ export function SalesPage() {
       t.id,
       e.C(t.contact).name,
       e.C(t.contact).phone,
-      ...t.lines.map((t) => `${e.uname(e.U(t.unit))} ${e.U(t.unit).serial} ${e.U(t.unit).sku}`),
+      t.remark,
+      ...t.lines.map((t) => `${e.uname(e.U(t.unit))} ${e.U(t.unit)?.serial} ${e.U(t.unit)?.tempId || ''} ${e.U(t.unit)?.sku}`),
     ])
   );
   let T = (e) => w.reduce((t, n) => t + e(n), 0);
@@ -1769,6 +1768,7 @@ export function SalesPage() {
           />
           <DataTable
             rows={w}
+            pick={del.pick}
             exportName="sales"
             hide={[...(seesCost(user) ? [] : ['cost', 'profit', 'gst']), ...(seesDues(user) ? [] : ['recv', 'due'])]}
             onRow={(e) => setOpenId(e.id)}
@@ -1938,5 +1938,29 @@ function SalesActions({ children, setNew, setNewPf, user }) {
       />
       {children}
     </>
+  );
+}
+/** Ship a sale: the delivery challan is made, with its own remarks. */
+function ShipSheet({ sale, onClose }) {
+  let { act } = useStore();
+  let [f, setF] = useState({ remark: sale.remark || '', remarkPrint: sale.remarkPrint !== false });
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Mark shipped · ${sale.id}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button icon={TruckIcon} onClick={() => act((e) => shipSale(e, sale.id, TODAY, { challanRemark: f.remark, challanRemarkPrint: f.remarkPrint }), { action: 'Marked shipped', ref: sale.id }, 'Marked shipped · delivery challan made') && onClose()}>
+            Mark shipped
+          </Button>
+        </>
+      }
+    >
+      <RemarksField label="Remarks on the delivery challan" {...f} onChange={(x) => setF({ ...f, ...x })} />
+    </Sheet>
   );
 }

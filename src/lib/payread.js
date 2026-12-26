@@ -31,41 +31,107 @@ const num = (s) => Number(String(s).replace(/[,\s]/g, ''));
 const NUMBER = String.raw`\d{1,3}(?:[,.]\d{2,3})*,\d{3}(?:\.\d{1,2})?|\d{1,8}(?:\.\d{1,2})?`;
 const SIGN = String.raw`(?:₹|rs\.?|inr|rupees)`;
 
-function readAmount(lines, text) {
+// Indian apps group 3-2-2: 3,000 · 23,000 · 2,35,000 — never 235,000 or 1,000,000.
+const GROUPED = /^\d{1,2}(,\d{2})*,\d{3}(\.\d{1,2})?$/;
+// Words that say "this is the payment", and words that say "this is some other amount".
+const PAID = /\b(paid|received|amount|sent|credited|debited|transferred|transfer|payment|total)\b/i;
+const NOT_PAID = /balance|\bbal\b|avl|avail|limit|cashback|reward|\bfee\b|charge|offer|\bemi\b|save|won\b/i;
+
+/**
+ * The reader often sees ₹ as "2" or "7" ("₹3,000" → "23,000"). Every Indian payment screen prints a sign before the
+ * amount, so when no sign was read and the number starts with 2 or 7, the number without that digit is possible too.
+ */
+export function withoutSign(shown, first = '27') {
+  const t = String(shown).replace(/\s/g, '');
+  if (!first.includes(t[0]) || !/^\d\d/.test(t)) return 0;
+  const rest = t.slice(1);
+  if (/^0/.test(rest)) return 0;
+  // 23,000 → 3,000 · 21,00,000 → 1,00,000 · 2500 → 500 (a real 2,500 would have a comma)
+  const ok = /,/.test(t) ? GROUPED.test(rest) : /^\d{1,3}(\.\d{1,2})?$/.test(rest);
+  return ok ? num(rest) : 0;
+}
+
+/** Every place on the screenshot where an amount is written. → { words, places: [{ value, alt, signed, kind, raw }] } */
+function findAmounts(lines, text) {
   const words = wordsToNumber((text.match(/rupees?\s+([a-z\s-]{3,120}?)\s+only/i) || text.match(/^([a-z\s-]*(?:hundred|thousand|lakh|crore)[a-z\s-]*)\s+only/im) || [])[1]);
-  const found = [];
-  const push = (value, sure, weight) => value > 0 && value < 1e9 && found.push({ value, sure, weight });
+  const places = [];
+  const push = (shown, signed, kind, line) => {
+    const value = num(shown);
+    const raw = String(shown).replace(/\s/g, '');
+    const sure = signed === 'sure';
+    const odd = !sure && /,/.test(raw) && !GROUPED.test(raw); // grouped as no Indian app does: a digit was read wrong
+    if (value > 0 && value < 1e9) places.push({ value, alt: signed ? 0 : odd ? withoutSign(raw, '123456789') : withoutSign(raw), odd, signed: sure, kind, raw, line });
+  };
   lines.forEach((line, i) => {
     const l = line.trim();
+    const taken = [];
+    const near = (at) => l.slice(Math.max(0, at - 24), at);
+    const kindOf = (rest) => (rest.replace(/[\s:.,/-]/g, '').length === 0 ? 'big' : PAID.test(l) || PAID.test(lines[i - 1] || '') ? 'text' : 'other');
     // a real currency sign in front
     for (const m of l.matchAll(new RegExp(`${SIGN}\\s*(${NUMBER})`, 'gi'))) {
-      const near = `${lines[i - 1] || ''} ${l}`;
-      if (/balance|avl|avail|limit|cashback|reward/i.test(l.slice(Math.max(0, m.index - 22), m.index))) continue;
-      push(num(m[1]), true, 10 + (/credited|received|paid|amount|debited|sent/i.test(near) ? 4 : 0) - i * 0.05);
+      taken.push([m.index, m.index + m[0].length]);
+      if (NOT_PAID.test(near(m.index))) continue;
+      push(m[1], 'sure', kindOf(l.replace(m[0], '')), i);
     }
+    const free = (at) => !taken.some(([x, y]) => at >= x && at < y);
     // a sign the reader took for ₹ (¥ $ * < …) right before a number with commas, anywhere on the line
-    for (const m of l.matchAll(/(?:^|\s)[¥$€£*<>%&?=]\s?(\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,2})?)(?=\s|$)/g)) push(num(m[1]), true, 8 - i * 0.05);
+    for (const m of l.matchAll(/(?:^|\s)[¥$€£*<>%&?=]\s?(\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,2})?)(?=\s|$)/g)) {
+      if (!free(m.index + 1) || NOT_PAID.test(near(m.index))) continue;
+      taken.push([m.index, m.index + m[0].length]);
+      push(m[1], 'like', kindOf(l.replace(m[0], '')), i);
+    }
     // the amount alone on its line; the ₹ sign is often read as another character
     const alone = l.match(new RegExp(`^([^\\dA-Za-z\\s]|[A-Za-z?&%€£¥<]{1,2})?\\s*(${NUMBER})\\s*(?:/-)?$`));
-    if (alone && !/^\d{9,}$/.test(l.replace(/\s/g, ''))) {
+    if (alone && free(0) && !/^\d{9,}$/.test(l.replace(/\s/g, ''))) {
       const v = num(alone[2]);
-      const grouped = /,/.test(alone[2]);
-      if (alone[1]) push(v, grouped || v >= 10, 7 - i * 0.05);
-      else if (grouped || (v >= 10 && l.length <= 9)) push(v, false, 4 + (grouped ? 1.5 : 0) - i * 0.05);
+      if (NOT_PAID.test(lines[i - 1] || '') && !alone[1]) return;
+      if (/,/.test(alone[2]) || (v >= 10 && l.length <= 9)) push(alone[2], alone[1] ? 'like' : '', 'big', i);
+      return;
     }
+    // "Paid 23,000 to …" where the sign got lost
+    const said = l.match(new RegExp(`\\b(?:paid|received|amount|sent|credited|debited|transferred)(?:\\s+(?:of|a|an))*[\\s:=.-]{1,5}(${NUMBER})(?![\\d:/-])`, 'i'));
+    if (said && free(said.index + said[0].length - said[1].length) && (/,/.test(said[1]) || num(said[1]) >= 100) && !/^\d{7,}$/.test(said[1]) && !NOT_PAID.test(said[0])) push(said[1], '', 'text', i);
+    // a name and its amount in one row, the sign lost: “SRI MOBILES CHENNAI   3,000”
+    const end = l.match(/[^\d,.:/-]\s+(\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,2})?)$/);
+    if (end && free(l.length - end[1].length) && !NOT_PAID.test(l)) push(end[1], '', PAID.test(l) ? 'text' : 'row', i);
   });
-  if (words) return { amount: words, sure: true, others: [] };
-  found.sort((a, b) => b.weight - a.weight);
-  if (!found.length) return { amount: 0, sure: false, others: [] };
-  const best = found[0];
-  const others = [];
-  if (!best.sure) {
-    // "21,00,000" may be "₹1,00,000": offer the number without its first digit as well
-    const s = String(Math.trunc(best.value));
-    if (s.length > 2 && /^[2378]/.test(s) && s[1] !== '0') others.push(+s.slice(1));
-  }
-  const second = found.find((f) => f.value !== best.value && f.sure);
-  return { amount: best.value, sure: best.sure && !(second && second.weight > best.weight - 2), others: [...others, ...(second ? [second.value] : [])].slice(0, 2) };
+  return { words, places };
+}
+
+/**
+ * Decides the amount from every place it was read, in one or more readings of the same picture. Each place allows one
+ * or two values ("23,000" without a sign: 23,000 or 3,000); the amount is the value every place allows.
+ * `place.look` (from the picture, see firstSign): the first character looks like a 'rupee' sign or a 'digit'.
+ * → { amount, conf, clash, options } — amount 0 with `clash` when places say different things.
+ */
+export function decideAmount(readings) {
+  const none = { amount: 0, conf: 0, clash: false, options: [] };
+  const word = readings.map((r) => r.words).find(Boolean);
+  if (word) return { ...none, amount: word, conf: 99 };
+  const all = readings.flatMap((r, n) => r.places.map((p) => ({ ...p, n })));
+  // the payment is written big, or next to "Paid / Received / Amount"; other amounts count only when there is nothing better
+  const top = ['big', 'text', 'row', 'other'].find((k) => all.some((p) => p.kind === k));
+  if (!top) return none;
+  let main = all.filter((p) => ['big', 'text'].includes(p.kind));
+  if (!main.length) main = all.filter((p) => p.kind === top);
+  if (top === 'row' || top === 'other') main = main.filter((p) => p.value === main[0].value || p.alt === main[0].value || p.value === main[0].alt);
+  const views = main.map((p) => {
+    const bare = p.look === 'rupee' && !p.signed ? withoutSign(p.raw, '123456789') || p.alt : 0;
+    const allows = bare ? [bare] : p.odd ? (p.alt ? [p.alt] : []) : p.alt && p.look !== 'digit' ? [p.value, p.alt] : [p.value];
+    return { ...p, allows, firm: p.signed || !!bare || (p.look === 'digit' && !p.odd) };
+  });
+  const options = [...new Set(views.flatMap((v) => [...v.allows, v.value, ...(v.odd && !v.alt && v.value % 10 === 0 ? [v.value / 10] : [])]))];
+  const useful = views.filter((v) => v.allows.length);
+  if (!useful.length) return { ...none, clash: true, options: options.slice(0, 4) };
+  const common = useful[0].allows.filter((x) => useful.every((v) => v.allows.includes(x)));
+  if (!common.length) return { ...none, clash: true, options: options.slice(0, 4) };
+  const amount = common.length > 1 ? Math.min(...common) : common[0]; // both possible: ₹ was read as 2 or 7
+  const places = new Set(useful.map((v) => `${v.n}:${v.line}`)).size;
+  const readers = new Set(useful.map((v) => v.n)).size;
+  const firm = useful.some((v) => v.firm);
+  let conf = common.length > 1 ? 60 : firm ? (places > 1 ? 97 : 92) : places > 1 && readers > 1 ? 91 : useful[0].alt || useful[0].odd ? 60 : 80;
+  if (views.length > useful.length) conf = Math.min(conf, 88);
+  return { amount, conf, clash: false, options: options.filter((x) => x !== amount).slice(0, 3) };
 }
 
 function readDate(text) {
@@ -166,13 +232,16 @@ function readPayer(lines, text, company) {
 export function parsePayment(raw, { company } = {}) {
   const text = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const a = readAmount(lines, text);
+  const found = findAmounts(lines, text);
+  const a = decideAmount([found]);
   const u = readUtr(lines, text);
   const app = APPS.find(([, re]) => re.test(text))?.[0] || (BANKS.test(text) ? 'Bank app' : '');
   const out = {
     amount: a.amount || '',
-    amountSure: a.sure,
-    amountOptions: a.others,
+    amountSure: a.conf >= 90,
+    amountClash: a.clash,
+    amountOptions: a.options,
+    found, // every amount seen, to compare several readings
     date: readDate(text),
     time: readTime(text),
     utr: u.utr,
@@ -187,12 +256,37 @@ export function parsePayment(raw, { company } = {}) {
 }
 
 /** Joins two readings of the same picture: the first wins, the second fills what it could not see. */
-export function mergeReads(a, b) {
-  const out = { ...a };
-  if (!out.amount || (!out.amountSure && b.amountSure)) Object.assign(out, { amount: b.amount, amountSure: b.amountSure, amountOptions: b.amountOptions });
-  if (!out.utr || (!out.utrSure && b.utrSure)) Object.assign(out, { utr: b.utr, utrSure: b.utrSure });
-  for (const k of ['date', 'time', 'payer']) out[k] ||= b[k];
-  if (!out.app || /bank/i.test(out.app)) out.app = b.app && !/bank/i.test(b.app) ? b.app : out.app;
+export const mergeReads = (a, b) => joinReads([a, b]);
+
+/**
+ * Joins several readings of the same picture and says how certain each field is (`conf`, 0–100).
+ * Two readings that agree: 97. One clear reading: 92. Readings that differ: 55, to be checked by hand.
+ */
+export function joinReads(reads) {
+  const list = reads.filter(Boolean);
+  const a = decideAmount(list.map((r) => r.found));
+  const out = { ...list[0], amount: a.amount || '', amountSure: a.conf >= 90, amountClash: a.clash, amountOptions: a.options };
+  const conf = { amount: a.amount ? a.conf : 0 };
+  const squash = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const alike = (x, y, k) => (k === 'payer' ? squash(x).includes(squash(y)) || squash(y).includes(squash(x)) : squash(x) === squash(y));
+  for (const k of ['date', 'time', 'utr', 'payer']) {
+    const vals = list.map((r) => ({ v: r[k], sure: k !== 'utr' || r.utrSure })).filter((x) => x.v);
+    // a clearly labelled UTR goes before a loose one
+    const best = vals.find((x) => x.sure) || vals[0];
+    out[k] = best?.v || '';
+    if (k === 'time') continue;
+    if (!best) conf[k] = 0;
+    else {
+      const same = vals.filter((x) => alike(x.v, best.v, k)).length;
+      const differ = vals.some((x) => x.sure && !alike(x.v, best.v, k));
+      conf[k] = differ && same < 2 ? 55 : same > 1 ? 97 : best.sure ? (k === 'payer' ? 90 : 92) : 70;
+    }
+  }
+  out.utrSure = conf.utr >= 90;
+  const app = list.map((r) => r.app).filter(Boolean);
+  out.app = app.find((x) => !/bank/i.test(x)) || app[0] || '';
+  out.mode = list.find((r) => r.mode !== 'UPI')?.mode && !app.some((x) => !/bank/i.test(x)) ? list.find((r) => r.mode !== 'UPI').mode : list[0].mode;
+  out.conf = conf;
   out.missing = ['amount', 'date', 'utr', 'payer'].filter((k) => !out[k]);
   return out;
 }

@@ -21,7 +21,9 @@ import { fmtDate, inr } from '../lib/format.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { periodName, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 export function PerformancePage() {
+  const openRef = useOpenRef();
   let { c: e, user, month } = useStore();
   let [r, i] = useState('period');
   let a = e.pRange(month);
@@ -291,6 +293,7 @@ export function PerformancePage() {
             dense
             rows={c.units}
             rowKey={(e) => e.id}
+            onRow={(e) => openRef(e.id)}
             columns={[
               {
                 key: 'i',

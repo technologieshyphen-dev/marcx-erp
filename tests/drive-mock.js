@@ -2,6 +2,7 @@
 import http from 'node:http';
 
 export async function startDriveMock() {
+  const ocr = { text: '' }; // what Google's text reader answers
   const files = new Map(); // id -> { id, name, mimeType, parents, appProperties, content, trashed, modifiedTime }
   const calls = [];
   const mails = [];
@@ -91,7 +92,13 @@ export async function startDriveMock() {
       files.set(f.id, f);
       return json(200, pub(f));
     }
-    let m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/);
+    let m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/);
+    if (m && req.method === 'GET') {
+      if (!files.has(m[1])) return json(404, { error: { message: 'File not found' } });
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      return res.end(ocr.text);
+    }
+    m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/);
     if (m && req.method === 'PATCH') {
       const f = files.get(m[1]);
       if (!f) return json(404, { error: { message: 'File not found' } });
@@ -151,6 +158,7 @@ export async function startDriveMock() {
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     files,
+    ocr,
     quota,
     calls,
     mails,

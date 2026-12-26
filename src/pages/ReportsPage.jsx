@@ -23,6 +23,7 @@ import { useFilterParam } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { periodDays, periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 const plColumns = (e) => [
   {
     key: 'm',
@@ -478,6 +479,7 @@ function ProfitTrend() {
   );
 }
 function Ageing() {
+  const openRef = useOpenRef();
   let { c, S } = useStore();
   let n = [
     [0, 15, '0–15 days'],
@@ -573,6 +575,7 @@ function Ageing() {
         <DataTable
             exportName="dealer-wise"
           rows={o}
+          onRow={(e) => openRef(e.k.id)}
           rowKey={(e) => e.k.id}
           columns={[
             {

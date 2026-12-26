@@ -1,4 +1,4 @@
-import { BellPlusIcon, CameraIcon, FileCheckIcon } from 'lucide-react';
+import { BellPlusIcon, CameraIcon, FileCheckIcon, MessageCircleIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AddDocSheet, BillBadge, KycBadge } from '../components/documents.jsx';
@@ -6,7 +6,7 @@ import { inr } from '../lib/format.js';
 import { Button, Card, DataTable, PageHeader, SearchInput, Select, Stat, Tabs } from '../components/ui.jsx';
 import { isAdmin, teamsOf } from '../lib/access.js';
 import { addFollowup, setBillStatus } from '../lib/actions.js';
-import { TODAY, fmtDate } from '../lib/format.js';
+import { TODAY, fmtDate, waLink } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 
@@ -25,6 +25,9 @@ export function BillsPage() {
   const [team, setTeam] = useState('');
   const [adding, setAdding] = useState(null);
   const [kyc, setKyc] = useState(null);
+  /** WhatsApp to the seller; the message never asks for the full Aadhaar number. */
+  const askForId = (p) =>
+    `Hello ${c.C(p.contact).name}, thank you for selling ${p.lines.map((u) => c.uname(c.U(u))).join(', ')} to ${S.settings.brand || S.settings.company} on ${fmtDate(p.date)} (${p.id}). Please send a photo of your Aadhaar or PAN card for our purchase record. You may cover the first 8 digits of the Aadhaar number.`;
   const units = S.units
     .filter((u) => !['returned', 'sent_back'].includes(u.status))
     .filter((u) => c.P(u.pb)?.contact !== '' || isAdmin(user))
@@ -110,9 +113,14 @@ export function BillsPage() {
                   key: 'x',
                   label: '',
                   render: (p) => (
-                    <span className="flex justify-end" onClick={(e) => e.stopPropagation()}>
+                    <span className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      <a href={waLink(c.C(p.contact).phone, askForId(p))} target="_blank" rel="noreferrer" onClick={() => act(() => {}, { action: 'Reminded seller for ID', ref: p.id, detail: c.C(p.contact).name })}>
+                        <Button size="sm" variant="secondary" icon={MessageCircleIcon}>
+                          Remind
+                        </Button>
+                      </a>
                       <Button size="sm" icon={CameraIcon} onClick={() => setKyc(p)}>
-                        Add ID
+                        Attach
                       </Button>
                     </span>
                   ),
@@ -160,10 +168,10 @@ export function BillsPage() {
         />
         )}
       </Card>
-      {kyc && <AddDocSheet contact={kyc.contact} pb={kyc.id} onClose={() => setKyc(null)} />}
+      {kyc && <AddDocSheet pb={kyc.id} kycOnly onClose={() => setKyc(null)} />}
       {adding && <AddDocSheet pb={adding.pb} unit={adding.id} onClose={() => setAdding(null)} />}
       <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted">
-        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Removing a file needs Hawas or Rifan.
+        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Deleting a file needs Hawas or Rifan.
       </div>
     </>
   );

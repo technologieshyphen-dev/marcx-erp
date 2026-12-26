@@ -26,6 +26,8 @@ import {
 } from '../components/ui.jsx';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
 import { StartRealCard } from '../components/realStart.jsx';
+import { MoneyAccountsCard } from '../components/money.jsx';
+import { ResetDemoCard } from '../components/remove.jsx';
 import { StorageCard } from '../components/storage.jsx';
 import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
@@ -93,8 +95,12 @@ export function SettingsPage() {
         }
       />
       <StartRealCard />
+      <div id="money" className="scroll-mt-36 sm:scroll-mt-24">
+        <MoneyAccountsCard />
+      </div>
       <StorageCard />
       <PeriodRulesCard />
+      <ResetDemoCard Card={Card} />
       <div id="company" className="grid scroll-mt-36 gap-5 sm:scroll-mt-24 xl:grid-cols-2">
         <Card title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -159,14 +165,18 @@ export function SettingsPage() {
                 'number'
               )}
               <div className="grid gap-3 sm:grid-cols-2">
-                {l('opening', 'Opening cash + bank ₹', 'Money in hand on the start date, if it is not entered as partner capital', 'number')}
-                {l('openingDate', 'Books start on', '', 'date')}
+                <Field label="Weekly day off" hint="Not counted as a working day">
+                  <Select value={i.weeklyOff ?? 'Sunday'} onChange={(e) => c({ weeklyOff: e.target.value })} options={[['', 'No day off'], 'Sunday', 'Friday', 'Saturday', 'Monday']} />
+                </Field>
+                {l('payrollFrom', 'Live payroll starts in', 'Earlier months are added from Excel (Payroll)', 'month')}
               </div>
+              {l('openingDate', 'Books start on', 'Opening balances are entered in Money accounts above', 'date')}
             </div>
           </Card>
           <Card title="Selling & GST" sub="Rules for every sale" icon={CalculatorIcon}>
             <div className="grid grid-cols-2 gap-3">
               {l('minProfit', 'Minimum profit per unit ₹', 'Below cost + this: reason and approval', 'number')}
+              {l('retypeAbove', 'Type the amount again from ₹', 'Receipts read from a screenshot', 'number')}
               {l('ewayAbove', 'E-way bill reminder above ₹', 'Goods sent in one lot', 'number')}
               <Field label="Normal bill number series" hint="Ask your CA before changing it">
                 <Select value={i.normalSeries || 'BOS'} onChange={(e) => c({ normalSeries: e.target.value })} options={[['BOS', 'BOS/ (as now)'], ['NB', 'NB/ – Normal bill'], ['CM', 'CM/ – Cash memo'], ['SB', 'SB/ – Sale bill']]} />
@@ -252,8 +262,8 @@ export function SettingsPage() {
                 hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown."
               />
               <Callout tone="info">
-                Records are cancelled with a reason, never deleted. Every change goes to the audit log and is
-                saved to Google Drive. Use the Drive button in the top bar for backups.
+                Issued bills are cancelled with a reason, never deleted. Other records can be deleted by an admin with
+                an e-mailed code and wait 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
             </div>
           </Card>

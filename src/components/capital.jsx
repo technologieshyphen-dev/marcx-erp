@@ -6,6 +6,7 @@ import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { addCapitalEntry } from '../lib/actions.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { AccountField, startVia } from './money.jsx';
 import { Badge, Button, DataTable, DefList, Field, Input, Modal, PromptDialog, Select, Sheet } from './ui.jsx';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -103,7 +104,7 @@ export function CapitalStatement({ who, onClose }) {
                 </div>
               ),
             },
-            { key: 'mode', label: 'Mode', render: (r) => r.mode || '' },
+            { key: 'mode', label: 'Account', render: (r) => c.acctOf(r) },
             { key: 'in', label: 'In / credit', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
             { key: 'out', label: 'Out / debit', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
             { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => inr(r.bal) },
@@ -131,9 +132,9 @@ export function CapitalStatement({ who, onClose }) {
 
 /** Capital introduced / withdrawn, drawings, profit paid — moves cash or bank. */
 export function CapitalEntryForm({ who: whoIn, kinds, onClose }) {
-  const { c, act } = useStore();
+  const { S, c, act, user } = useStore();
   const list = [...c.partners(), ...c.investors()];
-  const [f, setF] = useState({ who: whoIn || list[0]?.id || '', kind: kinds[0], date: TODAY, amount: '', mode: 'Bank', remark: '' });
+  const [f, setF] = useState({ who: whoIn || list[0]?.id || '', kind: kinds[0], date: TODAY, amount: '', ...startVia(S, user, 'capital'), remark: '' });
   const p = c.person(f.who);
   return (
     <Sheet
@@ -163,10 +164,8 @@ export function CapitalEntryForm({ who: whoIn, kinds, onClose }) {
           <Field label="Amount">
             <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
           </Field>
-          <Field label="Paid / received by">
-            <Select value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })} options={['Bank', 'Cash', 'UPI', 'Cheque']} />
-          </Field>
-          <Field label="Remark">
+          <AccountField className="col-span-2" label={CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received in' : 'Paid from'} use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          <Field label="Remark" className="col-span-2">
             <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
           </Field>
         </div>

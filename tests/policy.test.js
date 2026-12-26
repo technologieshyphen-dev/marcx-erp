@@ -89,7 +89,9 @@ test('admin (Rifan) cannot create or change owner / admin logins; office sees no
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'X', record: user('X', 'owner') }])).status, 403);
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'Y', record: user('Y', 'staff', { team: 'retail' }) }])).status, 200);
   const s = (await api.call('GET', '/data', undefined, tok.OFFICE)).body.state;
-  assert.equal(s.capital.length, 0);
+  // the money itself stays in the accounts, without saying whose it is
+  assert.ok(s.capital.every((x) => x.who === '' && !('remark' in x)));
+  assert.equal((await sync(tok.OFFICE, [{ op: 'create', collection: 'capital', id: 'C-X', record: { id: 'C-X', who: '', kind: 'introduced', amount: 1 } }])).status, 403);
   assert.equal(s.settings.profitSplits, undefined);
   // settings: office may not change company settings, and a trimmed copy never wipes hidden ones
   assert.equal((await sync(tok.OFFICE, [], { settings: { ...s.settings, company: 'Other' } })).status, 403);

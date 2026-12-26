@@ -3,7 +3,9 @@ import { Avatar, Card, DataTable, PageHeader, SearchInput, Select } from '../com
 import { fmtDateTime } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 export function AuditPage() {
+  const openRef = useOpenRef();
   let { S } = useStore();
   let [t, n] = useState('');
   let [r, i] = useState('');
@@ -35,6 +37,7 @@ export function AuditPage() {
             exportName="audit-log"
             exportRows={() => [['When', 'User', 'Action', 'Reference', 'Detail'], ...o.map((e) => [fmtDateTime(e.at), e.user, e.action, e.ref || '', e.detail || ''])]}
             dense
+            onRow={(e) => openRef(e.ref)}
             rows={o.slice(0, 300)}
             columns={[
               {

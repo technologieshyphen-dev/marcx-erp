@@ -20,6 +20,7 @@ import { useNavigate } from 'react-router';
 import { UnitStatus } from '../components/status.jsx';
 import {
   Button,
+  Callout,
   Card,
   DataTable,
   DefList,
@@ -37,13 +38,14 @@ import { can, seesCost } from '../lib/access.js';
 import { alive, locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
 import { ScanButton } from '../components/scan.jsx';
-import { ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList } from '../components/unitExtras.jsx';
+import { AddSerialSheet, ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList, SerialTag } from '../components/unitExtras.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 function SendToDealerDialog({ unit, onClose }) {
   let { S, act } = useStore();
   let i = alive(S.contacts).filter((e) => e.types.includes('dealer'));
@@ -99,12 +101,14 @@ function UnitDetail({ id, onClose, onSend }) {
   let [move, setMove] = useState(false);
   let canWork = u || can(user, 'purchases', 'own');
   let ob = r.originalBill(s);
+  let del = useRemove('units', { onDone: onClose });
+  let [adding, setAdding] = useState(false);
   return (
     <Modal
       open
       onClose={onClose}
       title={r.uname(s)}
-      sub={`${s.id} · ${s.serial}`}
+      sub={`${s.id} · ${s.serial}${s.noSerial ? ' (temporary)' : ''}`}
       badge={<UnitStatus u={s} />}
       footer={
         u &&
@@ -198,12 +202,30 @@ function UnitDetail({ id, onClose, onSend }) {
       )}
       {qc && <ChecklistSheet unit={s} onClose={() => setQc(false)} />}
       {move && <MoveSheet unitIds={[s.id]} onClose={() => setMove(false)} />}
+      {adding && <AddSerialSheet unit={s} onClose={() => setAdding(false)} />}
+      {del.ui}
       {tab === 'details' && (
       <>
+      {s.noSerial && (
+        <Callout
+          tone="warn"
+          title="Serial pending"
+          action={
+            canWork && (
+              <Button size="sm" onClick={() => setAdding(true)}>
+                Add serial
+              </Button>
+            )
+          }
+        >
+          {s.serial} is a temporary number. Reason: {s.noSerial.reason}. Add the real serial when you find it.
+        </Callout>
+      )}
       <DefList
         rows={[
           ['Category · HSN', `${s.cat} · ${s.hsn}`],
           ['Condition', s.cond],
+          ...(s.tempId ? [['Temporary number before', `${s.tempId}${s.serialAdded ? ` · serial added by ${s.serialAdded.by}` : ''}`]] : []),
           ...(seesCost(user)
             ? [
                 ['Agreed price', inr(s.price)],
@@ -242,6 +264,11 @@ function UnitDetail({ id, onClose, onSend }) {
           </Button>
         )}
         <LabelButton units={[s]} />
+        {del.allowed && s.status !== 'sold' && (
+          <Button variant="ghost" size="sm" className="text-neg" onClick={() => del.ask(s.id)}>
+            {del.word}
+          </Button>
+        )}
       </div>
       </>
       )}
@@ -260,6 +287,8 @@ export function StockPage() {
   let [_, y] = useState(() => new URLSearchParams(window.location.search).get('unit') || '');
   let [loc, setLoc] = useState('');
   let [moving, setMoving] = useState(null);
+  let del = useRemove('units');
+  let [serialFor, setSerialFor] = useState(null);
   let b = can(user, 'stock', 'full');
   let x = {
     in_stock: t.units.filter((e) => e.status === 'in_stock'),
@@ -270,10 +299,11 @@ export function StockPage() {
     returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned' || e.status === 'sent_back'),
     repair: t.units.filter((u) => (t.jobs || []).some((j) => j.unit === u.id && ['Pending', 'At shop'].includes(j.status))),
     nobill: e.unitsWithoutBill(),
+    noserial: e.serialPending(),
   };
   let S = (x[a] || [])
     .filter((n) => {
-      let r = e.P(n.pb);
+      let r = e.P(n.pb) || {};
       if ((l && n.cat !== l) || (d && n.cond !== d) || (loc && locationOf(n, t.settings) !== loc)) {
         return false;
       }
@@ -288,6 +318,7 @@ export function StockPage() {
         n.sku,
         e.uname(n),
         n.serial,
+        n.tempId,
         n.cat,
         n.cond,
         e.C(r.contact).name,
@@ -436,6 +467,7 @@ export function StockPage() {
               ['damaged', 'Damaged', x.damaged.length, 'neg'],
               ['repair', 'In repair', x.repair.length],
               ['nobill', 'Bill pending', x.nobill.length, 'neg'],
+              ['noserial', 'Serial pending', x.noserial.length, 'neg'],
               ['returned', 'Returned', x.returned.length],
             ]}
           />
@@ -451,6 +483,7 @@ export function StockPage() {
           )}
           <DataTable
             rows={S}
+            pick={del.pick}
             exportName="stock"
             hide={seesCost(user) ? [] : ['paid', 'cost']}
             onRow={(e) => y(e.id)}
@@ -481,7 +514,7 @@ export function StockPage() {
               {
                 key: 'serial',
                 label: 'Serial / IMEI',
-                render: (e) => <span className="font-mono text-[12px]">{e.serial}</span>,
+                render: (e) => <SerialTag unit={e} onAdd={() => setSerialFor(e)} />,
               },
               {
                 key: 'cond',
@@ -644,6 +677,8 @@ export function StockPage() {
           </Hint>
         </div>
       </Card>
+      {del.ui}
+      {serialFor && <AddSerialSheet unit={serialFor} onClose={() => setSerialFor(null)} />}
       {h && <SendToDealerDialog unit={h} onClose={() => g(null)} />}
       {moving && <MoveSheet unitIds={[].concat(moving)} onClose={() => setMoving(null)} />}
       {_ && e.U(_) && (

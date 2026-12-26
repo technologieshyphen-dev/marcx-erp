@@ -9,11 +9,12 @@ const TITLES = {
   users: 'Users', contacts: 'Contacts', investors: 'Investors', contracts: 'Investments', withdrawals: 'Withdrawals',
   staff: 'Staff', items: 'Items & SKU', units: 'Stock units', purchases: 'Purchases', sales: 'Sales', pay: 'Payments',
   notes: 'Credit & debit notes', proformas: 'Proformas', receipts: 'Dealer receipts', expenses: 'Expenses', credits: 'Credits',
-  leaves: 'Leave', advances: 'Salary advances', salPay: 'Salary payments', letters: 'HR letters', purchaseReturns: 'Purchase returns',
-  capital: 'Partner & investor ledger', closings: 'Closed months', priceList: 'Price ranges', docs: 'Files on purchases', jobs: 'Repair job cards', followups: 'Follow-ups', changes: 'Approvals', audit: 'Audit log',
+  leaves: 'Leave', advances: 'Salary advances', salPay: 'Salary payments', salarySheets: 'Salary sheets', letters: 'HR letters', purchaseReturns: 'Purchase returns',
+  accounts: 'Money accounts', transfers: 'Money moved', bankChecks: 'Bank checks',
+  capital: 'Partner & investor ledger', closings: 'Closed months', priceList: 'Price ranges', docs: 'Files on purchases', jobs: 'Repair job cards', followups: 'Follow-ups', changes: 'Approvals', bin: 'Recycle bin', audit: 'Audit log',
 };
 const ORDER = Object.keys(TITLES);
-const HIDDEN = { users: ['pass'], docs: ['fileId'], receipts: ['shot'], changes: ['args', 'before', 'after'] };
+const HIDDEN = { users: ['pass'], docs: ['fileId'], receipts: ['shot'], changes: ['args', 'before', 'after'], staff: ['photo'], bin: ['rows', 'links', 'line'], bankChecks: ['lines', 'notes'] };
 
 const isPlain = (v) => v && typeof v === 'object' && !Array.isArray(v);
 

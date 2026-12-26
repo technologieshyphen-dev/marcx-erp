@@ -1,7 +1,9 @@
 import { CheckIcon, ClipboardCheckIcon, Undo2Icon, XIcon } from 'lucide-react';
 import { useState } from 'react';
-import { Badge, Button, Callout, Card, DataTable, Empty, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
+import { Badge, Button, Callout, Card, DataTable, Empty, Modal, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
 import { decideChange, isApprover, withdrawChange } from '../lib/approvals.js';
+import { CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
+import { api } from '../sync/client.js';
 import { fmtDateTime, inr } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -64,8 +66,36 @@ function DraftView({ r }) {
   );
 }
 
+/** The group of records somebody wants to delete, as it would happen now. */
+function DeleteView({ r }) {
+  const { S } = useStore();
+  if (r.status !== 'pending') return <p className="text-[12.5px] text-muted">{r.summary}</p>;
+  const plan = planRemoval(S, r.args?.items || []);
+  return (
+    <div className="text-[13px]">
+      <b>
+        {plan.rows.length} record{plan.rows.length === 1 ? '' : 's'} · {inr(plan.total)}
+      </b>
+      <ul className="scroll-thin mt-1.5 flex max-h-72 flex-col divide-y divide-line overflow-y-auto">
+        {plan.rows.map((x) => (
+          <li key={`${x.collection}:${x.id}`} className="flex items-start gap-3 py-1.5">
+            <span className="min-w-0 flex-1">
+              <b>{x.ref}</b> <span className="text-muted">{[x.party, REMOVABLE[x.collection], ...x.links].filter(Boolean).join(' · ')}</span>
+              {x.why && <span className="block font-semibold text-neg">{x.why}</span>}
+            </span>
+            <Badge tone={x.how === 'blocked' ? 'neg' : CANCEL_ONLY.includes(x.collection) ? 'warn' : 'muted'}>{x.how === 'blocked' ? 'not possible' : x.how === 'cancel' ? 'cancel, number kept' : 'delete'}</Badge>
+            <b className="num">{inr(x.amount)}</b>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function ApprovalsPage() {
-  const { S, user, act } = useStore();
+  const { S, user, act, toast, saveNow, syncNow } = useStore();
+  const [busy, setBusy] = useState(false);
+  const [allOf, setAllOf] = useState(null);
   const admin = isApprover(user);
   const [tab, setTab] = useFilterParam('pending');
   const [open, setOpen] = useState(null);
@@ -73,12 +103,35 @@ export function ApprovalsPage() {
   const mine = (S.changes || []).filter((r) => admin || r.by === user.id);
   const rows = mine.filter((r) => tab === 'all' || r.status === tab);
   const count = (st) => mine.filter((r) => r.status === st).length;
-  const decide = (r, approve, comment = '') =>
-    act(
+  /** Admins decide on the server, one or many at once. */
+  const onServer = async (list, approve, comment = '') => {
+    setBusy(true);
+    try {
+      const saved = await saveNow();
+      if (saved.error) throw new Error(saved.error);
+      const { results } = await api.decide({ ids: list.map((r) => r.id), approve, comment });
+      await syncNow();
+      const bad = results.filter((x) => !x.ok);
+      const good = results.length - bad.length;
+      if (good) toast(`${good === 1 ? list.find((r) => r.id === results.find((x) => x.ok).id)?.label : `${good} requests`}: ${approve ? 'approved and done' : 'rejected'}`);
+      bad.forEach((x) => toast(`${x.id}: ${x.error}`, 'neg'));
+      return !bad.length;
+    } catch (e) {
+      toast(e.message, 'neg');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const decide = (r, approve, comment = '') => {
+    if (admin) return onServer([r], approve, comment);
+    return act(
       (s) => decideChange(s, { id: r.id, approve, comment }, user),
       { action: approve ? `Approved · ${r.label}` : `Rejected · ${r.label}`, ref: r.ref, detail: `${r.id} by ${r.byName}${comment ? ` · ${comment}` : ''}` },
       approve ? 'Approved and applied' : 'Rejected'
     );
+  };
+  const waiting = mine.filter((r) => r.status === 'pending');
   return (
     <>
       <PageHeader
@@ -90,8 +143,18 @@ export function ApprovalsPage() {
         }
       />
       {admin && count('pending') > 0 && (
-        <Callout tone="warn" icon={ClipboardCheckIcon}>
-          {count('pending')} request{count('pending') === 1 ? '' : 's'} waiting for you.
+        <Callout
+          tone="warn"
+          icon={ClipboardCheckIcon}
+          action={
+            waiting.length > 1 && (
+              <Button size="sm" variant="ok" icon={CheckIcon} disabled={busy} onClick={() => setAllOf(waiting)}>
+                {busy ? 'Working…' : `Approve all ${waiting.length}`}
+              </Button>
+            )
+          }
+        >
+          {count('pending')} request{count('pending') === 1 ? '' : 's'} waiting for you. Tap one to see what it changes.
         </Callout>
       )}
       <Card className="mt-4">
@@ -114,12 +177,12 @@ export function ApprovalsPage() {
             expanded={(r) =>
               open === r.id && (
                 <div className="grid gap-3 rounded-xl bg-surface2 p-3 md:grid-cols-[1fr_auto]">
-                  {r.action === 'confirmDraft' ? <DraftView r={r} /> : <ChangeDiff before={r.before} after={r.after} />}
+                  {r.action === 'confirmDraft' ? <DraftView r={r} /> : r.action === 'deleteMany' ? <DeleteView r={r} /> : <ChangeDiff before={r.before} after={r.after} />}
                   <div className="flex flex-wrap items-start gap-2 md:flex-col">
                     {r.status === 'pending' && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
                       <>
-                        <Button variant="ok" icon={CheckIcon} onClick={(e) => (e.stopPropagation(), decide(r, true))}>
-                          {r.action === 'confirmDraft' ? 'Confirm & post' : 'Approve'}
+                        <Button variant="ok" icon={CheckIcon} disabled={busy} onClick={(e) => (e.stopPropagation(), decide(r, true))}>
+                          {busy ? 'Working…' : r.action === 'confirmDraft' ? 'Confirm & post' : 'Approve'}
                         </Button>
                         <Button
                           variant="secondary"
@@ -207,8 +270,34 @@ export function ApprovalsPage() {
         label="Why (the requester sees this)"
         okText="Reject"
         tone="danger"
-        onOk={(c) => decide(rejecting, false, c) && setRejecting(null)}
+        onOk={async (c) => (await decide(rejecting, false, c)) && setRejecting(null)}
       />
+      {allOf && (
+        <Modal
+          open
+          onClose={() => setAllOf(null)}
+          title={`Approve all ${allOf.length} requests?`}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setAllOf(null)}>
+                Close
+              </Button>
+              <Button variant="ok" icon={CheckIcon} disabled={busy} onClick={async () => (await onServer(allOf, true), setAllOf(null))}>
+                {busy ? 'Working…' : 'Approve all'}
+              </Button>
+            </>
+          }
+        >
+          <ul className="flex flex-col divide-y divide-line text-[13px]">
+            {allOf.map((r) => (
+              <li key={r.id} className="py-2">
+                <b>{r.label}</b> · {r.ref}
+                <span className="block text-muted">{[r.byName, r.summary, `“${r.reason}”`].filter(Boolean).join(' · ')}</span>
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
     </>
   );
 }

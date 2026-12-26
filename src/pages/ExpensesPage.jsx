@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   DataTable,
+  DefList,
   Field,
   Hint,
   Input,
@@ -12,9 +13,9 @@ import {
   PageHeader,
   PeriodChip,
   PeriodTag,
-  PromptDialog,
   SearchInput,
   Select,
+  Sheet,
   Toggle,
   cx,
 } from '../components/ui.jsx';
@@ -24,11 +25,13 @@ import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
 import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
 import { FileButtons } from '../components/capture.jsx';
-import { EXPENSE_CATS, PAY_MODES } from '../lib/constants.js';
+import { EXPENSE_CATS } from '../lib/constants.js';
+import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 function ExpenseForm({ onClose, edit }) {
   let change = useChange();
   let [reason, setReason] = useState('');
@@ -41,7 +44,7 @@ function ExpenseForm({ onClose, edit }) {
     date: TODAY,
     cat: 'Rent',
     desc: '',
-    mode: 'Cash',
+    ...startVia(S, user, 'expense'),
     amount: '',
     exclude: false,
     remarks: '',
@@ -76,7 +79,7 @@ function ExpenseForm({ onClose, edit }) {
             disabled={uploading}
             onClick={() => {
               if (edit) {
-                if (change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
+                if (change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
                 return;
               }
               let pending = false;
@@ -93,8 +96,8 @@ function ExpenseForm({ onClose, edit }) {
                   action: 'Added expense',
                   detail: `${r.cat} ${inr(r.amount)}`,
                 },
-                ''
-              ) && (toast(pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), onClose());
+                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved')
+              ) && onClose();
             }}
           >
             {uploading ? 'Uploading bill…' : edit ? 'Save change' : 'Save expense'}
@@ -162,17 +165,7 @@ function ExpenseForm({ onClose, edit }) {
               placeholder="e.g. Office rent November"
             />
           </Field>
-          <Field label="Paid by">
-            <Select
-              value={r.mode}
-              onChange={(e) =>
-                s({
-                  mode: e.target.value,
-                })
-              }
-              options={PAY_MODES}
-            />
-          </Field>
+          <AccountField label="Paid from" use="expense" acct={r.acct} mode={r.mode} onChange={s} />
           <Field
             label="Accounting period"
             hint={`From the date: ${periodName(a)}. Change only if this cost belongs to another month.`}
@@ -258,11 +251,12 @@ function ExpenseForm({ onClose, edit }) {
 }
 export function ExpensesPage() {
   let { S, c: t, month, user, toast } = useStore();
-  let change = useChange();
-  let { isNew, setNew } = useOpenParams();
+  let acctName = (x) => t.acctOf(x);
+  let { isNew, setNew, openId, setOpenId } = useOpenParams();
+  let shown = S.expenses.find((e) => e.id === openId);
   let [o, s] = useState('');
   let [c, l] = useState('');
-  let [voiding, setVoiding] = useState(null);
+  let del = useRemove('expenses');
   let [editing, setEditing] = useState(null);
   let all = S.expenses.filter((e) => t.pOf(e) === month);
   let u = all.filter((e) => !e.status || e.status === 'ok');
@@ -274,7 +268,7 @@ export function ExpensesPage() {
     }
   };
   let d = all
-    .filter((e) => (!c || e.cat === c) && textMatch(o, [e.cat, e.desc, e.mode]))
+    .filter((e) => (!c || e.cat === c) && textMatch(o, [e.cat, e.desc, e.mode, acctName(e)]))
     .sort((e, t) => t.date.localeCompare(e.date));
   let f = EXPENSE_CATS.map((e) => [e, u.filter((t) => t.cat === e).reduce((e, t) => e + t.amount, 0)])
     .filter((e) => e[1] > 0)
@@ -330,6 +324,8 @@ export function ExpensesPage() {
             <SearchInput value={o} onChange={s} placeholder="Search category, description…" />
             <DataTable
               rows={d}
+              onRow={(e) => setOpenId(e.id)}
+              pick={del.pick}
               columns={[
                 {
                   key: 'date',
@@ -366,7 +362,7 @@ export function ExpensesPage() {
                 {
                   key: 'mode',
                   label: 'Mode',
-                  render: (e) => e.mode,
+                  render: (e) => <span className="text-[12.5px]">{acctName(e)}</span>,
                 },
                 {
                   key: 'by',
@@ -390,7 +386,7 @@ export function ExpensesPage() {
                   key: 'x',
                   label: '',
                   render: (e) => (
-                    <span className="flex justify-end gap-1">
+                    <span className="flex justify-end gap-1" onClick={(ev) => ev.stopPropagation()}>
                       {e.bill && (
                         <Button size="sm" variant="ghost" onClick={() => openBill(e.bill)}>
                           View bill
@@ -401,9 +397,9 @@ export function ExpensesPage() {
                           Edit
                         </Button>
                       )}
-                      {canAsk(user, 'expenses') && e.status !== 'cancelled' && (
-                        <Button size="sm" variant="ghost" className="text-neg" onClick={() => setVoiding(e)}>
-                          Void
+                      {del.allowed && (
+                        <Button size="sm" variant="ghost" className="text-neg" onClick={() => del.ask(e.id)}>
+                          {del.word}
                         </Button>
                       )}
                     </span>
@@ -420,17 +416,43 @@ export function ExpensesPage() {
           </div>
         </Card>
       </div>
+      {shown && (
+        <Sheet
+          open
+          onClose={() => setOpenId('')}
+          title={shown.desc}
+          footer={
+            <>
+              {del.allowed && shown.status !== 'cancelled' && (
+                <Button variant="ghost" className="mr-auto text-neg" onClick={() => (setOpenId(''), del.ask(shown.id))}>
+                  {del.word}
+                </Button>
+              )}
+              {shown.bill && (
+                <Button variant="secondary" onClick={() => openBill(shown.bill)}>
+                  View bill
+                </Button>
+              )}
+              {canAsk(user, 'expenses') && shown.status !== 'cancelled' && <Button onClick={() => (setOpenId(''), setEditing(shown))}>Edit</Button>}
+            </>
+          }
+        >
+          <DefList
+            rows={[
+              ['Amount', inr(shown.amount), true],
+              ['Category', shown.cat],
+              ['Date', fmtDate(shown.date)],
+              ['Paid from', acctName(shown)],
+              ...(shown.spentBy ? [['Spent by', t.staffName(shown.spentBy)]] : []),
+              ...(shown.remarks ? [['Remark', shown.remarks]] : []),
+              ...(shown.status && shown.status !== 'ok' ? [['Status', shown.status === 'pending' ? 'Waiting for approval' : 'Cancelled']] : []),
+            ]}
+          />
+        </Sheet>
+      )}
       {isNew && <ExpenseForm onClose={() => setNew(false)} />}
       {editing && <ExpenseForm edit={editing} onClose={() => setEditing(null)} />}
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Void expense ${voiding ? inr(voiding.amount) : ''}?`}
-        label="Reason"
-        okText="Void"
-        tone="danger"
-        onOk={(reason) => change('voidExpense', { id: voiding.id, reason }, { ref: voiding.desc, okMessage: 'Expense voided' }) && setVoiding(null)}
-      />
+      {del.ui}
     </>
   );
 }

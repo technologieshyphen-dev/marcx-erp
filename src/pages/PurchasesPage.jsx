@@ -1,5 +1,4 @@
 import {
-  BanIcon,
   DownloadIcon,
   FileTextIcon,
   IndianRupeeIcon,
@@ -9,11 +8,13 @@ import {
   RotateCcwClockIcon,
   RulerIcon,
   SearchIcon,
+  Trash2Icon,
   TrashIcon,
   Undo2Icon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { startVia } from '../components/money.jsx';
 import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
 import { PayStatus, PurchaseStatus, UnitStatus } from '../components/status.jsx';
 import {
@@ -27,11 +28,9 @@ import {
   Input,
   Modal,
   MoreActions,
-  Money,
   PageHeader,
   PeriodFilter,
   PeriodTag,
-  PromptDialog,
   SearchInput,
   Segmented,
   Select,
@@ -41,25 +40,28 @@ import {
   periodMatch,
 } from '../components/ui.jsx';
 import { can, isOwnOnly } from '../lib/access.js';
-import { DOC_TYPES, addDocument, alive, createPurchase, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
-import { isKycType, maskId, showPan } from '../lib/kyc.js';
+import { alive, createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
+import { maskId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
-import { StagedFiles } from '../components/capture.jsx';
+import { StagedFiles, filesProblem } from '../components/capture.jsx';
+import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
+import { useRemove } from '../components/remove.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { renameText } from '../sync/renumber.js';
-import { downloadPdf, uploadFile } from '../sync/client.js';
+import { downloadPdf } from '../sync/client.js';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { teamsOf } from '../lib/access.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
-import { DocsPanel, KycBadge, localPreviews } from '../components/documents.jsx';
-import { ChecklistSheet } from '../components/unitExtras.jsx';
+import { DocsPanel, KycBadge, useSendFiles } from '../components/documents.jsx';
+import { AddSerialSheet, ChecklistSheet, SerialTag } from '../components/unitExtras.jsx';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
+import { useOpenRef } from '../lib/openref.js';
 const blankLine = () => ({
   item: '',
   cat: 'AC',
@@ -67,6 +69,8 @@ const blankLine = () => ({
   model: '',
   sku: '',
   serial: '',
+  noSerial: false,
+  noSerialReason: '',
   cond: 'Used',
   price: '',
 });
@@ -206,10 +210,12 @@ function PurchaseForm({ open, onClose, onSaved }) {
     rangeReason: '',
     goods: 'received',
     payNow: '',
-    mode: 'Cash',
+    ...startVia(S, user, 'out'),
     ref: '',
     lines: [blankLine()],
     notes: '',
+    remark: '',
+    remarkPrint: true,
   }));
   let u = (e) =>
     l((t) => ({
@@ -238,30 +244,21 @@ function PurchaseForm({ open, onClose, onSaved }) {
   let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase() && !['returned', 'sent_back'].includes(t.status));
   let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : null;
   let kyc = kycNeed(S, known?.id, f, files);
+  let send = useSendFiles();
   /** Files are sent after the bill is safely saved (and has its final number). */
   let sendFiles = async (pb, list) => {
-    let done = 0;
-    let failed = [];
-    for (let x of list) {
-      setBusy(`Saving file ${done + failed.length + 1} of ${list.length}…`);
-      try {
-        let saved = await uploadFile({ target: isKycType(x.type) ? { kind: 'kyc', pb } : { kind: 'purchase', pb }, type: x.type, file: x.file, masked: x.file.masked });
-        if (x.file.url) localPreviews.set(saved.id, x.file.url);
-        let ok = act((t) => addDocument(t, { pb, type: x.type, file: saved }, user), { action: isKycType(x.type) ? 'Added seller ID' : 'Added purchase document', ref: pb, detail: DOC_TYPES[x.type] });
-        ok ? done++ : failed.push(x);
-      } catch (e) {
-        failed.push({ ...x, error: e.message });
-      }
-    }
+    let failed = await send({ target: { pb }, files: list, onStep: setBusy });
     setBusy('');
     if (failed.length) {
       setLeft({ pb, files: failed });
       return false;
     }
-    if (done) toast(`${done} file${done === 1 ? '' : 's'} saved in Google Drive`);
+    toast(`${list.length} file${list.length === 1 ? '' : 's'} saved in Google Drive`);
     return true;
   };
   let save = async () => {
+    let wrong = filesProblem(files);
+    if (wrong) return toast(wrong, 'neg');
     let e = '';
     let ok = act(
       (t) => {
@@ -304,7 +301,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
       onClose={onClose}
       wide
       title="New purchase bill"
-      sub="One line per physical item · serial / IMEI must be unique"
+      sub="One line per item. No serial on the machine? Tick “No serial number”."
       footer={
         <>
           <div className="mr-auto text-[13px]">
@@ -326,7 +323,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
           <ul className="mt-1">
             {left.files.map((x) => (
               <li key={x.key}>
-                {DOC_TYPES[x.type]} {x.error ? `· ${x.error}` : ''}
+                {docLabel(x)} {x.error ? `· ${x.error}` : ''}
               </li>
             ))}
           </ul>
@@ -552,26 +549,32 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         <PriceHistory itemId={e.item} />
                       </div>
                     )}
-                    <Field
-                      label={a.serialLabel}
-                      required
-                      className="col-span-2 md:col-span-6"
-                      error={l ? 'Already in the system — duplicate refused' : ''}
-                    >
-                      <div className="flex gap-2">
-                        <Input
-                          value={e.serial}
-                          onChange={(e) =>
-                            d(t, {
-                              serial: e.target.value.toUpperCase(),
-                            })
-                          }
-                          placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'}
-                          className={cx('min-w-0 flex-1 font-mono', l && '!border-neg')}
-                        />
-                        <ScanButton onRead={(v) => d(t, { serial: v.toUpperCase() })} className="shrink-0" />
-                      </div>
-                    </Field>
+                    <div className="col-span-2 flex flex-col gap-2 md:col-span-6">
+                      {!e.noSerial && (
+                        <Field label={a.serialLabel} required error={l ? 'Already in the system — duplicate refused' : ''}>
+                          <div className="flex gap-2">
+                            <Input value={e.serial} onChange={(e) => d(t, { serial: e.target.value.toUpperCase() })} placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'} className={cx('min-w-0 flex-1 font-mono', l && '!border-neg')} />
+                            <ScanButton onRead={(v) => d(t, { serial: v.toUpperCase() })} className="shrink-0" />
+                          </div>
+                        </Field>
+                      )}
+                      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[13.5px] font-semibold">
+                        <input type="checkbox" className="h-5 w-5" checked={!!e.noSerial} onChange={(ev) => d(t, { noSerial: ev.target.checked, serial: '' })} />
+                        No serial number
+                      </label>
+                      {e.noSerial && (
+                        <Field label="Why is there no serial number?" required hint="The item gets a temporary number like MX-26-0001. Add the real one later from the Stock room.">
+                          <Input value={e.noSerialReason} onChange={(ev) => d(t, { noSerialReason: ev.target.value })} placeholder="Sticker removed" />
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {['Sticker removed', 'Cannot be read', 'Will add later'].map((x) => (
+                              <button key={x} type="button" className={cx('min-h-9 rounded-full border px-3 text-[12.5px] font-semibold', e.noSerialReason === x ? 'border-brand bg-brand-soft text-brand' : 'border-line text-muted')} onClick={() => d(t, { noSerialReason: x })}>
+                                {x}
+                              </button>
+                            ))}
+                          </div>
+                        </Field>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -600,6 +603,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
             </Hint>
             <PaymentFields
               amount={c.payNow}
+              acct={c.acct}
               mode={c.mode}
               refNo={c.ref}
               max={f}
@@ -608,26 +612,14 @@ function PurchaseForm({ open, onClose, onSaved }) {
                   ...(e.amount != null && {
                     payNow: e.amount,
                   }),
-                  ...(e.mode && {
-                    mode: e.mode,
-                  }),
+                  ...(e.acct && { acct: e.acct, mode: e.mode }),
                   ...(e.ref != null && {
                     ref: e.ref,
                   }),
                 })
               }
             />
-            <Field label="Notes">
-              <Input
-                value={c.notes}
-                onChange={(e) =>
-                  u({
-                    notes: e.target.value,
-                  })
-                }
-                placeholder="Optional"
-              />
-            </Field>
+            <RemarksField remark={c.remark} remarkPrint={c.remarkPrint} onChange={u} />
             {overAny && (
               <Field label="Why above the price range?" required className="sm:col-span-2" hint="Hawas or Rifan approves it; it shows in the bought-above-range report">
                 <Input value={c.rangeReason} onChange={(e) => u({ rangeReason: e.target.value })} placeholder="Customer would not sell lower; box + bill included" />
@@ -640,8 +632,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
           <StagedFiles value={files} onChange={setFiles} kycOnFile={!!known && i.kycOf(known.id).length > 0} />
           {kyc.need && f > 0 && (
             <div className="mt-3 rounded-2xl border border-warn/40 bg-warn-soft p-3">
-              <b className="text-[13px] text-warn">Seller ID photo is missing{kyc.above > 0 ? ` (needed above ${inr(kyc.above)})` : ''}</b>
-              <Field label={isApprover(user) ? 'Reason (an admin may leave it empty)' : 'Add Aadhaar / PAN above, or write why it is missing'} className="mt-2">
+              <Field label="Seller ID (Aadhaar / PAN photo) is missing. Write why, e.g. customer will send it by WhatsApp." required={!isApprover(user)} hint={isApprover(user) ? 'An admin may leave it empty. The purchase goes to the list “Purchases without seller ID”.' : `Needed${kyc.above > 0 ? ` above ${inr(kyc.above)}` : ''}, or add the photo above. The purchase goes to the list “Purchases without seller ID”.`}>
                 <Input value={kycReason} onChange={(e) => setKycReason(e.target.value)} placeholder="Customer will send it by WhatsApp" />
               </Field>
             </div>
@@ -652,13 +643,15 @@ function PurchaseForm({ open, onClose, onSaved }) {
   );
 }
 function PurchaseDetail({ id, onClose }) {
+  const openRef = useOpenRef();
   let { c: n, S, act, user, toast } = useStore();
-  let change = useChange();
+  let del = useRemove('purchases', { onDone: onClose });
+  let [serialFor, setSerialFor] = useState(null);
+  let [remarking, setRemarking] = useState(false);
   let [qcUnit, setQcUnit] = useState(null);
   let [editing, setEditing] = useState(false);
   let o = useNavigate();
   let [s, c] = useState(false);
-  let [l, u] = useState(false);
   let d = n.P(id);
   if (!d) {
     return null;
@@ -686,9 +679,11 @@ function PurchaseDetail({ id, onClose }) {
         g && (
           <>
             <MoreActions>
-            <Button variant="ghost" icon={BanIcon} onClick={() => u(true)} className="mr-auto text-neg">
-              Cancel bill
-            </Button>
+            {del.allowed && (
+              <Button variant="ghost" icon={Trash2Icon} onClick={() => del.ask(d.id)} className="mr-auto text-neg">
+                {del.word}
+              </Button>
+            )}
             <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
               Edit
             </Button>
@@ -776,11 +771,13 @@ function PurchaseDetail({ id, onClose }) {
             ...(d.kycSkip && !d.kycSkip.addedLater ? [['No ID photo', d.kycSkip.reason]] : []),
           ]}
         />
+        <RemarkLine rec={d} onEdit={d.status !== 'cancelled' && g ? () => setRemarking(true) : null} />
         <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Items</h3>
           <DataTable
             dense
-            rows={d.lines.map(n.U)}
+            rows={d.lines.map(n.U).filter(Boolean)}
+            onRow={(u) => openRef(u.id)}
             columns={[
               {
                 key: 'id',
@@ -802,7 +799,7 @@ function PurchaseDetail({ id, onClose }) {
               {
                 key: 'serial',
                 label: 'Serial / IMEI',
-                render: (e) => <span className="font-mono text-[12px]">{e.serial}</span>,
+                render: (e) => <SerialTag unit={e} onAdd={() => setSerialFor(e)} />,
               },
               {
                 key: 'cond',
@@ -826,7 +823,7 @@ function PurchaseDetail({ id, onClose }) {
           />
         </div>
         <div>
-          <h3 className="mb-2 text-[13.5px] font-bold">Documents · seller&apos;s original bill, warranty, photos</h3>
+          <h3 className="mb-2 text-[13.5px] font-bold">Documents · original bill, warranty, photos, ID</h3>
           <DocsPanel pb={d.id} />
           <div className="mt-2 flex flex-wrap gap-2">
             {d.lines.map((uid) => (
@@ -857,8 +854,8 @@ function PurchaseDetail({ id, onClose }) {
               },
               {
                 key: 'mode',
-                label: 'Mode',
-                render: (e) => `${e.mode}${e.ref ? ` · ${e.ref}` : ''}`,
+                label: 'Paid from',
+                render: (e) => `${n.acctOf(e)}${e.ref ? ` · ${e.ref}` : ''}`,
               },
               {
                 key: 'amt',
@@ -894,17 +891,9 @@ function PurchaseDetail({ id, onClose }) {
         }
       />
       {editing && <EditPurchase pb={d} onClose={() => setEditing(false)} />}
-      <PromptDialog
-        open={l}
-        onClose={() => u(false)}
-        title={`Cancel ${d.id}?`}
-        label="Reason (kept in the audit log)"
-        type="textarea"
-        okText="Cancel bill"
-        tone="danger"
-        hint="Records are never deleted — the bill stays in the book marked cancelled."
-        onOk={(e) => change('cancelPurchase', { id: d.id, reason: e }, { ref: d.id, okMessage: 'Bill cancelled' }) && u(false)}
-      />
+      {serialFor && <AddSerialSheet unit={serialFor} onClose={() => setSerialFor(null)} />}
+      {remarking && <RemarkSheet collection="purchases" rec={d} onClose={() => setRemarking(false)} />}
+      {del.ui}
     </Modal>
   );
 }
@@ -946,7 +935,7 @@ function EditPurchase({ pb, onClose }) {
           <div key={l.unit} className="rounded-2xl border border-line p-3">
             <b className="mb-2 block text-[13px]">{c.uname(c.U(l.unit))}</b>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Serial / IMEI" className="col-span-2">
+              <Field label={c.U(l.unit)?.noSerial ? 'Serial / IMEI (temporary number now)' : 'Serial / IMEI'} className="col-span-2">
                 <Input className="font-mono" value={l.serial} onChange={(e) => line(i, { serial: e.target.value.toUpperCase() })} />
               </Field>
               <Field label="Condition">
@@ -976,6 +965,7 @@ export function PurchasesPage() {
   let [c, l] = useState('');
   let [u, d] = useState('all');
   let { isNew, setNew, openId, setOpenId } = useOpenParams();
+  let del = useRemove('purchases');
   let g = isOwnOnly(user, 'purchases') ? user.staffId : '';
   let _ = e
     .purchases()
@@ -996,7 +986,8 @@ export function PurchasesPage() {
       e.C(t.contact).name,
       e.C(t.contact).phone,
       e.staffName(t.staff),
-      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t).serial} ${e.U(t).sku}`),
+      t.remark,
+      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.U(t)?.sku}`),
     ])
   );
   let S = (e) => x.reduce((t, n) => t + e(n), 0);
@@ -1142,6 +1133,7 @@ export function PurchasesPage() {
           <DataTable
             exportName="purchases"
             rows={x}
+            pick={del.pick}
             onRow={(e) => setOpenId(e.id)}
             empty="No purchase bills here"
             columns={[
@@ -1274,6 +1266,7 @@ export function PurchasesPage() {
       </Card>
       {isNew && <PurchaseForm open onClose={() => setNew(false)} onSaved={(e) => setOpenId(e)} />}
       {openId && <PurchaseDetail id={openId} onClose={() => setOpenId('')} />}
+      {del.ui}
     </>
   );
 }

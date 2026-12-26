@@ -3,7 +3,7 @@
   "private": true,
   "version": "4.0.0",
   "type": "module",
-  "description": "MARCX ERP \u00b7 Liquid Workspace \u2014 React + Tailwind full-stack ERP with Google Drive storage",
+  "description": "MARCX ERP · Liquid Workspace — React + Tailwind full-stack ERP with Google Drive storage",
   "scripts": {
     "dev": "node scripts/ocr-assets.mjs && vite",
     "build": "node scripts/ocr-assets.mjs && vite build",
@@ -24,6 +24,7 @@
     "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "lucide-react": "^1.88.0",
+    "pdfjs-dist": "^6.5.438",
     "pdfkit": "^0.21.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

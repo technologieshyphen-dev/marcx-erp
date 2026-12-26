@@ -35,7 +35,7 @@ export function planOf(state, { files, folders }) {
     const kyc = isKycType(d.type);
     const contact = kyc && get('contacts', d.contact || pb?.contact);
     const folder = kyc ? contact && kycFolder(contact) : pb && purchaseFolder(state, pb);
-    if (folder) move(d.fileId, folder, `${clean(DOC_TYPES[d.type] || 'File')} ${String(d.at || '').slice(0, 10)} ${d.fileId.replace(/\W/g, '').slice(-6)}.${EXT[d.mime] || 'jpg'}`);
+    if (folder) move(d.fileId, folder, `${clean(d.type === 'bill' ? 'Original purchase bill' : DOC_TYPES[d.type] || 'File')} ${String(d.at || '').slice(0, 10)} ${d.fileId.replace(/\W/g, '').slice(-6)}.${EXT[d.mime] || 'jpg'}`);
   }
   for (const x of state.receipts || []) if (x.shot?.id) { const to = shotPlace(state, x); move(x.shot.id, to.folder, to.name); }
   for (const e of state.expenses || []) if (e.bill?.id && e.date) move(e.bill.id, expenseFolder(state, e.date), '');

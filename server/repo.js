@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { isAdmin } from '../src/lib/access.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
+import { diffState } from '../src/sync/diff.js';
 import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
 import { authorizeOp, authorizeSettings, mergeHidden, redactFor } from './policy.js';
 import { assertDocName } from './storage.js';
@@ -243,6 +244,26 @@ export class Repo {
     return users.find((u) => [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle));
   }
 
+  /**
+   * Runs one action on the newest book and saves everything it changed, deletions too. Only for the server's own
+   * endpoints, which check the login (and the e-mailed code) themselves. → what `action(state)` returned.
+   */
+  async mutate(by, action) {
+    await this.loadState(); // upgrades an older book first
+    return this.commit(by, async (meta) => {
+      const state = await this.#stateFrom(meta);
+      const after = structuredClone(state);
+      const result = await action(after);
+      const { ops, meta: patch } = diffState(state, after);
+      if (!ops.length && !patch.n && !patch.settings) return { result };
+      const names = [...new Set(ops.map((o) => o.collection))];
+      const next = { ...meta, collections: [...new Set([...(meta.collections || []), ...names])] };
+      if (patch.n) next.n = after.n;
+      if (patch.settings) next.settings = after.settings;
+      return { writes: Object.fromEntries(names.map((n) => [n, after[n]])), next, ops, result };
+    });
+  }
+
   /** Adds a line to the audit log from the server itself (opened ID files, backups …). */
   async log(user, action, ref = '', detail = '') {
     const id = `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
@@ -309,7 +330,7 @@ export class Repo {
           if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
           // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
           if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
-          if (op.op === 'create') checkUnique(name, op.record, rows);
+          if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows);
           const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };
           putRow(rows, row);
           if (op.op === 'delete') at.delete(op.id);
@@ -399,7 +420,8 @@ function putRow(rows, op) {
 /** Things two people must not enter twice, even in the same second. */
 function checkUnique(name, record, rows) {
   if (name === 'units' && record.serial) {
-    const twin = rows.find((r) => r.id !== record.id && String(r.serial).toUpperCase() === String(record.serial).toUpperCase());
+    // A unit that went back to its seller may be bought again.
+    const twin = rows.find((r) => r.id !== record.id && !['returned', 'sent_back'].includes(r.status) && String(r.serial).toUpperCase() === String(record.serial).toUpperCase());
     if (twin) throw conflict(`Serial / IMEI ${record.serial} is already in the system (${twin.pb})`);
   }
   if (name === 'receipts' && refKey(record.utr).length >= 6) {

@@ -1,21 +1,22 @@
 import { BanIcon, FileTextIcon, PlusIcon, Share2Icon, Undo2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { Badge, Button, Callout, Card, DataTable, Field, Input, PageHeader, PeriodFilter, PromptDialog, SearchInput, Segmented, Select, Sheet, Stat, Tabs, periodMatch } from '../components/ui.jsx';
+import { Badge, Button, Callout, Card, DataTable, Field, Input, PageHeader, PeriodFilter, SearchInput, Segmented, Select, Sheet, Stat, Tabs, periodMatch } from '../components/ui.jsx';
+import { AccountField, startVia } from '../components/money.jsx';
 import { can } from '../lib/access.js';
 import { createPurchaseReturn } from '../lib/actions.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from '../components/remove.jsx';
 import { SalesReturnForm } from './SalesPage.jsx';
 
 export function PurchaseReturnForm({ pb: pbId, onClose }) {
-  const { S, c, act } = useStore();
+  const { S, c, act, user } = useStore();
   const [pickId, setPickId] = useState(pbId || '');
   const pb = c.P(pickId);
   const open = pb ? pb.lines.map((u) => c.U(u)).filter((u) => ['in_stock', 'damaged', 'incoming'].includes(u.status)) : [];
-  const [f, setF] = useState({ units: [], reason: '', date: TODAY, refundMode: 'adjust', refund: '' });
+  const [f, setF] = useState({ units: [], reason: '', date: TODAY, refundMode: 'adjust', refund: '', ...startVia(S, user, 'in') });
   const value = open.filter((u) => f.units.includes(u.id)).reduce((a, u) => a + (u.price || 0), 0);
   const over = pb ? Math.max(0, c.pbPaid(pb) - Math.max(0, c.pbNet(pb) - value)) : 0;
   const bills = c.purchases().filter((p) => p.lines.some((u) => ['in_stock', 'damaged', 'incoming'].includes(c.U(u)?.status)));
@@ -33,7 +34,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
             disabled={!f.units.length}
             onClick={() =>
               act(
-                (s) => createPurchaseReturn(s, { pb: pb.id, units: f.units, reason: f.reason, date: f.date, refund: { mode: f.refundMode, amount: f.refundMode === 'adjust' ? 0 : +f.refund || over } }),
+                (s) => createPurchaseReturn(s, { pb: pb.id, units: f.units, reason: f.reason, date: f.date, refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || over } }),
                 { action: 'Purchase return', ref: pb.id, detail: f.reason },
                 'Purchase return saved · units left stock'
               ) && onClose()
@@ -74,15 +75,17 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
             onChange={(v) => setF({ ...f, refundMode: v })}
             options={[
               ['adjust', 'Adjust against what we owe'],
-              ['Cash', 'Cash back'],
-              ['Bank', 'Bank back'],
+              ['money', 'They pay us back'],
             ]}
           />
         </Field>
         {f.refundMode !== 'adjust' && (
-          <Field label="Refund received">
-            <Input type="number" value={f.refund} placeholder={String(Math.round(over))} onChange={(e) => setF({ ...f, refund: e.target.value })} />
-          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Refund received">
+              <Input type="number" inputMode="decimal" value={f.refund} placeholder={String(Math.round(over))} onChange={(e) => setF({ ...f, refund: e.target.value })} />
+            </Field>
+            <AccountField label="Received in" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          </div>
         )}
         <Field label="Reason">
           <Input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="Board fault found on testing" />
@@ -123,14 +126,14 @@ function PickInvoice({ onPick, onClose }) {
 export function ReturnsPage() {
   const { S, c, user, month } = useStore();
   const nav = useNavigate();
-  const change = useChange();
   const [params, setParams] = useSearchParams();
   const [tab, setTab] = useFilterParam('sales');
   const [per, setPer] = useState('sel');
   const [q, setQ] = useState('');
   const [pickSale, setPickSale] = useState(false);
   const [saleFor, setSaleFor] = useState(null);
-  const [voiding, setVoiding] = useState(null);
+  const delSale = useRemove('notes');
+  const delBuy = useRemove('purchaseReturns');
   const newPurchase = params.get('new') === 'purchase';
   const canEdit = can(user, 'returns', 'full');
   const salesRet = (S.notes || []).filter((n) => n.kind === 'credit' && n.units?.length);
@@ -150,7 +153,7 @@ export function ReturnsPage() {
       <a href={share(r, kind)} target="_blank" rel="noreferrer" aria-label="WhatsApp">
         <Button size="icon-sm" variant="ghost" icon={Share2Icon} />
       </a>
-      {canEdit && live(r) && <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label="Void" onClick={() => setVoiding({ r, kind })} />}
+      {canEdit && live(r) && <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label="Cancel this return" onClick={() => (kind === 'sale' ? delSale : delBuy).ask(r.id)} />}
     </span>
   );
   return (
@@ -234,19 +237,8 @@ export function ReturnsPage() {
       {pickSale && <PickInvoice onClose={() => setPickSale(false)} onPick={(s) => (setPickSale(false), setSaleFor(s))} />}
       {saleFor && <SalesReturnForm s={saleFor} onClose={() => setSaleFor(null)} />}
       {newPurchase && <PurchaseReturnForm pb={params.get('pb') || ''} onClose={() => setParams({ f: 'purchases' })} />}
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Void ${voiding?.r.id}?`}
-        label="Reason (kept in the audit log)"
-        type="textarea"
-        okText="Void return"
-        tone="danger"
-        hint="Units go back to how they were (only if still in stock). A refund on it is voided too."
-        onOk={(reason) =>
-          change(voiding.kind === 'sale' ? 'voidNote' : 'voidPurchaseReturn', { id: voiding.r.id, reason }, { ref: voiding.r.id, okMessage: 'Return voided' }) && setVoiding(null)
-        }
-      />
+      {delSale.ui}
+      {delBuy.ui}
     </>
   );
 }

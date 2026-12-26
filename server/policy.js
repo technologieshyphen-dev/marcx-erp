@@ -4,6 +4,7 @@
 //        teams, no profit inputs, no partners / investors, no other people's salaries).
 // Write: money records (invoices, notes, returns, bills, payments, capital, closings) can only be
 //        changed or voided by an admin (Hawas / Rifan). Others create change requests instead.
+import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { isAdmin } from '../src/lib/access.js';
 import { SHAREABLE_DOCS } from '../src/lib/actions.js';
 import { canOpenKyc, isKycType, maskId } from '../src/lib/kyc.js';
@@ -13,7 +14,7 @@ const strip = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 const PRIVATE = ['investors', 'capital', 'closings', 'contracts', 'withdrawals', 'credits'];
-const PAYROLL = ['salPay', 'advances', 'leaves', 'letters'];
+const PAYROLL = ['salPay', 'advances', 'leaves', 'letters', 'salarySheets'];
 
 /** Team of a purchase = team of the staff member who bought it. */
 export function teamOfPurchase(state, pb) {
@@ -41,13 +42,27 @@ export function canSeePurchase(state, user, pbId) {
   return !!pb && !!team && teamOfPurchase(state, pb) === team;
 }
 
+/** May this login see the bill (or customer) a file belongs to? d: { pb, sale, rcpt, contact } */
+export function canUseDeal(state, user, d) {
+  if (!user || user.role === 'investor') return false;
+  if (d.pb) return canSeePurchase(state, user, d.pb);
+  const office = isAdmin(user) || ['accountant', 'ops'].includes(user.role);
+  if (d.sale) {
+    const s = (state.sales || []).find((x) => x.id === d.sale);
+    return !!s && (user.role !== 'billing' || s.tax !== 'bos');
+  }
+  if (d.rcpt) return (state.receipts || []).some((x) => x.id === d.rcpt) && (office || user.role === 'billing');
+  return (state.contacts || []).some((k) => k.id === d.contact);
+}
+
 /** Documents this login may open: purchase viewers see all of that purchase; billing only shareable ones; ID files only owner, admin and CA. */
 export function visibleDocs(state, user) {
   const docs = (state.docs || []).filter((d) => d.status !== 'removed');
   if (!user || user.role === 'investor') return [];
   const ids = canOpenKyc(user);
-  if (user.role === 'billing') return docs.filter((d) => SHAREABLE.includes(d.type));
-  return docs.filter((d) => (isKycType(d.type) ? ids : canSeePurchase(state, user, d.pb)));
+  if (user.role === 'billing') return docs.filter((d) => (d.pb ? SHAREABLE.includes(d.type) : !isKycType(d.type) && canUseDeal(state, user, d)));
+  // Payment screenshots show what a dealer paid: not for staff logins.
+  return docs.filter((d) => (isKycType(d.type) ? ids : (d.type !== 'payment' || user.role !== 'staff') && canUseDeal(state, user, d)));
 }
 /** For everyone else an ID file is only a mark that it exists ("KYC on file ✓") — no file id, so it cannot be opened. */
 const kycMarks = (state) => (state.docs || []).filter((d) => d.status !== 'removed' && isKycType(d.type)).map((d) => ({ id: d.id, pb: d.pb, unit: '', type: d.type, contact: d.contact, kyc: true, masked: d.masked, at: d.at, byName: d.byName, status: 'ok', locked: true }));
@@ -55,15 +70,22 @@ const kycMarks = (state) => (state.docs || []).filter((d) => d.status !== 'remov
 /** The copy of the book this user is allowed to load. Pure: never changes `state`. */
 export function redactFor(state, user) {
   const base = { ...state, users: (state.users || []).map((u) => (user && u.id === user.id ? u : strip(u, ['pass']))) };
-  if (!user || isAdmin(user) || user.role === 'accountant') return base;
+  if (!user || isAdmin(user)) return base;
+  if (user.role === 'accountant') return { ...base, bin: [] };
   const out = { ...base };
   out.changes = (state.changes || []).filter((c) => c.by === user.id);
 
   if (user.role === 'ops') {
-    for (const c of ['investors', 'capital', 'closings', 'contracts', 'withdrawals']) out[c] = [];
+    for (const c of ['investors', 'closings', 'contracts', 'withdrawals']) out[c] = [];
+    // The money accounts must show what is really in them, so the money of partners and investors stays in the
+    // statement, without saying whose it is or why.
+    out.capital = (state.capital || [])
+      .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
+      .map((x) => ({ id: x.id, date: x.date, kind: CAPITAL_KINDS[x.kind].cash === 'in' ? 'introduced' : 'withdrawn', amount: x.amount, mode: x.mode, acct: x.acct, who: '', status: 'ok' }));
     out.settings = strip(state.settings || {}, ['profitSplits']);
     out.docs = [...visibleDocs(state, user), ...kycMarks(state)];
     out.contacts = (state.contacts || []).map(publicContact);
+    out.bin = [];
     return out;
   }
 
@@ -86,7 +108,9 @@ export function redactFor(state, user) {
   }
 
   // staff and billing
-  for (const c of [...PRIVATE, 'expenses']) out[c] = [];
+  for (const c of [...PRIVATE, 'expenses', 'transfers', 'bankChecks', 'bin']) out[c] = [];
+  // They choose the account money goes into, but never see what is in it.
+  out.accounts = (state.accounts || []).map((a) => strip(a, ['opening', 'openingDate', 'counted', 'handle']));
   out.docs = [...visibleDocs(state, user), ...(user.role === 'staff' ? kycMarks(state) : [])];
   out.contacts = (state.contacts || []).map(publicContact);
   out.jobs = (state.jobs || []).map((j) => ({ ...j, cost: null, estimate: null }));
@@ -138,9 +162,9 @@ export function redactFor(state, user) {
 /** Collections each non-admin role may write to (audit / own user / change requests always allowed). */
 const WRITABLE = {
   accountant: null, // all collections (money rules below still apply)
-  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits', 'docs', 'jobs', 'followups'],
+  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits', 'docs', 'jobs', 'followups', 'transfers', 'bankChecks'],
   staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves', 'docs', 'jobs', 'followups'],
-  billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'followups'],
+  billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'followups', 'docs'],
 };
 
 /** Fields an existing money record keeps unless an admin changes it. */
@@ -148,17 +172,20 @@ const LOCKED_FIELDS = {
   sales: ['contact', 'date', 'tax', 'exp', 'comm', 'by', 'pos', 'floor'],
   purchases: ['contact', 'date', 'total', 'lines', 'staff', 'by'],
   units: ['price', 'pb', 'serial', 'item'],
-  expenses: ['amount', 'date', 'cat', 'mode'],
+  expenses: ['amount', 'date', 'cat', 'mode', 'acct'],
 };
 /** Collections whose records nobody but an admin may change after they are created. */
-const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs'];
-const NO_DELETE = ['docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
+const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs', 'transfers'];
+const NO_DELETE = ['accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
 
 /** Restores fields a trimmed copy did not carry, so a staff / billing save never wipes them. */
 export function mergeHidden(collection, existing, incoming, user) {
   if (!existing || isAdmin(user) || user.role === 'accountant') return incoming;
   const out = { ...existing, ...incoming };
-  for (const k of LOCKED_FIELDS[collection] || []) if (k in existing) out[k] = existing[k];
+  // The serial of a unit that has only a temporary number may be added by anyone while it is unsold.
+  const serialNow = collection === 'units' && existing.noSerial && !existing.sale && incoming.serial && !incoming.noSerial;
+  for (const k of LOCKED_FIELDS[collection] || []) if (k in existing && !(serialNow && k === 'serial')) out[k] = existing[k];
+  if (serialNow) delete out.noSerial;
   if (collection === 'items' && existing.buy != null) out.buy = existing.buy;
   if (collection === 'jobs') for (const k of ['cost', 'estimate']) if (incoming[k] == null && existing[k] != null) out[k] = existing[k];
   if (collection === 'staff') for (const k of ['history', 'openingAdvance', 'phone', 'joined', 'left']) if (k in existing) out[k] = existing[k];
@@ -182,6 +209,7 @@ export function authorizeOp(user, op, existing) {
     if (op.op !== 'create') throw httpError(403, 'The audit log is append-only');
     return;
   }
+  if (c === 'bin') throw httpError(403, 'The recycle bin is filled by the server only');
   if (op.op === 'delete' && NO_DELETE.includes(c)) throw httpError(403, 'Records are cancelled with a reason, never deleted');
   if (c === 'users') return authorizeUser(user, op, existing);
   if (c === 'changes') return authorizeChange(user, op, existing);
@@ -190,7 +218,12 @@ export function authorizeOp(user, op, existing) {
 
   const allowed = WRITABLE[user.role];
   if (allowed && !allowed.includes(c)) throw httpError(403, `Your role cannot change ${c}`);
-  if (c === 'priceList' || c === 'closings' || (c === 'capital' && user.role !== 'accountant')) throw httpError(403, 'Only an admin can change this');
+  if (c === 'priceList' || c === 'closings' || c === 'accounts' || (c === 'capital' && user.role !== 'accountant')) throw httpError(403, 'Only an admin can change this');
+  if (c === 'salarySheets') {
+    // The CA prepares the sheet; approving it (and opening it again) is for an admin.
+    if (rec.status !== 'draft' || existing?.status === 'approved') throw httpError(403, 'Only Hawas or Rifan can approve salaries');
+    return;
+  }
   if (op.op !== 'update' || !existing) {
     if (op.op === 'create' && existing) throw httpError(409, `${op.id} already exists`);
     if (op.op === 'create' && c === 'expenses' && rec.status && rec.status !== 'pending' && rec.status !== 'ok') throw httpError(403, 'Not allowed');

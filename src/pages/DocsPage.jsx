@@ -128,6 +128,15 @@ const DocTable = ({ head, rows, foot, num = [] }) => (
     )}
   </table>
 );
+/** Same box as on the PDF: only when “Print on bill” is ticked. */
+function DocRemarks({ text, print }) {
+  return text && print !== false ? (
+    <div className="mt-4 rounded-lg border border-line p-3 text-[12px]">
+      <b className="block text-[10.5px] uppercase tracking-wide text-muted">Remarks</b>
+      <span className="whitespace-pre-line">{text}</span>
+    </div>
+  ) : null;
+}
 function DocFooter({ note }) {
   let { S } = useStore();
   return (
@@ -245,6 +254,7 @@ function InvoiceDoc({ s: e }) {
           </tbody>
         </table>
       </div>
+      <DocRemarks text={e.remark} print={e.remarkPrint} />
       <DocFooter note={S.settings.terms} />
     </>
   );
@@ -311,6 +321,7 @@ function PurchaseBillDoc({ pb }) {
       <p className="mt-3 text-[12px]">
         <b>Amount in words:</b> {amountInWords(pb.total)}
       </p>
+      <DocRemarks text={pb.remark} print={pb.remarkPrint} />
       <div className="mt-4 rounded-lg border border-dashed border-line p-3 text-[11.5px] text-ink/80">
         <b>Seller declaration:</b>
         {' I, '}
@@ -328,7 +339,7 @@ function PurchaseBillDoc({ pb }) {
     </>
   );
 }
-function ChallanDoc({ no, date, to, units, reason }) {
+function ChallanDoc({ no, date, to, units, reason, remark, print }) {
   let { c } = useStore();
   return (
     <>
@@ -354,6 +365,7 @@ function ChallanDoc({ no, date, to, units, reason }) {
         {'Not a tax invoice. Goods sent for '}
         {reason.toLowerCase()}.
       </p>
+      <DocRemarks text={remark} print={print} />
       <DocFooter />
     </>
   );
@@ -508,7 +520,8 @@ function ProformaDoc({ p }) {
   );
 }
 function ReceiptDoc({ p }) {
-  let { c } = useStore();
+  let { S, c } = useStore();
+  let rec = (S.receipts || []).find((x) => x.id === p.rcpt);
   let n = p.kind === 'in' ? c.SL(p.doc) : c.P(p.doc);
   let r = c.C(p.contact || n?.contact);
   return (
@@ -535,6 +548,7 @@ function ReceiptDoc({ p }) {
           </div>
         )}
       </div>
+      <DocRemarks text={rec?.remark} print={rec?.remarkPrint} />
       <DocFooter />
     </>
   );
@@ -565,6 +579,8 @@ function DocViewer({ id }) {
           to={c.C(e.contact)}
           units={e.lines.map((e) => c.U(e.unit))}
           reason="Shipping a sale"
+          remark={e.challanRemark}
+          print={e.challanRemarkPrint}
         />
       );
     }

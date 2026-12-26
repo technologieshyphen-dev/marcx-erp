@@ -1,9 +1,10 @@
 import {
   BellIcon,
-  ClipboardCheckIcon,
   BoxesIcon,
+  ClipboardCheckIcon,
   Grid2x2Icon,
   KeyRoundIcon,
+  LandmarkIcon,
   LayoutDashboardIcon,
   LogOutIcon,
   MenuIcon,
@@ -530,6 +531,7 @@ function QuickAddSheet({ open, onClose }) {
     ],
     ['sales', '/sales?new=1', 'Sale', 'Sell from stock', ReceiptIcon, 'bg-ok-soft text-ok'],
     ['expenses', '/expenses?new=1', 'Expense', 'Rent, ads, delivery…', WalletIcon, 'bg-warn-soft text-warn'],
+    ['expenses', '/expenses?f=income&new=1', 'Other income', 'Interest from the bank', LandmarkIcon, 'bg-ok-soft text-ok'],
     [
       'investors',
       '/investors?new=1',

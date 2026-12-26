@@ -14,6 +14,7 @@ export const FIELD_ML = {
   Note: 'Kurippu',
   Notes: 'Kurippu',
   Category: 'Inam',
+  'What is it?': 'Enthanu',
   Condition: 'Avastha',
   Details: 'Vivaram',
   Description: 'Vivaram',

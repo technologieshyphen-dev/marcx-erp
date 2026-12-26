@@ -84,11 +84,18 @@ export function downloadRows(fileName, rows, format) {
   return downloadXlsx(fileName, [{ name: fileName, rows }]);
 }
 
-/** Reads the first sheet of an .xlsx file into objects keyed by the header row (lower-case). */
+/** Reads the first sheet of an .xlsx (or old .xls) file into objects keyed by the header row (lower-case). */
 export async function readXlsx(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const { isXls, readXls } = await import('./xls.js');
+  if (isXls(bytes)) {
+    const [names = [], ...rows] = readXls(bytes)[0] || [];
+    const keys = names.map((x) => String(x ?? '').trim().toLowerCase());
+    return rows.map((r) => Object.fromEntries(r.map((x, i) => [keys[i], x]).filter(([k, x]) => k && x !== ''))).filter((o) => Object.keys(o).length);
+  }
   const ExcelJS = await loadExcel();
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(await file.arrayBuffer());
+  await wb.xlsx.load(bytes.buffer);
   const ws = wb.worksheets[0];
   if (!ws) return [];
   const head = [];

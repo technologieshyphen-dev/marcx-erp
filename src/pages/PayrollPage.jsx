@@ -672,7 +672,7 @@ function ExcelSalaries({ period: first, onClose }) {
   };
   const read = async ([file]) => {
     try {
-      if (!/\.xlsx$/i.test(file.name)) throw new Error('Choose the Excel file (.xlsx) made from the template');
+      if (!/\.xlsx?$/i.test(file.name)) throw new Error('Choose the Excel file (.xlsx) made from the template');
       const list = await readXlsx(file);
       const pick = (o, label) => o[Object.keys(o).find((k) => k.replace(/[^a-z]/g, '').startsWith(label.toLowerCase().replace(/[^a-z]/g, '')))];
       const out = list.map((o) => Object.fromEntries(COLS.map(([k, label]) => [k, k === 'paidDate' ? cellDate(pick(o, label)) : (pick(o, label) ?? '')]))).filter((o) => String(o.name).trim() && !/^example:/i.test(o.name));
@@ -713,7 +713,7 @@ function ExcelSalaries({ period: first, onClose }) {
           </Button>
           <label className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-brand px-4 text-[14px] font-semibold text-brand-ink">
             <FileSpreadsheetIcon className="h-[18px] w-[18px]" /> 2. Upload the filled Excel
-            <input type="file" accept=".xlsx" className="sr-only" onChange={(e) => (read([...e.target.files]), (e.target.value = ''))} />
+            <input type="file" accept=".xlsx,.xls" className="sr-only" onChange={(e) => (read([...e.target.files]), (e.target.value = ''))} />
           </label>
         </div>
         {rows.length > 0 ? (

@@ -158,6 +158,10 @@ export function buildSheets(c, S, f) {
       ],
     },
     {
+      name: 'Other income',
+      rows: [['Date', 'Kind', 'Details', 'Received in', 'Mode', 'UTR / reference', 'Amount'], ...(S.income || []).filter((x) => inRange(x.date)).map((x) => [x.date, x.cat, x.desc, c.acctOf(x), x.mode, x.ref || '', x.amount])],
+    },
+    {
       name: 'Investors',
       rows: [
         ['Name', 'Kind', 'Profit share now', 'Capital now', 'Profit credited', 'Paid out', 'Balance'],
@@ -178,10 +182,10 @@ export function buildSheets(c, S, f) {
     {
       name: 'Partner profit',
       rows: [
-        ['Period', 'Turnover', 'Cost of goods', 'Sale exp & commission', 'Office expenses', 'Salaries', 'Net profit', 'Investors', "Partners' profit", ...c.partners().map((p) => p.name), 'Status'],
+        ['Period', 'Turnover', 'Cost of goods', 'Sale exp & commission', 'Office expenses', 'Salaries', 'Other income', 'Net profit', 'Investors', "Partners' profit", ...c.partners().map((p) => p.name), 'Status'],
         ...periods.map((p) => {
           const m = c.monthProfit(p);
-          return [p, r2(m.turnover), r2(m.cogs), r2(m.saleExp), r2(m.office), r2(m.salaries), m.net, m.investorTotal, m.partnersProfit, ...m.partners.map((x) => x.share), m.closed ? 'Closed' : 'Open'];
+          return [p, r2(m.turnover), r2(m.cogs), r2(m.saleExp), r2(m.office), r2(m.salaries), r2(m.otherIncome), m.net, m.investorTotal, m.partnersProfit, ...m.partners.map((x) => x.share), m.closed ? 'Closed' : 'Open'];
         }),
       ],
     },

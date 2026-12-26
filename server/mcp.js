@@ -467,7 +467,7 @@ const TOOLS = [
       const out = { period: p, dates: c.pRange(p), invoices: pl.invoices, items_sold: pl.count, turnover: round(pl.turnover), items_bought: pl.bought, bought_value: round(pl.boughtVal), received: round(pl.recv), paid_to_sellers: round(pl.paidSellers) };
       if (seesCost(user)) {
         const mp = c.monthProfit(p);
-        Object.assign(out, { cost_of_goods: round(mp.cogs), sale_expenses: round(mp.saleExp), office_expenses: round(mp.office), salaries: round(mp.salaries), net_profit: mp.net, expenses_by_category: Object.fromEntries(mp.expensesByCat) });
+        Object.assign(out, { cost_of_goods: round(mp.cogs), sale_expenses: round(mp.saleExp), office_expenses: round(mp.office), other_income: round(mp.otherIncome), salaries: round(mp.salaries), net_profit: mp.net, expenses_by_category: Object.fromEntries(mp.expensesByCat) });
         if (can(user, 'partners')) {
           Object.assign(out, { investors_share: mp.investorTotal, partners_profit: mp.partnersProfit, partners: mp.partners.map((r) => ({ name: r.p.name, pct: r.pct, share: r.share })), month_closed: !!mp.closed });
           const b = c.balanceCheck();

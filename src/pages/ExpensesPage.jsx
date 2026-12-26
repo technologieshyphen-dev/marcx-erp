@@ -14,6 +14,7 @@ import {
   PeriodChip,
   PeriodTag,
   SearchInput,
+  Segmented,
   Select,
   Sheet,
   Toggle,
@@ -28,7 +29,8 @@ import { FileButtons } from '../components/capture.jsx';
 import { EXPENSE_CATS } from '../lib/constants.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { textMatch, useOpenParams } from '../lib/hooks.js';
+import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
+import { IncomeButton, IncomeCard, IncomeForm } from '../components/income.jsx';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
@@ -254,6 +256,8 @@ export function ExpensesPage() {
   let acctName = (x) => t.acctOf(x);
   let { isNew, setNew, openId, setOpenId } = useOpenParams();
   let shown = S.expenses.find((e) => e.id === openId);
+  let [view, setView] = useFilterParam('expenses');
+  let income = view === 'income';
   let [o, s] = useState('');
   let [c, l] = useState('');
   let del = useRemove('expenses');
@@ -278,18 +282,24 @@ export function ExpensesPage() {
   return (
     <>
       <PageHeader
-        title="Expenses"
-        sub={`Office and running costs · ${periodName(month)} accounting period (change it at the top)`}
+        title={income ? 'Other income' : 'Expenses'}
+        ml={income ? 'Mattu varavu' : 'Chilavu'}
+        sub={`${income ? 'Bank interest, cashback and other money that is not a sale' : 'Office and running costs'} · ${periodName(month)} accounting period (change it at the top)`}
         actions={
-          can(user, 'expenses', 'full') && (
+          can(user, 'expenses', 'full') &&
+          (income ? (
+            <IncomeButton onClick={() => setNew(true)} />
+          ) : (
             <Button icon={PlusIcon} onClick={() => setNew(true)}>
               New expense
             </Button>
-          )
+          ))
         }
       />
       <PeriodChip />
-      <div className="grid gap-5 lg:grid-cols-[340px_1fr]">
+      <Segmented value={income ? 'income' : 'expenses'} onChange={setView} options={[['expenses', 'Expenses'], ['income', 'Other income']]} className="w-full sm:w-80" />
+      {income && <IncomeCard openId={openId} onOpen={setOpenId} />}
+      <div className={cx('gap-5 lg:grid-cols-[340px_1fr]', income ? 'hidden' : 'grid')}>
         <Card title="By category" sub={`Total ${inr(p)} (business)`}>
           <ul className="flex flex-col gap-3">
             {f.map(([e, t]) => (
@@ -450,7 +460,7 @@ export function ExpensesPage() {
           />
         </Sheet>
       )}
-      {isNew && <ExpenseForm onClose={() => setNew(false)} />}
+      {isNew && (income ? <IncomeForm onClose={() => setNew(false)} /> : <ExpenseForm onClose={() => setNew(false)} />)}
       {editing && <ExpenseForm edit={editing} onClose={() => setEditing(null)} />}
       {del.ui}
     </>

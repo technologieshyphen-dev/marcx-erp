@@ -186,7 +186,7 @@ const REGISTERS = {
   Sales: { sheets: ['Sales', 'Credit & debit notes'], from: ['sales', 'notes', 'pay'] },
   Receipts: { sheets: ['Receipts', 'Payments'], from: ['receipts', 'pay'] },
   Returns: { sheets: ['Returns'], from: ['notes', 'purchaseReturns'] },
-  Expenses: { sheets: ['Expenses'], from: ['expenses'] },
+  Expenses: { sheets: ['Expenses', 'Other income'], from: ['expenses', 'income'] },
 };
 export async function writeRegisters(r, state, period, changed = null) {
   const rules = rulesOf(state);

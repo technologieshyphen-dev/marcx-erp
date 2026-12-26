@@ -330,6 +330,22 @@ test('API: payroll — only an admin approves; staff open their own payslip and 
   assert.ok(mine.salarySheets.every((x) => x.staff === 'ST1'));
 });
 
+test('API: other income — the CA enters it, only an admin takes it out again, staff never see it', async () => {
+  const ca = (await api.call('POST', '/auth/login', { login: 'canew', password: PW })).body.token;
+  const st = await save(ca, (await data(ca)).state, (x) => A.addIncome(x, { cat: 'Bank interest', amount: 120.5, date: TODAY }, { name: 'CA' }));
+  const rec = st.income[0];
+  const send = (t, op) => api.call('POST', '/sync', { v: DATA_VERSION, ops: [{ collection: 'income', id: rec.id, ...op }], batch: Math.random().toString(36) }, t);
+  assert.equal((await send(ca, { op: 'update', record: { ...rec, amount: 1 } })).status, 403);
+  assert.equal((await send(ca, { op: 'delete' })).status, 403);
+  assert.equal((await send(nim, { op: 'create', id: 'IN9', record: { ...rec, id: 'IN9' } })).status, 403);
+  assert.equal((await data(nim)).state.income.length, 0);
+  const c = (await api.call('POST', '/codes', { purpose: 'remove' }, token)).body;
+  const r = await api.call('POST', '/remove', { items: [{ collection: 'income', id: rec.id }], reason: 'Entered twice', challenge: c.challenge, code: code() }, token);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const now = (await data()).state;
+  assert.deepEqual([now.income.length, now.bin.some((b) => b.kind === 'income')], [0, true]);
+});
+
 test('API: after 30 days the bin is emptied by the night job', async () => {
   const { getStorage } = await import('../server/storage.js');
   const storage = await getStorage();

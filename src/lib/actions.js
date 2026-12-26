@@ -1,5 +1,6 @@
 import { DEFAULT_TEAMS } from './access.js';
 import { CAPITAL_KINDS } from './capital.js';
+import { INCOME_CATS } from './constants.js';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
@@ -835,6 +836,19 @@ export function addExpense(e, t) {
     status: pending ? 'pending' : 'ok',
   });
   return n;
+}
+/** Bank interest, cashback …: money in that is not a sale. It goes into an account and into the profit of its period. */
+export function addIncome(e, t, user) {
+  assert(t.date && t.date <= TODAY, 'Choose the date (not in the future)');
+  assert(INCOME_CATS.includes(t.cat), 'Choose what it is');
+  assert(+t.amount > 0, 'Enter the amount');
+  let note = String(t.desc || '').trim();
+  assert(t.cat !== 'Other' || note.length >= 3, 'Write what this money is');
+  let period = checkPeriodOverride(e, t.periodOverride) || periodOf(t.date, rulesOf(e));
+  assert(!(e.closings || []).some((c) => c.id === period && c.status === 'closed'), `${period} is closed. An admin must open that month again first`);
+  let id = newId('IN');
+  (e.income ||= []).push({ id, date: t.date, cat: t.cat, desc: note || t.cat, ...payVia(e, { acct: t.acct, mode: t.mode || 'Bank' }), amount: r2(+t.amount), ref: String(t.ref || '').trim(), periodOverride: checkPeriodOverride(e, t.periodOverride), by: user?.name || '', status: 'ok' });
+  return id;
 }
 export function addCredit(e, t) {
   assert(String(t.to || '').trim(), 'Who is the credit given to?');
@@ -1947,6 +1961,7 @@ export function closeMonth(e, t, by) {
       shares: Object.fromEntries([...mp.investors.map((r) => [r.p.id, r.share]), ...mp.partners.map((r) => [r.p.id, r.share])]),
       capDays: Object.fromEntries(Object.entries(mp.capDays).map(([k, v]) => [k, v.total])),
       expensesByCat: mp.expensesByCat,
+      otherIncome: mp.otherIncome,
     },
   };
   if (old) Object.assign(old, rec, { history: [...(old.history || []), { reopenedAt: old.reopenedAt, reopenReason: old.reopenReason }] });

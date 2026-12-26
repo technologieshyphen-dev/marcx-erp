@@ -68,8 +68,8 @@ function CustomerList() {
               { key: 'd', label: 'Deals', num: true, render: (r) => r.deals.length },
               { key: 'l', label: 'Last deal', render: (r) => (r.last ? <span className="whitespace-nowrap">{fmtDate(r.last)}</span> : '—') },
               { key: 'b', label: 'Bill', render: (r) => <><Mark ok={r.bill} text="Bill" /><span className="sr-only">{r.bill == null ? '' : r.bill ? 'Yes' : 'No'}</span></> },
-              { key: 'a', label: 'Aadhaar', render: (r) => <><Mark ok={r.seller ? r.aadhaar : r.aadhaar || null} text="Aadhaar" /><span className="sr-only">{r.aadhaar ? 'Yes' : 'No'}</span></> },
-              { key: 'pan', label: 'PAN', render: (r) => <><Mark ok={r.seller ? r.pan : r.pan || null} text="PAN" /><span className="sr-only">{r.pan ? 'Yes' : 'No'}</span></> },
+              { key: 'a', label: 'Aadhaar', render: (r) => <><Mark ok={r.seller ? r.aadhaar : r.aadhaar || null} text="Aadhaar" /><span className="sr-only">{r.aadhaar ? 'Yes' : r.seller ? 'No' : ''}</span></> },
+              { key: 'pan', label: 'PAN', render: (r) => <><Mark ok={r.seller ? r.pan : r.pan || null} text="PAN" /><span className="sr-only">{r.pan ? 'Yes' : r.seller ? 'No' : ''}</span></> },
               { key: 'f', label: 'Files', num: true, mobile: 'amount', render: (r) => (<>{r.files}<span data-noexport className="text-[12px] font-semibold text-muted md:hidden"> files</span></>) },
             ]}
           />

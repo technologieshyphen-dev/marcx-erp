@@ -78,3 +78,36 @@ test('matching: UTR, amount and date, wrong account, only in the bank, only in t
   assert.deepEqual(compare(s, eng, { acct: 'A-BANK', lines: linesOf(lastCheck(s)), from: st.from, to: st.to }).bankOnly.length, 2);
   assert.throws(() => saveBankCheck(s, { acct: 'A-CASH', ...st, result: r }), /Choose the bank account/);
 });
+
+test('old Excel type (.xls): real dates, long lists of texts, Malayalam, Excel 95, small and locked files', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { readXls } = await import('../src/lib/xls.js');
+  const open = (name) => readXls(new Uint8Array(readFileSync(new URL(`./fixtures/${name}.xls`, import.meta.url))));
+  const st = readRows(open('statement-97')[0]);
+  assert.deepEqual([st.lines.length, st.broken, st.from, st.to], [150, 0, '2026-12-06', '2026-12-20']);
+  assert.deepEqual([st.lines[0].inn, st.lines[1].out, st.lines[3].text.startsWith('UPI/634500000003/ഫാത്തിമ/')], [1000.5, 1001, true]);
+  assert.ok(st.lines.every((l, i) => l.text.includes(String(634500000000 + i))));
+  assert.deepEqual(readRows(open('statement-small')[0]).lines.map((l) => [l.date, l.inn, l.out, l.bal]), [['2026-12-06', 0, 100, 900], ['2026-12-07', 50, 0, 950]]);
+  assert.deepEqual(readRows(open('statement-excel95')[0]).lines.map((l) => [l.date, l.text, l.inn, l.out, l.bal]), [['2026-12-06', 'CHQ é 000123', 0, 1250.5, 8749.5], ['2026-12-08', 'BY CASH', 1000, 0, 9749.5]]);
+  assert.throws(() => open('statement-locked'), /has a password/);
+  assert.throws(() => readXls(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3])), /cannot be opened/);
+});
+
+test('bank interest: known by its text, entered as other income, matched, part of the profit', async () => {
+  const { lineKind } = await import('../src/lib/bankcheck.js');
+  assert.deepEqual(['INT.PD:01-10-2026 TO 31-12-2026', 'Interest credited', 'SB INT PD', 'CREDIT INTEREST', 'GPAY CASHBACK'].map((text) => lineKind({ text, inn: 10, out: 0 })), Array(5).fill('interest'));
+  assert.deepEqual(['UPI/PRINTERS INDIA', 'NEFT INTEX MOBILES', 'POINT SALES'].map((text) => lineKind({ text, inn: 10, out: 0 })), ['in', 'in', 'in']);
+  const s = createEmptyData({ company: 'T', gstin: '32ABCDE1234F1Z5', state: 'Kerala', openingDate: '2026-12-06' }, { name: 'Hawas', username: 'h', pass: 'x' });
+  Object.assign(s.accounts[1], { opening: 1000, openingDate: '2026-12-06', counted: true });
+  assert.throws(() => A.addIncome(s, { cat: 'Scrap', amount: 5, date: TODAY }), /what it is/);
+  assert.throws(() => A.addIncome(s, { cat: 'Other', amount: 5, date: TODAY }), /what this money is/);
+  A.addIncome(s, { cat: 'Bank interest', amount: 312.45, date: TODAY, acct: 'A-BANK' }, { name: 'CA' });
+  const eng = createEngine(s);
+  const p = eng.curPeriod();
+  assert.deepEqual([eng.money().total, eng.monthPL(p).oinc, eng.monthPL(p).final, eng.monthPL(p).turnover, eng.monthProfit(p).net], [1312.45, 312.45, 312.45, 0, 312]);
+  assert.equal(eng.balanceCheck().difference, 0, 'the books tally');
+  const r = compare(s, eng, { acct: 'A-BANK', ...readRows([['Date', 'Narration', 'Debit', 'Credit', 'Balance'], [fmtDate(TODAY), 'INT.PD', '', '312.45', '1,312.45']]) });
+  assert.deepEqual([r.pairs.length, r.bankOnly.length, r.erpOnly.length, r.closing.bank - r.closing.erp], [1, 0, 0, 0]);
+  s.closings.push({ id: p, status: 'closed' });
+  assert.throws(() => A.addIncome(s, { cat: 'Bank interest', amount: 1, date: TODAY }), /is closed/);
+});

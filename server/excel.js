@@ -8,7 +8,7 @@ export const EXCEL_NAME = 'MARCX ERP Data.xlsx';
 const TITLES = {
   users: 'Users', contacts: 'Contacts', investors: 'Investors', contracts: 'Investments', withdrawals: 'Withdrawals',
   staff: 'Staff', items: 'Items & SKU', units: 'Stock units', purchases: 'Purchases', sales: 'Sales', pay: 'Payments',
-  notes: 'Credit & debit notes', proformas: 'Proformas', receipts: 'Dealer receipts', expenses: 'Expenses', credits: 'Credits',
+  notes: 'Credit & debit notes', proformas: 'Proformas', receipts: 'Dealer receipts', expenses: 'Expenses', income: 'Other income', credits: 'Credits',
   leaves: 'Leave', advances: 'Salary advances', salPay: 'Salary payments', salarySheets: 'Salary sheets', letters: 'HR letters', purchaseReturns: 'Purchase returns',
   accounts: 'Money accounts', transfers: 'Money moved', bankChecks: 'Bank checks',
   capital: 'Partner & investor ledger', closings: 'Closed months', priceList: 'Price ranges', docs: 'Files on purchases', jobs: 'Repair job cards', followups: 'Follow-ups', changes: 'Approvals', bin: 'Recycle bin', audit: 'Audit log',

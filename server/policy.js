@@ -108,7 +108,7 @@ export function redactFor(state, user) {
   }
 
   // staff and billing
-  for (const c of [...PRIVATE, 'expenses', 'transfers', 'bankChecks', 'bin']) out[c] = [];
+  for (const c of [...PRIVATE, 'expenses', 'income', 'transfers', 'bankChecks', 'bin']) out[c] = [];
   // They choose the account money goes into, but never see what is in it.
   out.accounts = (state.accounts || []).map((a) => strip(a, ['opening', 'openingDate', 'counted', 'handle']));
   out.docs = [...visibleDocs(state, user), ...(user.role === 'staff' ? kycMarks(state) : [])];
@@ -162,7 +162,7 @@ export function redactFor(state, user) {
 /** Collections each non-admin role may write to (audit / own user / change requests always allowed). */
 const WRITABLE = {
   accountant: null, // all collections (money rules below still apply)
-  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits', 'docs', 'jobs', 'followups', 'transfers', 'bankChecks'],
+  ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'credits', 'docs', 'jobs', 'followups', 'transfers', 'bankChecks', 'income'],
   staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves', 'docs', 'jobs', 'followups'],
   billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'followups', 'docs'],
 };
@@ -175,8 +175,8 @@ const LOCKED_FIELDS = {
   expenses: ['amount', 'date', 'cat', 'mode', 'acct'],
 };
 /** Collections whose records nobody but an admin may change after they are created. */
-const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs', 'transfers'];
-const NO_DELETE = ['accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
+const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs', 'transfers', 'income'];
+const NO_DELETE = ['income', 'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
 
 /** Restores fields a trimmed copy did not carry, so a staff / billing save never wipes them. */
 export function mergeHidden(collection, existing, incoming, user) {

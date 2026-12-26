@@ -238,9 +238,10 @@ export function bookEntries(eng, acct) {
 
 const clean = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const CHARGE = /\bchrg|charge|\bfee\b|\bamc\b|min(imum)? bal|sms alert|\bcgst|\bsgst|gst on/i;
+const INTEREST = /\binterest\b|\bint\.?\s*(pd|paid|cr|credit|coll|\d)|\bsb\s?int\b|\bint[:.]?pd\b|credit\s*int|cash\s?back|reward/i;
 const CASH = /\batm\b|cash|\bself\b|\bcdm\b/i;
 /** What a bank line probably is, so that the right form opens. */
-export const lineKind = (l) => (l.out && CHARGE.test(l.text) ? 'charge' : CASH.test(l.text) ? 'cash' : l.inn ? 'in' : 'out');
+export const lineKind = (l) => (l.out && CHARGE.test(l.text) ? 'charge' : l.inn && INTEREST.test(l.text) ? 'interest' : CASH.test(l.text) ? 'cash' : l.inn ? 'in' : 'out');
 
 /**
  * Compares bank lines with the book. → { pairs: [{ line, entries, by }], bankOnly: [{ line, kind, hint, elsewhere }],

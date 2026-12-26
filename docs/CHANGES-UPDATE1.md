@@ -96,6 +96,21 @@ way of paying (cash → cash, UPI → UPI, bank / cheque → bank). Old opening 
 1. Upload a statement → correct one difference → “Save the new result”.
 2. Save an expense → Undo → it is gone and never reached Google Drive.
 
+## 7. Added afterwards (26 Dec, evening)
+
+**Changed**
+- **Other income** (Expenses → Other income, or “+” → Other income): bank interest, cashback, refund of a cost. It goes into the chosen account
+  and into the profit of its period, never into the turnover or the GST pages. Bank check knows an interest line and offers this entry by itself.
+  Hawas and Rifan can delete it (e-mail code), others ask. Staff do not see it.
+- The **old Excel type (.xls)** can be uploaded: bank statement, December salaries, price list, dealer's serial list. A file with a password must
+  be saved without it first (a PDF with a password works).
+
+**Migration:** none. The list `income` starts with the first entry.
+
+**Test**
+1. Upload an `.xls` statement → “entries read … adds up”.
+2. Press “Enter it” on an interest line → it is matched, and Reports show it under Other income.
+
 ## Also corrected on the way
 - The urgent alert at the top said that messages were sent to all partners. Nothing was sent; the sentence is gone. “Acknowledge” now hides only that alert, not every later one.
 - The office manager saw a wrong cash balance, because partner money was left out. The balance is right now, without names.

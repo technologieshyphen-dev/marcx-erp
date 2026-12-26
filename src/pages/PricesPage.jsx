@@ -277,7 +277,7 @@ export function PricesPage() {
                   <Button variant="secondary" size="sm" icon={UploadIcon} onClick={() => fileRef.current?.click()} disabled={tab === 'all'}>
                     Import Excel
                   </Button>
-                  <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />
+                  <input ref={fileRef} type="file" accept=".xlsx,.xls" hidden onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />
                 </>
               )}
             </div>

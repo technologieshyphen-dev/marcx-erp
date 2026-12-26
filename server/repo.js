@@ -75,7 +75,7 @@ function mergeField(key, base, current, wanted) {
   return undefined;
 }
 
-const NAMES = { units: 'Unit', contacts: 'Contact', sales: 'Invoice', purchases: 'Purchase', pay: 'Payment', receipts: 'Receipt', notes: 'Note', items: 'Item', users: 'Login', expenses: 'Expense', settings: 'Settings' };
+const NAMES = { units: 'Unit', contacts: 'Contact', sales: 'Invoice', purchases: 'Purchase', pay: 'Payment', receipts: 'Receipt', notes: 'Note', items: 'Item', users: 'Login', expenses: 'Expense', income: 'Other income', settings: 'Settings' };
 
 /** Applies one browser's changed fields on top of the stored record. */
 function mergeRecord(collection, existing, op) {

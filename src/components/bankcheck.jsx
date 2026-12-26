@@ -3,17 +3,16 @@ import { ArrowLeftRightIcon, CheckCheckIcon, CircleHelpIcon, FileUpIcon, Landmar
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { can, isAdmin } from '../lib/access.js';
-import { addExpense, addTransfer } from '../lib/actions.js';
+import { addExpense, addIncome, addTransfer } from '../lib/actions.js';
 import { compare, countsOf, lastCheck, lineKey, linesOf, saveBankCheck, updateBankCheck, utrsIn } from '../lib/bankcheck.js';
-import { EXPENSE_CATS } from '../lib/constants.js';
+import { EXPENSE_CATS, INCOME_CATS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { MONEY_RECORDS, accountLabel, openAccounts } from '../lib/money.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { rupees } from './income.jsx';
 import { Badge, Button, Callout, Card, Empty, Field, Hint, Input, Segmented, Select, Sheet, Stat, Tabs, cx } from './ui.jsx';
 
-/** With paise when there are any: a bank statement has them. */
-const rupees = (n) => (Math.abs(n % 1) > 0.004 ? `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : inr(n));
 const amountOf = (x) => <b className={cx('num shrink-0 text-[15px]', x.inn ? 'text-pos' : 'text-neg')}>{x.inn ? '+' : '−'}{rupees(x.inn || x.out)}</b>;
 
 /** Where an entry of the book is opened. */
@@ -22,7 +21,7 @@ export function entryPath(x) {
   if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : /^PB/.test(x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
   if (kind === 'saleExp') return `/sales?open=${encodeURIComponent(id)}`;
   const one = encodeURIComponent(id || '');
-  return { expense: `/expenses?open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: `/banking?acct=${encodeURIComponent(x.acctId || '')}` }[kind] || '/banking';
+  return { expense: `/expenses?open=${one}`, income: `/expenses?f=income&open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: `/banking?acct=${encodeURIComponent(x.acctId || '')}` }[kind] || '/banking';
 }
 
 /** "In bank, not in ERP" → an expense, a move between accounts, or the right form for a payment. */
@@ -31,16 +30,20 @@ function AddSheet({ line, kind, acct, onClose }) {
   const nav = useNavigate();
   const others = openAccounts(S).filter((a) => a.kind !== 'upi' && a.id !== acct);
   const cash = others.find((a) => a.kind === 'cash');
-  const [what, setWhat] = useState(kind === 'cash' ? 'move' : line.out ? 'expense' : 'receipt');
+  const [what, setWhat] = useState(kind === 'cash' ? 'move' : line.out ? 'expense' : kind === 'interest' ? 'income' : 'receipt');
+  const back = /cash\s?back|reward/i.test(line.text);
+  const [inc, setInc] = useState({ cat: kind === 'interest' ? (back ? 'Cashback / reward' : 'Bank interest') : 'Other', desc: kind === 'interest' ? '' : line.text.slice(0, 60) });
   const [f, setF] = useState({ cat: kind === 'charge' ? 'Office' : 'Other', desc: kind === 'charge' ? 'Bank charges' : line.text.slice(0, 60), other: (kind === 'cash' ? cash : others[0])?.id || '' });
   const utr = utrsIn(line.text)[0] || '';
-  const opts = line.out ? [['expense', 'Expense'], ['move', 'Own account'], ['seller', 'Seller']] : [['receipt', 'Dealer paid'], ['move', 'Own account']];
+  const opts = line.out ? [['expense', 'Expense'], ['move', 'Own account'], ['seller', 'Seller']] : [['receipt', 'Dealer paid'], ['income', 'Other income'], ['move', 'Own account']];
   const save = () => {
     if (what === 'expense') {
       if (act((s) => addExpense(s, { date: line.date, cat: f.cat, desc: f.desc, amount: line.out, acct, mode: 'Bank', remarks: `From the bank statement: ${line.text.slice(0, 80)}`, byAdmin: isAdmin(user) }), { action: 'Added expense', detail: `${f.cat} ${inr(line.out)} · bank check` }, 'Expense saved', { undo: true })) onClose();
     } else if (what === 'move') {
       const [from, to] = line.out ? [acct, f.other] : [f.other, acct];
       if (act((s) => addTransfer(s, { from, to, amount: line.inn || line.out, date: line.date, ref: utr, note: '' }, user), { action: 'Moved money', detail: `${inr(line.inn || line.out)} · bank check` }, 'Money moved', { undo: true })) onClose();
+    } else if (what === 'income') {
+      if (act((s) => addIncome(s, { ...inc, amount: line.inn, date: line.date, acct, mode: 'Bank', ref: utr }, user), { action: 'Added other income', ref: inc.cat, detail: `${rupees(line.inn)} · bank check` }, 'Other income saved', { undo: true })) onClose();
     } else if (what === 'receipt') {
       nav('/receipts', { state: { receipt: { amount: line.inn, date: line.date, utr, acct } } });
     } else nav('/payments');
@@ -56,7 +59,7 @@ function AddSheet({ line, kind, acct, onClose }) {
             Cancel
           </Button>
           <Button icon={what === 'move' ? ArrowLeftRightIcon : PlusIcon} disabled={what === 'move' && !f.other} onClick={save}>
-            {{ expense: 'Save expense', move: 'Save the move', receipt: 'Open the receipt form', seller: 'Open payments' }[what]}
+            {{ expense: 'Save expense', income: 'Save other income', move: 'Save the move', receipt: 'Open the receipt form', seller: 'Open payments' }[what]}
           </Button>
         </>
       }
@@ -79,6 +82,16 @@ function AddSheet({ line, kind, acct, onClose }) {
             </Field>
             <Field label="Details">
               <Input value={f.desc} onChange={(e) => setF({ ...f, desc: e.target.value })} />
+            </Field>
+          </>
+        )}
+        {what === 'income' && (
+          <>
+            <Field label="What is it?">
+              <Select value={inc.cat} onChange={(e) => setInc({ ...inc, cat: e.target.value })} options={INCOME_CATS} />
+            </Field>
+            <Field label="Details" required={inc.cat === 'Other'}>
+              <Input value={inc.desc} onChange={(e) => setInc({ ...inc, desc: e.target.value })} />
             </Field>
           </>
         )}

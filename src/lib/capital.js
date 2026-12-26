@@ -146,6 +146,7 @@ export function attachCapital(e, api) {
       cogs: pl.costs,
       saleExp: pl.sexp,
       office: pl.opex,
+      otherIncome: pl.oinc,
       salaries: pl.sal,
       net,
       marginGst: pl.marginGst,

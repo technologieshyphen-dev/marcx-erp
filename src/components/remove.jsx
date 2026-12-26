@@ -201,7 +201,7 @@ export function ResetDemoCard({ Card }) {
   const n = (c) => (S[c] || []).length;
   const closed = (S.closings || []).some((c) => c.status === 'closed');
   const gst = S.sales.filter((s) => s.tax !== 'bos' && s.status !== 'cancelled').length;
-  const list = [['purchases', 'purchase bills'], ['sales', 'sales'], ['units', 'stock units'], ['pay', 'payments'], ['receipts', 'receipts'], ['expenses', 'expenses'], ['capital', 'partner entries'], ['contacts', 'contacts']].filter(([c]) => n(c) && !(c === 'contacts' && keep.contacts));
+  const list = [['purchases', 'purchase bills'], ['sales', 'sales'], ['units', 'stock units'], ['pay', 'payments'], ['receipts', 'receipts'], ['expenses', 'expenses'], ['income', 'other income'], ['capital', 'partner entries'], ['contacts', 'contacts']].filter(([c]) => n(c) && !(c === 'contacts' && keep.contacts));
   const run = async () => {
     setBusy(true);
     try {

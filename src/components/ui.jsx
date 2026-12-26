@@ -150,9 +150,9 @@ export function Card({ title, sub, actions, children, className, bodyClass, icon
   );
 }
 /** `main={false}`: the page has its own big buttons. Else the main button stays at the bottom of the screen on phones. */
-export function PageHeader({ title, sub, actions, children, main = true }) {
+export function PageHeader({ title, sub, actions, children, main = true, ml }) {
   const { pathname } = useLocation();
-  const hint = NAV_FLAT.find((n) => n.to === pathname && n.to !== '/')?.hint;
+  const hint = ml ?? NAV_FLAT.find((n) => n.to === pathname && n.to !== '/')?.hint;
   return (
     <div className="flex flex-wrap items-end gap-3">
       <div className="mr-auto min-w-0 animate-fade-up">

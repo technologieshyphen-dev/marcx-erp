@@ -31,7 +31,7 @@ export function startVia(S, user, use = 'out', mode = '') {
   const last = lastChoice(user, use);
   const a = list.find((x) => x.id === last?.acct && (!mode || MODES_OF[x.kind].includes(mode)));
   if (a) return { acct: a.id, mode: mode || (MODES_OF[a.kind].includes(last.mode) ? last.mode : MODES_OF[a.kind][0]) };
-  const usual = mode || { in: 'UPI', out: 'Cash', expense: 'Cash', salary: 'Bank', capital: 'Bank' }[use] || 'Cash';
+  const usual = mode || { in: 'UPI', income: 'Bank', out: 'Cash', expense: 'Cash', salary: 'Bank', capital: 'Bank' }[use] || 'Cash';
   const b = accountForMode(S, usual);
   return b ? { acct: b.id, mode: MODES_OF[b.kind].includes(usual) ? usual : MODES_OF[b.kind][0] } : { acct: '', mode: usual };
 }

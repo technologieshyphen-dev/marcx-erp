@@ -18,6 +18,7 @@ export const REMOVABLE = {
   pay: 'Payment',
   receipts: 'Receipt',
   expenses: 'Expense',
+  income: 'Other income',
   contacts: 'Contact',
   proformas: 'Proforma',
   sales: 'Invoice',
@@ -122,6 +123,11 @@ const HOW = {
     take(e, rows, 'pay', (x) => x === p);
     const doc = byId(e.purchases, p.doc) || byId(e.sales, p.doc);
     return { ref: p.id, party: byId(e.contacts, p.contact || doc?.contact)?.name || '', amount: p.amount, links: [p.doc && `on ${p.doc}`].filter(Boolean) };
+  },
+  income(e, x, rows) {
+    openMonth(e, x);
+    take(e, rows, 'income', (y) => y === x);
+    return { ref: x.desc, party: x.cat, amount: x.amount, links: [] };
   },
   expenses(e, x, rows) {
     openMonth(e, x);

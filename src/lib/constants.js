@@ -15,4 +15,6 @@ export const EXPENSE_CATS = [
   'GST payment',
   'Other',
 ];
+/** Money that is not a sale: it has no bill. Whatever is sold or earned as commission belongs on a bill, because of GST. */
+export const INCOME_CATS = ['Bank interest', 'Cashback / reward', 'Refund of a cost', 'Other'];
 export const LEAVE_TYPES = ['Casual', 'Sick', 'Unpaid', 'Half day'];

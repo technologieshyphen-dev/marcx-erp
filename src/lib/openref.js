@@ -17,6 +17,7 @@ export function refPath(S, user, ref) {
   if (has(S.purchaseReturns)) return go('docs', `/docs?open=${encodeURIComponent(`PRN:${id}`)}`);
   if (has(S.proformas)) return go('docs', `/docs?open=${encodeURIComponent(`PF:${id}`)}`);
   if (has(S.expenses)) return go('expenses', `/expenses?open=${q}`);
+  if (has(S.income)) return go('expenses', `/expenses?f=income&open=${q}`);
   if (has(S.credits)) return go('credit', `/credit?open=${q}`);
   if (has(S.contacts)) return go('contacts', `/party/${q}`);
   if (has(S.transfers)) return go('banking', '/banking');

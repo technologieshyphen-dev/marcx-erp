@@ -90,6 +90,7 @@ export function closeAccount(e, { id, balance = 0 }) {
 export const MONEY_RECORDS = {
   pay: ['pay', 'acct'],
   expense: ['expenses', 'acct'],
+  income: ['income', 'acct'],
   credit: ['credits', 'acct'],
   advance: ['advances', 'acct'],
   salary: ['salPay', 'acct'],

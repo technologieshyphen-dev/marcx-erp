@@ -105,11 +105,14 @@ function UnitPicker({ contact, value, onChange, amount }) {
   const fromFile = async ([file]) => {
     setBusy(true);
     try {
-      if (/\.(xlsx|csv|txt)$/i.test(file.name)) {
-        if (/\.xlsx$/i.test(file.name)) {
+      if (/\.(xlsx?|csv|txt)$/i.test(file.name)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const { isXls, readXls } = await import('../lib/xls.js');
+        if (isXls(bytes)) await add(readXls(bytes).flat(2).join('\n'));
+        else if (/\.xlsx$/i.test(file.name)) {
           const { default: ExcelJS } = await import('exceljs/dist/exceljs.min.js').then((m) => ({ default: m.default || m }));
           const wb = new ExcelJS.Workbook();
-          await wb.xlsx.load(await file.arrayBuffer());
+          await wb.xlsx.load(bytes.buffer);
           const cells = [];
           wb.eachSheet((ws) => ws.eachRow((row) => row.eachCell((x) => cells.push(x.text))));
           await add(cells.join('\n'));
@@ -133,7 +136,7 @@ function UnitPicker({ contact, value, onChange, amount }) {
           Tick them
         </Button>
       </div>
-      <FileButtons compact busy={busy} multiple={false} accept=".xlsx,.csv,.txt,image/*" cameraLabel="Photo of the list" uploadLabel="Dealer's list (Excel / photo)" onFiles={fromFile} />
+      <FileButtons compact busy={busy} multiple={false} accept=".xlsx,.xls,.csv,.txt,image/*" cameraLabel="Photo of the list" uploadLabel="Dealer's list (Excel / photo)" onFiles={fromFile} />
       {busy && <Hint>Reading the list…</Hint>}
       <ul className="scroll-thin flex max-h-[300px] flex-col gap-1 overflow-y-auto rounded-2xl border border-line p-1.5">
         {rows.map((r) => (

@@ -7,7 +7,7 @@ export const COLLECTIONS = [
   'users', 'contacts', 'investors', 'contracts', 'withdrawals', 'staff', 'items', 'units', 'purchases', 'sales', 'pay',
   'notes', 'proformas', 'receipts', 'expenses', 'credits', 'leaves', 'advances', 'salPay', 'letters', 'audit',
   'capital', 'closings', 'changes', 'priceList', 'purchaseReturns', 'docs', 'jobs', 'followups',
-  'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks',
+  'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'income',
 ];
 
 /** Example details that came with the first demo page. They are never used on a real bill. */

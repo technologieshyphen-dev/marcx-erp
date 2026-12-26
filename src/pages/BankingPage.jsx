@@ -13,7 +13,7 @@ import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { downloadPdf } from '../sync/client.js';
 
-const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Investor: 'brand', Partner: 'brand', Credit: 'accent', Payroll: 'muted', Opening: 'muted', Transfer: 'accent', Stock: 'warn' };
+const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Income: 'ok', Investor: 'brand', Partner: 'brand', Credit: 'accent', Payroll: 'muted', Opening: 'muted', Transfer: 'accent', Stock: 'warn' };
 
 /** Correct an entry that was booked to the wrong account, or cancel a move. */
 function EntrySheet({ row, onClose }) {

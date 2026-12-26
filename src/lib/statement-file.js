@@ -1,5 +1,6 @@
-// Opens a bank statement in the browser: Excel, CSV / text, or PDF (also with a password). Nothing is uploaded.
+// Opens a bank statement in the browser: Excel (.xlsx and the old .xls), CSV / text, or PDF (also with a password). Nothing is uploaded.
 import { readCsv, readPdfWords, readRows } from './bankcheck.js';
+import { isXls, readXls } from './xls.js';
 
 const bytesOf = async (file) => new Uint8Array(await file.arrayBuffer());
 
@@ -42,9 +43,10 @@ export async function readStatement(file, password = '') {
   const bytes = await bytesOf(file);
   const start = String.fromCharCode(...bytes.slice(0, 8));
   if (start.startsWith('%PDF')) return readPdfWords(await pdfWords(bytes, password));
-  if (start.startsWith('PK')) {
+  if (start.startsWith('PK') || isXls(bytes)) {
+    const sheets = isXls(bytes) ? readXls(bytes) : await excelRows(bytes);
     let problem;
-    for (const rows of await excelRows(bytes)) {
+    for (const rows of sheets) {
       try {
         return readRows(rows);
       } catch (e) {
@@ -53,7 +55,6 @@ export async function readStatement(file, password = '') {
     }
     throw problem || new Error('The Excel file is empty');
   }
-  if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is the old Excel type (.xls) or it has a password. Open it in Excel, choose “Save as” .xlsx, and upload that. A CSV or PDF works too.');
   const text = new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(bytes);
   if (/<table|<tr/i.test(text.slice(0, 20000))) return readRows(htmlRows(text));
   return readRows(readCsv(text));

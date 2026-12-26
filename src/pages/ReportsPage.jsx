@@ -67,6 +67,12 @@ const plColumns = (e) => [
     render: (e) => <Money v={e.gross} />,
   },
   {
+    key: 'oinc',
+    label: 'Other income',
+    num: true,
+    render: (e) => inr(e.oinc),
+  },
+  {
     key: 'sexp',
     label: 'Sale exp',
     num: true,
@@ -118,6 +124,7 @@ const plTotals = (e) => {
     inr(t('turnover')),
     inr(t('costs')),
     <Money key="g" v={t('gross')} />,
+    inr(t('oinc')),
     inr(t('sexp')),
     inr(t('opex')),
     inr(t('sal')),
@@ -137,6 +144,7 @@ const plCsv = (e, t, n) =>
       'Turnover',
       'Cost',
       'Gross',
+      'Other income',
       'Sale exp',
       'Office exp',
       'Salaries',
@@ -153,6 +161,7 @@ const plCsv = (e, t, n) =>
       Math.round(e.turnover),
       Math.round(e.costs),
       Math.round(e.gross),
+      Math.round(e.oinc),
       e.sexp,
       e.opex,
       e.sal,
@@ -168,7 +177,7 @@ function MonthlyPL() {
   return (
     <Card
       title="Profit & loss by accounting period"
-      sub="Period = 6th → 5th (named after the month it starts). Final = turnover − cost − sale exp − office exp − salaries. GST on the margin still has to be paid from it."
+      sub="Period = 6th → 5th (named after the month it starts). Final = turnover − cost − sale exp − office exp − salaries + other income. GST on the margin still has to be paid from it."
       actions={
         <Button
           variant="secondary"
@@ -192,6 +201,7 @@ function MonthlyPL() {
         rows={n}
         rowKey={(e) => e.m}
         columns={plColumns(c)}
+        hide={n.some((x) => x.oinc) ? [] : ['oinc']}
         foot={plTotals(n)}
         footMobile={
           <div className="flex justify-between">
@@ -241,7 +251,7 @@ function YearlyPL() {
         />
       </div>
       <DataTable
-            exportName={`profit-${n}`} rows={i} rowKey={(e) => e.m} columns={plColumns(c)} foot={plTotals(i)} />
+            exportName={`profit-${n}`} rows={i} rowKey={(e) => e.m} columns={plColumns(c)} hide={i.some((x) => x.oinc) ? [] : ['oinc']} foot={plTotals(i)} />
       <Hint className="mt-3">
         Changing the period rule later only changes how future dates are grouped — the total of all periods
         always equals the total of all transactions.

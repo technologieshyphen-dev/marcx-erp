@@ -18,6 +18,7 @@ export function createEngine(e) {
     pay: (e.pay || []).filter((p) => p.status !== 'cancelled'),
     // Expenses waiting for approval or voided are not in the books.
     expenses: (e.expenses || []).filter((x) => !x.status || x.status === 'ok'),
+    income: (e.income || []).filter((x) => x.status !== 'cancelled'),
   };
   let t = e.settings.periodRules || DEFAULT_PERIOD_RULES;
   let n = (e, n = 'date') => periodOfRecord(e, t, n);
@@ -455,6 +456,7 @@ export function createEngine(e) {
         k: ['expense', e.id],
       })
     );
+    e.income.forEach((e) => i(e.date, `${e.cat}${e.desc && e.desc !== e.cat ? ` · ${e.desc}` : ''}`, e.amount, 0, 'Income', e.id, e.mode, { p: n(e), acct: e.acct, k: ['income', e.id], utr: e.ref || '' }));
     e.credits.forEach((e) => {
       i(e.date, `Credit given · ${e.to}`, 0, e.amount, 'Credit', e.id, e.mode, { acct: e.acct, k: ['credit', e.id] });
       e.returns.forEach((t) => i(t.date, `Credit returned · ${e.to}`, t.amount, 0, 'Credit', e.id, t.mode, { acct: t.acct, k: ['creditBack', e.id] }));
@@ -572,6 +574,8 @@ export function createEngine(e) {
       e.expenses.filter((e) => n(e) === t && !e.exclude),
       (e) => e.amount - (+e.gstPart || 0)
     );
+    // Bank interest, cashback …: not a sale, but it is profit of this period.
+    let oinc = y(e.income.filter((e) => n(e) === t), (e) => e.amount);
     // GST on the margin (margin-scheme and Normal bills) of this period, after notes: still inside the profit.
     let marginGst = y(r.filter((e) => e.tax !== 'full'), ue) + y(o.filter((e) => f(e.invoice)?.tax !== 'full'), (e) => noteGst(e).tax);
     // Salary of the period. In the running period it grows day by day until the sheet is approved.
@@ -613,14 +617,15 @@ export function createEngine(e) {
       gross: m - h,
       sexp: g,
       opex: _,
+      oinc,
       sal: S,
       delivery: ee,
-      final: m - h - g - _ - S,
+      final: m - h - g - _ - S + oinc,
       bought: y(w, (e) => e.lines.length),
       boughtVal: y(w, (e) => e.total),
       gst: T,
       marginGst,
-      afterGst: m - h - g - _ - S - marginGst,
+      afterGst: m - h - g - _ - S + oinc - marginGst,
       margin: E,
       marginPct: m ? ((m - h) / m) * 100 : 0,
       recv: D,

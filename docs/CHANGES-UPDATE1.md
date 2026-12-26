@@ -124,6 +124,10 @@ New page **Accounts → Sheet & opening** (Hawas and Rifan only).
 - The sheet counts salary advances as an expense. Here they are taken off the salary, so Reports show a different profit until the salaries are
   entered. The check compares both in the way of the sheet.
 
+- Only entries from the first day of the books (06-Dec-2026) till today come in. Nothing older, only the balances of that morning.
+- **Choose the expenses**: a tick for each one. What is left out here, or deleted later under Expenses or Payroll (salary advances), does not come
+  back when the sheet is read again. It is listed under “Left out” and can be put back.
+
 **Opening** – cash, each bank, investments, credit given, dealers who owe us, customers we owe: typed or from an Excel template.
 Money of a dealer is set against his old balance first. An old balance we owe is paid on the contact's page.
 

@@ -64,7 +64,7 @@ export function readMaster(tabs) {
     return (cell, what) => {
       let d = iso(cell);
       if (!d || d > TODAY) {
-        problems.push({ kind: 'date', text: `${label}: ${what} has ${d ? `the date ${fmtDate(d)}, which is still to come` : 'no date'}. Entered with ${fmtDate(last || TODAY)}.` });
+        problems.push({ date: last || TODAY, text: `${label}: ${what} has ${d ? `the date ${fmtDate(d)}, which is still to come` : 'no date'}. Entered with ${fmtDate(last || TODAY)}.` });
         d = last || TODAY;
       }
       last = d;
@@ -85,7 +85,7 @@ export function readMaster(tabs) {
       no, date: buyDate(r[0], no), name: text(r[a.name]), place: title(r[a.place]), phone: text(r[a.phone]), sku: text(r[a.sku]), product: text(r[a.product]), qty: Math.max(1, Math.round(num(r[a.qty]) || 1)),
       price, staff: text(r[a.staff]), paid, first: Math.min(paid, num(r[a.paid1])), second: iso(r[a.paid2 - 1]), exp: num(r[a.exp]), comm: num(r[a.comm]),
     };
-    if (purchases.some((x) => x.no === no)) problems.push({ kind: 'row', text: `${no} is in Daily Sales twice. Only the first row is used.` });
+    if (purchases.some((x) => x.no === no)) problems.push({ date: p.date, text: `${no} is in Daily Sales twice. Only the first row is used.` });
     else purchases.push(p);
   }
 
@@ -97,7 +97,7 @@ export function readMaster(tabs) {
     const no = mrc(r[a.no]);
     if (!/^mrc-?\d/.test(no)) continue;
     const s = { no, date: sellDate(r[a.date], no), cost: num(r[a.cost]), sold: num(r[a.sold]), dealer: text(r[a.dealer]), exp: num(r[a.exp]), comm: num(r[a.comm]), recv: num(r[a.recv]), note: text(r[a.note]) };
-    if (sales.some((x) => x.no === no)) problems.push({ kind: 'row', text: `${no} is in Profit Report twice. Only the first row is used.` });
+    if (sales.some((x) => x.no === no)) problems.push({ date: s.date, text: `${no} is in Profit Report twice. Only the first row is used.` });
     else sales.push(s);
   }
 
@@ -133,7 +133,7 @@ export function readMaster(tabs) {
       const type = side === 'in' ? (kind === 'investment' ? 'invest' : /credit.*return/.test(kind) ? 'creditBack' : '') : kind === 'withdraw' ? 'withdraw' : kind === 'credit' ? 'credit' : '';
       const date = dateOf(r[col], `${kind || side} ${who} ${inr(amount)}`);
       if (!type) {
-        problems.push({ kind: 'row', text: `Investment&credit: ${fmtDate(date)} ${who} ${inr(amount)} has the type “${kind}”. The sheet does not count it, so it is left out.` });
+        problems.push({ date, text: `Investment&credit: ${fmtDate(date)} ${who} ${inr(amount)} has the type “${kind}”. The sheet does not count it, so it is left out.` });
         continue;
       }
       const m = { type, date, amount, who, note: text(r[col + 4]) };
@@ -156,7 +156,7 @@ export function readMaster(tabs) {
       if (!name || /blank|puthiya|new dealer/i.test(name)) continue;
       dealers.push({ name, left: num(r[dh.at.left]) });
     }
-  } else problems.push({ kind: 'row', text: 'The dealer totals were not found in DEALERSBUYERS. What dealers owe from before is taken from Profit Report.' });
+  } else problems.push({ text: 'The dealer totals were not found in DEALERSBUYERS. What dealers owe from before is taken from Profit Report.' });
 
   // closing balance as the sheet shows it
   let closing = null;
@@ -174,16 +174,12 @@ export function readMaster(tabs) {
   const ph = pay && headings(pay.rows, { name: /^staff name/, basic: /^basic/, allow: /^(travel|allow)/, target: /target/, rate: /per extra/ }, 12);
   const staff = !ph ? [] : pay.rows.slice(ph.row + 1).map((r) => ({ name: title(r?.[ph.at.name]), basic: num(r?.[ph.at.basic]), allow: num(r?.[ph.at.allow]), target: num(r?.[ph.at.target]), rate: num(r?.[ph.at.rate]) })).filter((x) => x.name);
 
-  const sm = tabOf(tabs, /^sku ?master$/);
-  const sh = sm && headings(sm.rows, { sku: /^sku/, name: /^product/ });
-  const skus = !sh ? [] : sm.rows.slice(sh.row + 1).map((r) => ({ sku: text(r?.[sh.at.sku]), name: text(r?.[sh.at.name]) })).filter((x) => x.sku && x.name);
-
   // Old bills are settled in the sheet, whatever their rows say: only customers from this date on are still to be paid.
   const cc = tabOf(tabs, /^cross ?check$/);
   const cut = (cc?.rows || []).slice(0, 8).find((r) => /customer pending/i.test(text(r?.[0])));
-  const model = { closing, purchases, sales, expenses, moves, dealers, staff, skus, problems, payFrom: iso(cut?.[1]) };
+  const model = { closing, purchases, sales, expenses, moves, dealers, staff, problems, payFrom: iso(cut?.[1]) };
 
-  for (const p of purchases) if (!p.name && p.price) problems.push({ kind: 'check', text: `${p.no} (${p.product}, ${inr(p.price)}) has no customer name.` });
+  for (const p of purchases) if (!p.name && p.price) problems.push({ date: p.date, text: `${p.no} (${p.product}, ${inr(p.price)}) has no customer name.` });
   return model;
 }
 
@@ -290,8 +286,37 @@ const saleSum = (s) => s.lines.reduce((a, l) => a + l.price, 0);
 /** The expense or salary advance of this row; advances and expenses are looked up in one list. */
 const costs = (S) => [...(S.expenses || []).map((x) => ({ rec: x, sheet: x.sheet, status: x.status === 'void' ? 'cancelled' : x.status, deleted: x.deleted, date: x.date, amount: x.amount })), ...(S.advances || []).map((x) => ({ rec: x, sheet: x.sheet, status: x.status, deleted: x.deleted, date: x.date, amount: x.amount }))];
 
+/**
+ * Rows a person has left out, or deleted here after they came in: settings.sheetSkip = [{ key, text, amount }].
+ * They are taken out of the sheet's side too, with their money, so that both sides can be the same without them.
+ */
+export function leaveOut(model, S) {
+  if (model.left) return model;
+  const skip = new Set((S.settings?.sheetSkip || []).map((x) => x.key));
+  const gone = (list, key) => list.filter((x) => skip.has(x[key]));
+  const expenses = gone(model.expenses, 'key');
+  const purchases = gone(model.purchases, 'no');
+  const sales = model.sales.filter((s) => purchases.some((p) => p.no === s.no));
+  const dealers = model.dealers.map((d) => ({ ...d, left: r2(d.left - sum(sales.filter((s) => nameKey(s.dealer) === nameKey(d.name)), (s) => s.sold - s.recv)) }));
+  const left = [
+    ...expenses.map((x) => ({ key: x.key, date: x.date, text: `${x.cat} · ${x.desc}`, amount: x.amount })),
+    ...purchases.map((p) => ({ key: p.no, date: p.date, text: `${p.no} · ${p.name || p.product}`, amount: p.price * p.qty })),
+  ];
+  return {
+    ...model,
+    left,
+    sheetClosing: model.closing,
+    closing: r2(model.closing + sum(expenses, (x) => x.amount) + sum(purchases, (p) => p.paid) - sum(sales, (s) => s.recv - s.exp - s.comm)),
+    expenses: model.expenses.filter((x) => !skip.has(x.key)),
+    purchases: model.purchases.filter((p) => !skip.has(p.no)),
+    sales: model.sales.filter((s) => !sales.includes(s)),
+    dealers,
+  };
+}
+
 /** What would be added now, without changing anything. */
 export function newRows(model, S, start) {
+  model = leaveOut(model, S);
   const o = openingOf(model, start);
   const fp = finder(S.purchases || [], (x) => x.date, (x) => x.total);
   const fs = finder(S.sales || [], (x) => x.date, saleSum);
@@ -310,8 +335,10 @@ const loanRecord = (S, m) =>
     : (S.credits || []).flatMap((x) => (live(x) ? x.returns : [])).find((x) => x.sheet === m.key || (!x.sheet && x.date === m.date && near(x.amount, m.amount)));
 
 /** Enters the sheet from `start` on. → { added: {…}, problems: [text] } */
-export function applyMaster(e, model, { start = e.settings.openingDate, acct = '' } = {}, user) {
+export function applyMaster(e, model, { start = e.settings.openingDate, acct = '', skip = [] } = {}, user) {
   if (!['owner', 'admin'].includes(user?.role)) throw new Error('Only Hawas or Rifan can bring in the sheet');
+  if (skip.length) e.settings.sheetSkip = [...(e.settings.sheetSkip || []).filter((x) => !skip.some((y) => y.key === x.key)), ...skip];
+  model = leaveOut(model, e);
   const problems = [];
   const attempt = (what, fn) => {
     try {
@@ -350,7 +377,6 @@ export function applyMaster(e, model, { start = e.settings.openingDate, acct = '
     }
     return it.id;
   };
-  if (first) model.skus.forEach((s) => itemOf({ sku: s.sku, product: s.name, no: s.sku }));
 
   // --- the first day
   if (first) {
@@ -520,6 +546,7 @@ function itemWords(name) {
 
 /** Both side by side. → { groups: [{ title, rows: [{ label, sheet, book, plain, hint }] }], rows: [{ what, sheet, book, note }], ok } */
 export function compareMaster(model, S, c, start = S.settings.openingDate) {
+  model = leaveOut(model, S);
   const groups = [];
   const names = staffKey(model);
   const lines = [];
@@ -576,7 +603,7 @@ export function compareMaster(model, S, c, start = S.settings.openingDate) {
     title: 'Now',
     sub: 'What there is today',
     rows: [
-      { label: 'Closing balance (cash + bank)', sheet: sheet.closing, book: r2(book.closing), bold: true },
+      { label: 'Closing balance (cash + bank)', sheet: sheet.closing, book: r2(book.closing), bold: true, hint: model.left.length ? `${inr(model.sheetClosing)} in the sheet, plus what was left out` : '' },
       { label: 'Dealers still have to give', sheet: sheet.dealers, book: r2(book.dealers) },
       { label: 'Credit to come back', sheet: sheet.credit, book: r2(book.credit) },
       { label: 'Items in stock', sheet: unsold.reduce((a, p) => a + p.qty, 0), book: stock.length, plain: true },
@@ -646,13 +673,13 @@ export function compareMaster(model, S, c, start = S.settings.openingDate) {
   const caps = new Set(from(model.moves, start).filter((m) => !m.type.startsWith('credit')).map((m) => fc(m.key, m.date, m.amount, (x) => (x.kind === 'introduced') === (m.type === 'invest'))?.id).filter(Boolean));
   (S.capital || []).filter((x) => live(x) && !x.opening && x.date >= start && ['introduced', 'withdrawn', 'drawings', 'profit_paid'].includes(x.kind) && !caps.has(x.id)).forEach((x) => line(x.kind === 'introduced' ? 'Investment' : 'Withdraw', c.person(x.who).name, null, x.amount, `${fmtDate(x.date)} · not in the sheet`, x.id));
   const off = groups.flatMap((g) => g.rows).filter((r) => !near(r.sheet, r.book)).length;
-  return { groups, rows: lines, off, ok: !off && !lines.length, fresh: n.purchases.length + n.sales.length + n.expenses.length + n.moves.length + n.loans.length };
+  return { groups, rows: lines, left: model.left, off, ok: !off && !lines.length, fresh: n.purchases.length + n.sales.length + n.expenses.length + n.moves.length + n.loans.length };
 }
 
 /** Things in the sheet a person should look at: said once, before the entries are made. */
 export function lookAt(model, start) {
   const names = staffKey(model);
-  const out = model.problems.filter((p) => p.kind !== 'date' || from([...model.purchases, ...model.sales, ...model.expenses, ...model.moves], start).length).map((p) => p.text);
+  const out = model.problems.filter((p) => !p.date || p.date >= start).map((p) => p.text);
   const odd = from(model.expenses, start).filter((x) => names.has(nameKey(x.cat)) && !isAdvance(x, names) && x.amount >= 5000);
   if (odd.length) out.push(`${odd.map((x) => `${x.cat} “${x.desc}” ${inr(x.amount)}`).join(' and ')}: the sheet counts ${odd.length === 1 ? 'this' : 'these'} as office expense. If the money comes back, it is credit and not a loss.`);
   for (const s of from(model.sales, start)) if (s.sold && s.sold < s.cost) out.push(`${s.no} was sold for ${inr(s.sold)}, below its cost ${inr(s.cost)}.`);

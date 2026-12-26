@@ -4,7 +4,7 @@
 //   Real money – what is really in each account today, so that the one total of the sheet is shared out
 import { ArrowDownToLineIcon, CheckCircle2Icon, CheckIcon, FileSpreadsheetIcon, LinkIcon, PlusIcon, RefreshCwIcon, ScaleIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { ResetDemoCard } from '../components/remove.jsx';
 import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, Select, Tabs, cx } from '../components/ui.jsx';
 import { addTransfer } from '../lib/actions.js';
@@ -104,6 +104,45 @@ function Source({ onRead, model }) {
   );
 }
 
+/** The expenses that are about to come in, each with a tick: what is not ticked stays out. */
+function ChooseExpenses({ rows, out, onChange }) {
+  const sum = rows.filter((x) => !out.has(x.key)).reduce((a, x) => a + x.amount, 0);
+  const flip = (key) => {
+    const next = new Set(out);
+    if (!next.delete(key)) next.add(key);
+    onChange(next);
+  };
+  return (
+    <details className="rounded-xl border border-line">
+      <summary className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-x-3 px-3.5 py-2.5">
+        <b>Choose the expenses</b>
+        <span className="text-[12.5px] text-muted">
+          {rows.length - out.size} of {rows.length} come in · <b className="num text-ink">{inr(sum)}</b>
+        </span>
+      </summary>
+      <p className="border-t border-line px-3.5 py-2.5 text-[12.5px] text-muted">
+        Take the tick away from what should not come in. That amount is then counted as money you still have, so leave out only what was not really spent. Money that will come back is entered under Credit.
+      </p>
+      <ul className="scroll-thin max-h-[52dvh] divide-y divide-line overflow-y-auto border-t border-line">
+        {rows.map((x) => (
+          <li key={x.key}>
+            <label className={cx('flex min-h-12 cursor-pointer items-center gap-3 px-3.5 py-2', out.has(x.key) && 'bg-surface2 text-muted line-through')}>
+              <input type="checkbox" className="h-5 w-5 shrink-0" checked={!out.has(x.key)} onChange={() => flip(x.key)} />
+              <span className="min-w-0 flex-1 text-[13px]">
+                <b className="font-semibold">{x.desc || x.cat}</b>
+                <span className="block text-[12px] text-muted">
+                  {fmtDate(x.date)} · {x.cat}
+                </span>
+              </span>
+              <b className="num shrink-0">{inr(x.amount)}</b>
+            </label>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function BringIn({ model, start, late, onDone }) {
   const { S, act, user, saveNow } = useStore();
   const first = !sheetAccount(S);
@@ -111,23 +150,26 @@ function BringIn({ model, start, late, onDone }) {
   const o = useMemo(() => openingOf(model, start), [model, start]);
   const look = useMemo(() => lookAt(model, start), [model, start]);
   const [acct, setAcct] = useState('');
+  const [out, setOut] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const filled = first && ENTRIES.some((k) => (S[k] || []).length);
   const list = [
     [n.purchases.length, 'purchase'],
     [n.sales.length, 'sale'],
-    [n.expenses.length, 'expense'],
+    [n.expenses.filter((x) => !out.has(x.key)).length, 'expense'],
     [n.moves.length, 'investment entry', 'investment entries'],
     [n.loans.length, 'credit entry', 'credit entries'],
     [late, 'payment of a bill that is here already', 'payments of bills that are here already'],
   ].filter(([k]) => k);
   const go = async () => {
     setBusy(true);
-    let out;
-    const ok = act((s) => void (out = applyMaster(s, model, { start, acct }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { undo: false });
+    let done;
+    const skip = n.expenses.filter((x) => out.has(x.key)).map((x) => ({ key: x.key, text: `${x.cat} · ${x.desc}`, amount: x.amount }));
+    const ok = act((s) => void (done = applyMaster(s, model, { start, acct, skip }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { undo: false });
     if (ok) {
       const saved = await saveNow();
-      onDone({ ...out, failed: saved?.error || '' });
+      setOut(new Set());
+      onDone({ ...done, failed: saved?.error || '' });
     }
     setBusy(false);
   };
@@ -145,6 +187,7 @@ function BringIn({ model, start, late, onDone }) {
       <div className="grid gap-4 text-[13.5px]">
         <p>
           <b>{list.map(([k, a, b]) => plural(k, a, b)).join(', ')}</b> will be entered with the dates and mrc numbers of the sheet.
+          {first && ` Only ${fmtDate(start)} till today. Nothing older is entered, only the balances of that morning.`}
         </p>
         {first && (
           <div className="rounded-xl bg-surface2 p-3.5">
@@ -158,6 +201,7 @@ function BringIn({ model, start, late, onDone }) {
             </ul>
           </div>
         )}
+        {n.expenses.length > 0 && <ChooseExpenses rows={n.expenses} out={out} onChange={setOut} />}
         {first && look.length > 0 && (
           <Callout tone="warn" title="Look at these in the sheet">
             <ul className="list-disc space-y-1 pl-4 font-normal">{look.map((t) => <li key={t}>{t}</li>)}</ul>
@@ -172,6 +216,35 @@ function BringIn({ model, start, late, onDone }) {
           {busy ? 'Entering and saving…' : first ? 'Bring in' : 'Bring in what is new'}
         </Button>
       </div>
+    </Card>
+  );
+}
+
+/** What was left out on purpose, or deleted here. It can be put back. */
+function LeftOut({ rows }) {
+  const { S, act } = useStore();
+  const nav = useNavigate();
+  const inBin = (key) => (S.bin || []).some((b) => b.rows?.some((r) => r.record.sheet === key));
+  return (
+    <Card title="Left out" sub={`In the sheet, but not in the system: ${inr(rows.reduce((a, x) => a + x.amount, 0))}`} icon={XIcon}>
+      <ul className="divide-y divide-line">
+        {rows.map((x) => (
+          <li key={x.key} className="flex min-h-12 items-center gap-3 py-2">
+            <span className="min-w-0 flex-1 text-[13px]">
+              <b className="font-semibold">{x.text}</b>
+              <span className="block text-[12px] text-muted">{fmtDate(x.date)}</span>
+            </span>
+            <b className="num shrink-0 text-[13px]">{inr(x.amount)}</b>
+            {inBin(x.key) ? (
+              <Button size="sm" variant="ghost" onClick={() => nav('/bin')}>Recycle bin</Button>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => act((s) => void (s.settings.sheetSkip = (s.settings.sheetSkip || []).filter((y) => y.key !== x.key)), { action: 'Counts an entry of the sheet again', ref: x.text, detail: inr(x.amount) }, 'Listed as new. Press “Bring in what is new”.')}>
+                Put back
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }
@@ -203,7 +276,7 @@ function CheckTab({ model, setModel }) {
       {cmp && (inBook || !ENTRIES.some((k) => (S[k] || []).length)) && (
         <>
           <Callout tone={cmp.ok ? 'ok' : 'warn'} icon={cmp.ok ? CheckCircle2Icon : TriangleAlertIcon} title={cmp.ok ? 'Sheet and system are the same' : `${plural(cmp.off, 'total is', 'totals are')} different, ${plural(cmp.rows.length, 'row')} to look at`} action={<Button size="sm" variant="secondary" icon={FileSpreadsheetIcon} onClick={excel}>Excel</Button>}>
-            {cmp.ok ? `Every total and every entry since ${fmtDate(start)}.` : 'The rows below show which entry is missing or different, and on which side.'}
+            {cmp.ok ? `Every total and every entry since ${fmtDate(start)}${cmp.left.length ? `, without the ${plural(cmp.left.length, 'entry', 'entries')} you left out` : ''}.` : 'The rows below show which entry is missing or different, and on which side.'}
           </Callout>
           {cmp.rows.length > 0 && (
             <Card title="Rows that are different" icon={TriangleAlertIcon}>
@@ -221,6 +294,7 @@ function CheckTab({ model, setModel }) {
               />
             </Card>
           )}
+          {cmp.left.length > 0 && <LeftOut rows={cmp.left} />}
           <div className="grid items-start gap-5 xl:grid-cols-2">
             {cmp.groups.filter((g) => g.rows.length).map((g) => (
               <Card key={g.title} title={g.title} sub={g.sub} icon={ScaleIcon}>

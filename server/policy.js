@@ -82,7 +82,7 @@ export function redactFor(state, user) {
     out.capital = (state.capital || [])
       .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
       .map((x) => ({ id: x.id, date: x.date, kind: CAPITAL_KINDS[x.kind].cash === 'in' ? 'introduced' : 'withdrawn', amount: x.amount, mode: x.mode, acct: x.acct, who: '', status: 'ok', ...(x.opening ? { opening: true } : {}) }));
-    out.settings = strip(state.settings || {}, ['profitSplits', 'moneySheet']);
+    out.settings = strip(state.settings || {}, ['profitSplits', 'moneySheet', 'sheetSkip']);
     out.docs = [...visibleDocs(state, user), ...kycMarks(state)];
     out.contacts = (state.contacts || []).map(publicContact);
     out.bin = [];
@@ -92,7 +92,7 @@ export function redactFor(state, user) {
   if (user.role === 'investor') {
     const keep = {
       version: state.version,
-      settings: strip(state.settings || {}, ['bank', 'brandCodes', 'moneySheet']),
+      settings: strip(state.settings || {}, ['bank', 'brandCodes', 'moneySheet', 'sheetSkip']),
       n: {},
       ack: state.ack,
     };
@@ -117,7 +117,7 @@ export function redactFor(state, user) {
   out.followups = (state.followups || []).filter((f) => f.by === user.id || f.assignee === user.id);
   out.users = publicUsers(state, user);
   out.audit = [];
-  out.settings = strip(state.settings || {}, ['profitSplits', 'opening', 'openingMode', 'bank', 'minCash', 'moneySheet']);
+  out.settings = strip(state.settings || {}, ['profitSplits', 'opening', 'openingMode', 'bank', 'minCash', 'moneySheet', 'sheetSkip']);
   out.items = (state.items || []).map((i) => ({ ...i, buy: null }));
   const myStaff = (state.staff || []).find((s) => s.id === user.staffId);
   out.staff = (state.staff || []).map((s) => (s.id === user.staffId ? s : { id: s.id, name: s.name, office: s.office, team: s.team || '', designation: s.designation || '' }));

@@ -255,6 +255,9 @@ export function removeMany(e, { items, reason, approvedBy, askedBy }, user) {
       rows: out.rows,
     });
   }
+  // An entry of the Money Master sheet that is deleted here must not come back with the next reading of the sheet.
+  const fromSheet = done.flatMap((d) => d.rows.filter((r) => ['expenses', 'advances', 'purchases'].includes(r.collection) && r.record.sheet).map((r) => ({ key: r.record.sheet, text: `${d.ref}${d.party ? ` · ${d.party}` : ''}`, amount: d.amount })));
+  if (fromSheet.length) e.settings.sheetSkip = [...(e.settings.sheetSkip || []).filter((x) => !fromSheet.some((y) => y.key === x.key)), ...fromSheet];
   // Requests that were waiting for one of these records have nothing left to decide.
   const gone = new Set(done.flatMap((d) => d.rows.map((r) => r.record.id)));
   (e.changes || []).filter((c) => c.status === 'pending' && c.action !== 'deleteMany' && gone.has(c.args?.id)).forEach((c) => Object.assign(c, { status: 'withdrawn', comment: 'The record was deleted', decidedAt: now.toISOString(), decidedBy: user?.name || approvedBy || '' }));
@@ -296,6 +299,8 @@ export function restoreBin(e, id) {
     if (r.kind === 'in' && !r.type && s && eng.docPaid(s.id) > eng.saleNet(s) + 0.5) no(`${s.id} would be paid twice — it was paid again after this was deleted`);
   }
   e.bin = e.bin.filter((x) => x.id !== id);
+  const back = new Set(b.rows.map((r) => r.record.sheet).filter(Boolean));
+  if (back.size && e.settings.sheetSkip) e.settings.sheetSkip = e.settings.sheetSkip.filter((x) => !back.has(x.key));
   return { ref: b.ref, kind: b.kind, records: b.rows.length };
 }
 

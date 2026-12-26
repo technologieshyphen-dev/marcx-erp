@@ -923,6 +923,7 @@ function AllStaff({ onOpen, onLedger }) {
 const s0 = (left) => (left ? 'Left on' : 'Joined');
 function AdvancesList({ onOpen }) {
   let { S, c, month } = useStore();
+  let del = useRemove('advances');
   let r = (S.advances || [])
     .filter((e) => c.pOf(e) === month || c.pDate(e.date) === month)
     .sort((e, t) => t.date.localeCompare(e.date));
@@ -933,6 +934,7 @@ function AdvancesList({ onOpen }) {
         dense
         rows={r}
         onRow={(e) => onOpen(S.staff.find((x) => x.id === e.staff))}
+        pick={del.pick}
         empty="No advances in this period"
         columns={[
           {
@@ -965,8 +967,19 @@ function AdvancesList({ onOpen }) {
             mobile: 'amount',
             render: (e) => inr(e.amount),
           },
+          {
+            key: 'x',
+            label: '',
+            render: (e) =>
+              del.allowed && (
+                <Button size="sm" variant="ghost" className="text-neg" onClick={(ev) => (ev.stopPropagation(), del.ask(e.id))}>
+                  {del.word}
+                </Button>
+              ),
+          },
         ]}
       />
+      {del.ui}
     </Card>
   );
 }

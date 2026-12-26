@@ -1,5 +1,6 @@
 import { PlusIcon } from 'lucide-react';
 import { useState } from 'react';
+import { useNavigate } from 'react-router';
 import {
   Badge,
   Button,
@@ -261,6 +262,8 @@ export function ExpensesPage() {
   let [o, s] = useState('');
   let [c, l] = useState('');
   let del = useRemove('expenses');
+  let nav = useNavigate();
+  let wages = can(user, 'payroll') ? (S.advances || []).filter((e) => t.pOf(e) === month).reduce((e, t) => e + t.amount, 0) : 0;
   let [editing, setEditing] = useState(null);
   let all = S.expenses.filter((e) => t.pOf(e) === month);
   let u = all.filter((e) => !e.status || e.status === 'ok');
@@ -331,6 +334,11 @@ export function ExpensesPage() {
         </Card>
         <Card>
           <div className="flex flex-col gap-3">
+            {wages > 0 && (
+              <Hint>
+                Salary advances of this period ({inr(wages)}) are under <button type="button" className="font-semibold text-brand underline" onClick={() => nav('/payroll')}>Payroll</button>, because they are taken off the salary.
+              </Hint>
+            )}
             <SearchInput value={o} onChange={s} placeholder="Search category, description…" />
             <DataTable
               rows={d}

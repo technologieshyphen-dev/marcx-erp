@@ -9,6 +9,7 @@ import { applyMaster, compareMaster, lookAt, openingOf, readMaster, readTabs, re
 import { applyOpening, checkOpening, openType, openingRows } from '../src/lib/opening.js';
 import { partyBook } from '../src/lib/party.js';
 import { createEmptyData } from '../src/lib/setup.js';
+import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { redactFor } from '../server/policy.js';
 import { realBook } from '../server/start.js';
 import { startApi } from './helpers.js';
@@ -202,6 +203,39 @@ test('sheet: new rows are added later, entries made by hand are recognised, diff
   assert.deepEqual(cmp.rows.map((r) => [r.what, r.sheet, r.book]), [['Expense', null, 40]]);
   const now = row(cmp, 'Now', 'Closing balance (cash + bank)');
   near(now.sheet - now.book, 40);
+});
+
+test('sheet: only from the first day on; expenses can be left out, or deleted later, and do not come back', async () => {
+  const m = await read();
+  const s = book();
+  const rolling = m.expenses.find((x) => x.desc === 'rolling');
+  const out = applyMaster(s, m, { start: START, skip: [{ key: rolling.key, text: 'MEERA · rolling', amount: 6000 }] }, hawas);
+  assert.equal(out.added.expenses, 3);
+  // nothing older than the first day, apart from what was still unsold
+  const old = s.purchases.filter((p) => p.date < START);
+  assert.deepEqual(old.map((p) => p.sheet), ['mrc-2']);
+  assert.equal([...s.sales, ...s.expenses, ...s.advances, ...s.receipts].some((x) => x.date < START), false);
+  assert.equal(s.capital.every((x) => x.date >= START), true);
+  assert.deepEqual(s.items.map((i) => i.sku).sort(), ['acdaik1/3', 'newsku', 'tvs43'], 'only items that are used');
+  let cmp = check(m, s);
+  assert.equal(cmp.ok, true, JSON.stringify(cmp.rows));
+  assert.deepEqual(cmp.left.map((x) => x.amount), [6000]);
+  near(createEngine(s).money().total, m.closing + 6000, 'the money is counted as still there');
+  tally(s);
+  // deleted here afterwards: an expense and a salary advance
+  const tea = s.expenses.find((x) => x.desc === 'tea').id;
+  removeMany(s, { items: [{ collection: 'expenses', id: tea }, { collection: 'advances', id: s.advances[0].id }], reason: 'Not ours' }, hawas);
+  cmp = check(m, s);
+  assert.equal(cmp.ok, true, JSON.stringify(cmp.rows));
+  assert.equal(cmp.left.length, 3);
+  assert.deepEqual(Object.values(applyMaster(s, m, { start: START }, hawas).added).filter(Boolean), [], 'reading the sheet again does not bring them back');
+  tally(s);
+  // taken out of the recycle bin: counted again on both sides
+  restoreBin(s, s.bin.find((b) => b.kind === 'expenses').id);
+  cmp = check(m, s);
+  assert.equal(cmp.ok, true);
+  assert.equal(cmp.left.length, 2);
+  assert.equal('sheetSkip' in redactFor(s, { id: 'x', role: 'staff' }).settings, false);
 });
 
 test('sheet: another file, changed headings, payment notes', async () => {

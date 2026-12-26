@@ -35,6 +35,7 @@ export function realBook(state, { keep = [], by = 'System', at = new Date().toIS
   out.investors = structuredClone((state.investors || []).filter((i) => i.kind === 'partner' || logins.some((u) => u.investorId === i.id)));
   const s = out.settings;
   s.startedOn = day;
+  delete s.sheetSkip;
   s.openingDate = periodRange(periodOf(day, rulesOf(state)), rulesOf(state)).start;
   // December 2026 is added from the Excel sheet, live payroll begins with January 2027 (or now, if that is later).
   const now = periodOf(day, rulesOf(state));
@@ -74,10 +75,17 @@ export async function resetDemo(r, user, { confirm = '', keep = [] } = {}) {
   return emptyBook(r, user, { keep: ['items', 'priceList', ...keep], reset: true });
 }
 
+const LOCK_WAIT_MS = Number(process.env.LOCK_WAIT_MS) || 2500;
+
 async function emptyBook(r, user, { keep = [], reset = false }) {
   const wanted = CAN_KEEP.filter((k) => Array.isArray(keep) && keep.includes(k));
   // Files are not moved while the month folders are being filled.
-  const lock = await takeLock(r);
+  // The e-mailed code works only once, so a short wait is better than asking the person to start again.
+  let lock = null;
+  for (let i = 0; i < 8 && !lock; i++) {
+    if (i) await new Promise((ok) => setTimeout(ok, LOCK_WAIT_MS));
+    lock = await takeLock(r);
+  }
   if (!lock) throw httpError(503, 'Drive folders are being arranged. Please try again in one minute.');
   let moved = null;
   try {

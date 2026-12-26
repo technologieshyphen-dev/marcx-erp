@@ -116,8 +116,8 @@ function OwnerHome() {
   let s = e.incomingUnits();
   let c = e.monthPL(month);
   let l = month === e.curPeriod();
-  let u = e.sales().reduce((t, n) => t + e.saleDue(n), 0);
-  let d = e.purchases().reduce((t, n) => t + e.pbDue(n), 0);
+  let u = e.sales().reduce((t, n) => t + e.saleDue(n), 0) + e.openDueAll();
+  let d = e.purchases().reduce((t, n) => t + e.pbDue(n), 0) + e.openOweAll();
   let f = e.months().map(e.monthPL);
   let p = alerts
     .filter((e) => e.lvl !== 'info')

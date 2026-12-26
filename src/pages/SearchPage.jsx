@@ -92,7 +92,7 @@ export function SearchPage() {
       ArrowLeftRightIcon,
       S.pay
         .filter((e) => textMatch(t, [e.id, e.ref, e.doc]))
-        .filter((e) => e.doc)
+        .filter((e) => e.doc && !String(e.doc).startsWith('OPEN:'))
         .map((e) => ({
           k: e.id,
           t: e.id,

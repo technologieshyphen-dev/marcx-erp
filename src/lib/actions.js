@@ -23,6 +23,13 @@ const rulesOf = (e) => e.settings.periodRules || DEFAULT_PERIOD_RULES;
 const checkPeriodOverride = (e, t) =>
   t ? (assert(PERIOD_RE.test(t), 'Period override must look like 2026-12'), t) : '';
 function upsertContact(e, t, n) {
+  // A person who is in the list already (perhaps without a mobile number): taken as he is.
+  if (t.use) {
+    let k = byId(e.contacts, t.use);
+    assert(k, 'Contact not found');
+    if (n && !k.types.includes(n)) k.types.push(n);
+    return k.id;
+  }
   let r = String(t.phone || '')
     .replace(/\D/g, '')
     .slice(-10);
@@ -339,6 +346,23 @@ export function receivePurchase(e, t, n = TODAY) {
     }
   });
 }
+/** Payments against what was due before the books began carry this instead of a bill number. */
+export const openDoc = (contactId) => `OPEN:${contactId}`;
+export const isOpenDoc = (doc) => String(doc || '').startsWith('OPEN:');
+/** A bill number as people read it. */
+export const docName = (doc) => (isOpenDoc(doc) ? 'Old balance' : doc || '');
+/** Pays an old balance we owed a seller when the books began. */
+export function payOldBalance(e, t) {
+  let k = byId(e.contacts, t.contact);
+  assert(k, 'Contact not found');
+  let amount = r2(+t.amount);
+  assert(amount > 0, 'Enter an amount');
+  assert(t.date && t.date <= TODAY, 'Choose the date (not in the future)');
+  assert(amount <= createEngine(e).openOwe(k.id) + 0.5, 'More than the old balance');
+  let id = nextDocNo(e, 'PM', t.date);
+  e.pay.push({ id, kind: 'out', doc: openDoc(k.id), contact: k.id, date: t.date, amount, ...payVia(e, t), ref: String(t.ref || '').trim() });
+  return id;
+}
 /** UTR / UPI transaction id / cheque no without spaces and signs. */
 export const refKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 /** The live receipt or payment that already carries this UTR (money in), or null. */
@@ -506,7 +530,8 @@ export function createSale(e, t, n) {
     assert(floorReason.length >= 4, `${what} — write the reason`);
     assert(t.byAdmin, `${what} — send it for approval (Hawas or Rifan)`);
   }
-  let i = nextDocNo(e, t.tax === 'bos' ? normalSeries(e) : 'INV', t.date);
+  assert(!t.no || !byId(e.sales, t.no), `${t.no} is already in the system`);
+  let i = t.no || nextDocNo(e, t.tax === 'bos' ? normalSeries(e) : 'INV', t.date);
   let a = {
     id: i,
     date: t.date,
@@ -697,10 +722,17 @@ export function allocateReceipt(e, t) {
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   let left = +t.amount || 0;
   let rows = [];
+  let old = eng.openDue(t.contact);
   if (t.alloc === 'manual') {
     Object.entries(t.manual || {}).forEach(([doc, v]) => {
       let amount = Number(v);
       if (!amount) return;
+      if (doc === openDoc(t.contact)) {
+        assert(amount <= old + 0.5, 'Old balance: more than the amount due');
+        rows.push({ doc, amount });
+        left -= amount;
+        return;
+      }
       let s = due.find((x) => x.id === doc);
       assert(s, `${doc} has nothing due`);
       assert(amount <= eng.saleDue(s) + 0.5, `${doc}: more than the amount due`);
@@ -719,6 +751,10 @@ export function allocateReceipt(e, t) {
     });
     assert(rows.length, 'Nothing is due on these units');
   } else {
+    if (old > 0 && left > 0) {
+      rows.push({ doc: openDoc(t.contact), amount: r2(Math.min(left, old)) });
+      left -= rows[0].amount;
+    }
     due.forEach((s) => {
       if (left <= 0) return;
       let amount = Math.min(left, Math.max(0, eng.saleDue(s) - eng.holdOf(s)));
@@ -728,7 +764,7 @@ export function allocateReceipt(e, t) {
       }
     });
   }
-  return { rows, advance: left > 0.5 ? r2(left) : 0, due };
+  return { rows, advance: left > 0.5 ? r2(left) : 0, due, old };
 }
 function postReceipt(e, id, t, payers, round = 0) {
   let { rows, advance } = allocateReceipt(e, t);

@@ -80,6 +80,15 @@ export async function downloadExcel() {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+/** The Money Master sheet as an Excel file, read by the server from its Google link (admins only). */
+export async function fetchMoneySheet(link) {
+  const res = await fetch('/api/moneysheet', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenStore.get()}` }, body: JSON.stringify({ link }) }).catch(() => {
+    throw new ApiError('Cannot reach the server.', 0);
+  });
+  if (!res.ok) throw new ApiError((await res.json().catch(() => ({}))).error || `The sheet could not be read (${res.status})`, res.status);
+  return res.arrayBuffer();
+}
+
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),

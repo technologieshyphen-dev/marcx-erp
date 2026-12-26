@@ -34,6 +34,7 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   bills.forEach((b) => rows.push({ date: b.date, type: 'Purchase bill (we owe)', ref: b.id, debit: 0, credit: b.total, go: `/purchases?open=${encodeURIComponent(b.id)}` }));
   pret.forEach((r) => rows.push({ date: r.date, type: 'Purchase return', ref: r.id, debit: r.amount, credit: 0 }));
   pay.filter((p) => p.kind === 'out' && !p.type && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
+  pay.filter((p) => p.kind === 'out' && p.doc === `OPEN:${id}`).forEach((p) => rows.push({ date: p.date, type: 'Old balance paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
   pay.filter((p) => p.type === 'sellerRefund' && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Refund received from them', ref: p.id, debit: 0, credit: p.amount, mode: p.mode }));
   rows.sort((a, b) => a.date.localeCompare(b.date) || (a.debit ? -1 : 1));
   let bal = 0;
@@ -44,11 +45,13 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   const opening = rows.filter((r) => r.date < from).reduce((a, r) => a + r.debit - r.credit, 0);
   const shown = rows.filter((r) => r.date >= from && r.date <= to);
 
-  const theyOwe = sales.reduce((a, s) => a + c.saleDue(s), 0);
-  const weOwe = bills.reduce((a, b) => a + c.pbDue(b), 0);
+  const theyOwe = sales.reduce((a, s) => a + c.saleDue(s), 0) + c.openDue(id);
+  const weOwe = bills.reduce((a, b) => a + c.pbDue(b), 0) + c.openOwe(id);
   const advance = c.ledger(id).advance;
   const ageing = { a: 0, b: 0, c: 0 };
   let overdue = 0;
+  const old = c.openDue(id);
+  if (old) ageing[daysBetween(S.settings.openingDate, TODAY) <= 30 ? 'a' : daysBetween(S.settings.openingDate, TODAY) <= 60 ? 'b' : 'c'] += old;
   sales.forEach((s) => {
     const due = c.saleDue(s);
     if (!due) return;

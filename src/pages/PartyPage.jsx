@@ -6,9 +6,10 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
 import { PayStatus, SaleStatus } from '../components/status.jsx';
-import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Stat, Tabs } from '../components/ui.jsx';
+import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Sheet, Stat, Tabs } from '../components/ui.jsx';
 import { can, isAdmin, seesCost, seesDues } from '../lib/access.js';
-import { restoreRecord } from '../lib/actions.js';
+import { payOldBalance, restoreRecord } from '../lib/actions.js';
+import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { useFilterParam } from '../lib/hooks.js';
@@ -17,6 +18,42 @@ import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { DealerReceiptForm, ReceiptDetail, SharePdfButton } from '../components/receipts.jsx';
 import { useOpenRef } from '../lib/openref.js';
+
+/** Money we owed a seller before the books began. */
+function OldBalanceForm({ contact, onClose }) {
+  const { S, c, user, act } = useStore();
+  const due = c.openOwe(contact.id);
+  const [f, setF] = useState({ amount: String(due), date: TODAY, ref: '', ...startVia(S, user, 'out') });
+  const set = (p) => setF({ ...f, ...p });
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Pay old balance · ${contact.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => act((s) => payOldBalance(s, { ...f, contact: contact.id }), { action: 'Payment of an old balance', ref: contact.name, detail: inr(+f.amount || 0) }, 'Payment saved') && onClose()}>Save</Button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Amount ₹" required hint={`Still to pay from before ${fmtDate(S.settings.openingDate)}: ${inr(due)}`}>
+          <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+        </Field>
+        <Field label="Date" required>
+          <Input type="date" max={TODAY} value={f.date} onChange={(e) => set({ date: e.target.value })} />
+        </Field>
+        <AccountField className="sm:col-span-2" acct={f.acct} mode={f.mode} onChange={set} />
+        <Field label="UTR / reference" className="sm:col-span-2">
+          <Input value={f.ref} onChange={(e) => set({ ref: e.target.value })} />
+        </Field>
+      </div>
+    </Sheet>
+  );
+}
 
 /** A dealer's (or any party's) own room: totals, ageing, every document and one combined statement. */
 export function PartyPage() {
@@ -30,6 +67,7 @@ export function PartyPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(TODAY);
   const [receive, setReceive] = useState(false);
+  const [payOld, setPayOld] = useState(false);
   const [follow, setFollow] = useState(false);
   const [editing, setEditing] = useState(false);
   const del = useRemove('contacts', { onDone: () => nav('/contacts') });
@@ -69,11 +107,18 @@ export function PartyPage() {
               </Button>
             )}
             {del.allowed && !k.deleted && <Button variant="ghost" className="text-neg" icon={TrashIcon} aria-label={`${del.word} contact`} onClick={() => del.ask(id)} />}
-            <a href={`tel:${k.phone}`}>
-              <Button variant="secondary" icon={PhoneIcon}>
-                {k.phone}
+            {k.phone && (
+              <a href={`tel:${k.phone}`}>
+                <Button variant="secondary" icon={PhoneIcon}>
+                  {k.phone}
+                </Button>
+              </a>
+            )}
+            {c.openOwe(id) > 0 && can(user, 'purchases', 'full') && (
+              <Button variant="secondary" icon={HandCoinsIcon} onClick={() => setPayOld(true)}>
+                Pay old balance
               </Button>
-            </a>
+            )}
             {can(user, 'receipts', 'full') && (
               <Button variant="ok" icon={HandCoinsIcon} onClick={() => setReceive(true)}>
                 Receive money
@@ -287,6 +332,7 @@ export function PartyPage() {
       {rid && <ReceiptDetail id={rid} onClose={() => setRid('')} />}
       {del.ui}
       {receive && <DealerReceiptForm dealer={id} onClose={() => setReceive(false)} />}
+      {payOld && <OldBalanceForm contact={k} onClose={() => setPayOld(false)} />}
       {follow && <FollowupForm party={id} kind={B.theyOwe > 0 ? 'payment' : 'bill'} onClose={() => setFollow(false)} />}
     </>
   );

@@ -61,7 +61,7 @@ export function attachCapital(e, api) {
       .filter((x) => x.date >= from && x.date <= to)
       .map((x) => {
         bal += signed(x);
-        return { ...x, label: CAPITAL_KINDS[x.kind]?.label || x.kind, credit: signed(x) > 0 ? +x.amount : 0, debit: signed(x) < 0 ? +x.amount : 0, bal };
+        return { ...x, label: x.opening ? 'Balance before the books began' : CAPITAL_KINDS[x.kind]?.label || x.kind, credit: signed(x) > 0 ? +x.amount : 0, debit: signed(x) < 0 ? +x.amount : 0, bal };
       });
     const by = (k) => sum(all.filter((x) => x.kind === k), (x) => +x.amount);
     return {
@@ -192,7 +192,11 @@ export function attachCapital(e, api) {
       overpaid += st.refundDue;
     });
     const contactOpening = sum(e.contacts || [], (c) => +c.opening || 0);
-    receivables += Math.max(0, contactOpening);
+    receivables += api.openDueAll();
+    payables += api.openOweAll();
+    // Entered as an opening balance: no money moved for these, they are part of what the business began with.
+    const oldCapital = sum(entries().filter((x) => x.opening), signed);
+    const oldCredit = sum((e.credits || []).filter((c) => c.opening), (c) => +c.amount || 0);
     const advancesReceived = overpaid + sum(e.pay.filter((p) => p.kind === 'in' && !p.doc && !p.type), (p) => p.amount);
     const credit = sum(e.credits || [], (c) => c.amount - sum(c.returns || [], (r) => r.amount));
     const kuri = sum((e.expenses || []).filter((x) => x.exclude), (x) => x.amount);
@@ -210,7 +214,7 @@ export function attachCapital(e, api) {
     const profitAll = sum(plAll, (m) => m.final);
     const posted = sum(entries().filter((x) => x.kind === 'profit_credit'), (x) => +x.amount) - sum(entries().filter((x) => x.kind === 'loss_debit'), (x) => +x.amount);
     const retained = profitAll - posted;
-    const opening = api.openingMoney() + contactOpening + oldAdvance;
+    const opening = api.openingMoney() + contactOpening + oldAdvance + oldCredit - oldCapital;
     const assets = [
       ['Cash in hand', cash],
       ['Bank', bank],

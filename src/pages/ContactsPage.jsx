@@ -197,8 +197,8 @@ export function ContactsPage() {
     return {
       b: n.reduce((e, t) => e + c.pbNet(t), 0),
       s: r.reduce((t, n) => t + c.saleNet(n), 0),
-      owe: n.reduce((t, n) => t + c.pbDue(n), 0),
-      they: r.reduce((t, n) => t + c.saleDue(n), 0),
+      owe: n.reduce((t, n) => t + c.pbDue(n), 0) + c.openOwe(t.id),
+      they: r.reduce((t, n) => t + c.saleDue(n), 0) + c.openDue(t.id),
     };
   };
   let h = (p[r] || p.all)

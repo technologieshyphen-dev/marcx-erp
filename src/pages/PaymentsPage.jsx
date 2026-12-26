@@ -1,3 +1,4 @@
+import { docName, isOpenDoc } from '../lib/actions.js';
 import { ArrowDownLeftIcon, ArrowUpRightIcon, PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -62,6 +63,8 @@ export function PaymentsPage() {
             onRow={(t) =>
               t.rcpt && (S.receipts || []).some((x) => x.id === t.rcpt)
                 ? setRid(t.rcpt)
+                : isOpenDoc(t.doc)
+                ? r(`/party/${encodeURIComponent(t.contact)}`)
                 : t.doc
                 ? r((e.SL(t.doc) ? '/sales?open=' : '/purchases?open=') + encodeURIComponent(t.doc))
                 : r('/receipts')
@@ -90,7 +93,7 @@ export function PaymentsPage() {
                 label: 'Against',
                 render: (e) => (
                   <span>
-                    <span className="text-brand">{e.doc || 'Advance'}</span>
+                    <span className="text-brand">{docName(e.doc) || 'Advance'}</span>
                     {TYPE[e.type] && <span className="block text-[11.5px] text-muted">{TYPE[e.type]}</span>}
                     {e.status === 'cancelled' && <Badge tone="muted">Void · {e.cancelReason}</Badge>}
                   </span>

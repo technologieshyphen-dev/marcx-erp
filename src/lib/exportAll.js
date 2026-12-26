@@ -1,4 +1,5 @@
 // "Export all": one Excel workbook with a sheet per module, for a chosen period and filters.
+import { docName } from './actions.js';
 import { CAPITAL_KINDS } from './capital.js';
 import { teamsOf } from './access.js';
 
@@ -110,7 +111,7 @@ export function buildSheets(c, S, f) {
           .map((k) => {
             const ss = c.sales().filter((s) => s.contact === k.id);
             const pp = c.purchases().filter((p) => p.contact === k.id);
-            return [k.name, k.phone, (k.types || []).join(', '), k.place || '', k.state || '', k.gstin || '', r2(ss.reduce((a, s) => a + c.saleNet(s), 0)), r2(pp.reduce((a, p) => a + c.pbNet(p), 0)), r2(ss.reduce((a, s) => a + c.saleDue(s), 0)), r2(pp.reduce((a, p) => a + c.pbDue(p), 0))];
+            return [k.name, k.phone, (k.types || []).join(', '), k.place || '', k.state || '', k.gstin || '', r2(ss.reduce((a, s) => a + c.saleNet(s), 0)), r2(pp.reduce((a, p) => a + c.pbNet(p), 0)), r2(ss.reduce((a, s) => a + c.saleDue(s), 0) + c.openDue(k.id)), r2(pp.reduce((a, p) => a + c.pbDue(p), 0) + c.openOwe(k.id))];
           }),
       ],
     },
@@ -143,7 +144,7 @@ export function buildSheets(c, S, f) {
       name: 'Payments',
       rows: [
         ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Account', 'Ref', 'Amount', 'Status'],
-        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), p.doc || '', party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
+        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), docName(p.doc), party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {

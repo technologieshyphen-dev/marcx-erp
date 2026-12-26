@@ -6,7 +6,7 @@
 //
 // These functions only change the state they are given. The server runs them (POST /remove, /bin/restore,
 // /changes/decide) after it has checked the e-mailed code or the approval; the browser uses them for the preview.
-import { cancelSale, voidNote, voidPurchaseReturn } from './actions.js';
+import { cancelSale, docName, isOpenDoc, voidNote, voidPurchaseReturn } from './actions.js';
 import { createEngine } from './engine.js';
 import { inr } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodName, periodOfRecord } from './periods.js';
@@ -122,7 +122,7 @@ const HOW = {
     openMonth(e, p);
     take(e, rows, 'pay', (x) => x === p);
     const doc = byId(e.purchases, p.doc) || byId(e.sales, p.doc);
-    return { ref: p.id, party: byId(e.contacts, p.contact || doc?.contact)?.name || '', amount: p.amount, links: [p.doc && `on ${p.doc}`].filter(Boolean) };
+    return { ref: p.id, party: byId(e.contacts, p.contact || doc?.contact)?.name || '', amount: p.amount, links: [p.doc && `on ${docName(p.doc)}`].filter(Boolean) };
   },
   income(e, x, rows) {
     openMonth(e, x);
@@ -287,7 +287,7 @@ export function restoreBin(e, id) {
   for (const { collection, record: r } of b.rows) {
     const party = ['purchases', 'receipts', 'proformas'].includes(collection) ? r.contact : '';
     if (party && !byId(e.contacts, party)) no('The contact of this record was deleted too — restore the contact first');
-    if (collection !== 'pay' || r.status === 'cancelled' || !r.doc) continue;
+    if (collection !== 'pay' || r.status === 'cancelled' || !r.doc || isOpenDoc(r.doc)) continue;
     const pb = byId(e.purchases, r.doc);
     const s = byId(e.sales, r.doc);
     if (!pb && !s) no(`${r.doc} is not in the book — restore it first`);

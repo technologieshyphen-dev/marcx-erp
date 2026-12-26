@@ -674,6 +674,20 @@ const routes = [
     const r = await repo();
     return uploadPiece(r, await currentUser(req, r), body);
   }],
+  // The Money Master sheet, read by its link. Only Google Sheets, only for an admin, and nothing of it is kept here.
+  ['POST', '/moneysheet', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can read the sheet');
+    const id = (String(body.link || '').trim().match(/^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]{20,80})(?:[/?#]|$)/) || [])[1];
+    if (!id) throw httpError(400, 'This is not a Google Sheets link. Open the sheet, press Share, then Copy link');
+    const res = await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`, { signal: AbortSignal.timeout(40000) }).catch(() => null);
+    if (!res) throw httpError(502, 'Google did not answer. Try again, or upload the file');
+    if (!res.ok || !/spreadsheetml|octet-stream/.test(res.headers.get('content-type') || '')) throw httpError(res.status === 404 ? 404 : 403, 'The sheet cannot be opened by its link. Allow “Anyone with the link” to view it, or download it (File › Download › .xlsx) and upload the file');
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length > 4 * 1024 * 1024) throw httpError(413, 'The sheet is larger than 4 MB. Download it and upload the file');
+    return { file: { name: 'money-master.xlsx', mime: XLSX, buffer } };
+  }],
   ['GET', '/files/:id', async ({ req, params }) => {
     const r = await repo();
     const user = await currentUser(req, r);

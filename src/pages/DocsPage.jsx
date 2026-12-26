@@ -1,3 +1,4 @@
+import { docName } from '../lib/actions.js';
 import { DownloadIcon, FileTextIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
 import { TAX_LABELS } from '../components/status.jsx';
@@ -540,7 +541,7 @@ function ReceiptDoc({ p }) {
         {p.mode}
         {p.utr || p.ref ? ` · ref ${p.utr || p.ref}` : ''}
         {' against '}
-        <b>{p.doc || 'account (advance)'}</b>.
+        <b>{docName(p.doc) || 'account (advance)'}</b>.
         {p.payers?.length > 0 && (
           <div className="mt-2 text-[12px]">
             {'Paid from: '}
@@ -687,7 +688,7 @@ function listDocuments(e, t) {
       no: t.id,
       date: t.date,
       type: t.kind === 'in' ? 'Payment receipt' : 'Payment voucher',
-      sub: t.doc || 'Advance',
+      sub: docName(t.doc) || 'Advance',
       party: e.C(t.contact || (t.kind === 'in' ? e.SL(t.doc) : e.P(t.doc))?.contact),
       amt: t.amount,
     })

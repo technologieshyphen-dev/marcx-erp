@@ -111,6 +111,30 @@ way of paying (cash → cash, UPI → UPI, bank / cheque → bank). Old opening 
 1. Upload an `.xls` statement → “entries read … adds up”.
 2. Press “Enter it” on an interest line → it is matched, and Reports show it under Other income.
 
+## 8. Money Master sheet and the opening position (26 Dec, night)
+
+New page **Accounts → Sheet & opening** (Hawas and Rifan only).
+
+**Check with the sheet**
+- The Money Master workbook is read by its Google link or as an `.xlsx` file. The sheet itself is never changed, and Aadhaar numbers are not read.
+- On an empty book, everything from the first day of the books is brought in: purchases, payments to customers, sales (with the mrc number as
+  bill number), receipts of dealers, expenses, salary advances, investments, credit. What there was before that day becomes the opening position.
+- Afterwards it shows both sides: closing balance, dealers, credit, stock, customers to pay, investors one by one, the month's profit, and
+  every entry that is missing or different. New rows of the sheet can be added with one button; entries that were typed here by hand are recognised.
+- The sheet counts salary advances as an expense. Here they are taken off the salary, so Reports show a different profit until the salaries are
+  entered. The check compares both in the way of the sheet.
+
+**Opening** – cash, each bank, investments, credit given, dealers who owe us, customers we owe: typed or from an Excel template.
+Money of a dealer is set against his old balance first. An old balance we owe is paid on the contact's page.
+
+**Real money** – what is really in the cash box and in each bank; the one total of the sheet is moved to the real accounts.
+
+**Migration:** none. New optional fields: `opening` on contacts, investments and credit, `sheet` on entries that came from the sheet.
+
+**Test**
+1. Reset the demo data, read the sheet, press “Bring in” → “Sheet and system are the same”.
+2. Add an expense in the sheet, read it again → it is listed as “not in the system”, and one button adds it.
+
 ## Also corrected on the way
 - The urgent alert at the top said that messages were sent to all partners. Nothing was sent; the sentence is gone. “Acknowledge” now hides only that alert, not every later one.
 - The office manager saw a wrong cash balance, because partner money was left out. The balance is right now, without names.

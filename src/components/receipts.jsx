@@ -1,7 +1,7 @@
 // Money received from dealers: typed by hand, or read from payment screenshots (one or many).
 import { AlertTriangleIcon, CheckIcon, FileSpreadsheetIcon, ImageIcon, PencilIcon, PlusIcon, SearchIcon, Share2Icon, TrashIcon, XIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { alive, allocateReceipt, findUtr, needsRetype, readingLog, recordDealerReceipt, twinReceipt } from '../lib/actions.js';
+import { alive, allocateReceipt, docName, findUtr, isOpenDoc, needsRetype, openDoc, readingLog, recordDealerReceipt, twinReceipt } from '../lib/actions.js';
 import { canAsk } from '../lib/access.js';
 import { isApprover } from '../lib/approvals.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
@@ -218,6 +218,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
       return { rows: [], advance: 0, due: [], error: e.message };
     }
   }, [S, o, amount, edit]);
+  const oldDue = o.contact ? c.openDue(o.contact) : 0;
   const dueList = c.sales().filter((s) => s.contact === o.contact && c.saleDue(s) > 0).sort((a, b) => a.date.localeCompare(b.date));
 
   const fill = (x) => {
@@ -431,13 +432,13 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
           ) : (
             <DataTable
               dense
-              rows={dueList}
+              rows={[...(oldDue ? [{ id: openDoc(o.contact), date: S.settings.openingDate, old: oldDue }] : []), ...dueList]}
               empty={o.contact ? 'Nothing due — the whole amount is kept as advance' : 'Choose the dealer first'}
               columns={[
-                { key: 'id', label: 'Invoice', mobile: 'title', render: (s) => <b>{s.id}</b> },
-                { key: 'd', label: 'Date', mobile: 'sub', render: (s) => fmtDate(s.date) },
-                { key: 'due', label: 'Due', num: true, mobile: 'sub', render: (s) => inr(c.saleDue(s)) },
-                { key: 'h', label: 'On hold', num: true, render: (s) => (c.holdOf(s) ? <span className="text-warn">{inr(c.holdOf(s))}</span> : '—') },
+                { key: 'id', label: 'Invoice', mobile: 'title', render: (s) => <b>{docName(s.id)}</b> },
+                { key: 'd', label: 'Date', mobile: 'sub', render: (s) => (s.old ? `before ${fmtDate(s.date)}` : fmtDate(s.date)) },
+                { key: 'due', label: 'Due', num: true, mobile: 'sub', render: (s) => inr(s.old || c.saleDue(s)) },
+                { key: 'h', label: 'On hold', num: true, render: (s) => (!s.old && c.holdOf(s) ? <span className="text-warn">{inr(c.holdOf(s))}</span> : '—') },
                 {
                   key: 'a',
                   label: 'This receipt',
@@ -720,9 +721,9 @@ export function ReceiptDetail({ id, onClose }) {
         <DataTable
           dense
           rows={rows}
-          onRow={(p) => p.doc && (onClose(), openRef(p.doc))}
+          onRow={(p) => p.doc && !isOpenDoc(p.doc) && (onClose(), openRef(p.doc))}
           columns={[
-            { key: 'doc', label: 'Set against', mobile: 'title', render: (p) => <b>{p.doc || 'Advance'}</b> },
+            { key: 'doc', label: 'Set against', mobile: 'title', render: (p) => <b>{docName(p.doc) || 'Advance'}</b> },
             { key: 'u', label: 'Units', mobile: 'sub', render: (p) => (p.units || []).map((u) => c.U(u)?.serial).join(', ') },
             { key: 'due', label: 'Still due', num: true, render: (p) => (p.doc && c.SL(p.doc) ? inr(c.saleDue(c.SL(p.doc))) : '') },
             { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (p) => inr(p.amount) },

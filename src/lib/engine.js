@@ -19,6 +19,7 @@ export function createEngine(e) {
     // Expenses waiting for approval or voided are not in the books.
     expenses: (e.expenses || []).filter((x) => !x.status || x.status === 'ok'),
     income: (e.income || []).filter((x) => x.status !== 'cancelled'),
+    credits: (e.credits || []).filter((x) => x.status !== 'cancelled'),
   };
   let t = e.settings.periodRules || DEFAULT_PERIOD_RULES;
   let n = (e, n = 'date') => periodOfRecord(e, t, n);
@@ -84,6 +85,14 @@ export function createEngine(e) {
       e.lines.filter((t) => !D(e, t)),
       (e) => C(u(e.unit))
     );
+  // What a dealer or seller owed (or was owed) when the books began: contact.opening, + they owe us, − we owe them.
+  // Payments against it carry doc "OPEN:<contact id>" (see openDoc in actions.js).
+  let openPaid = (id) => y(e.pay.filter((p) => p.doc === `OPEN:${id}`), (p) => paySign(p) * p.amount);
+  let openDue = (id) => (+l(id).opening > 0 ? Math.max(0, +l(id).opening - openPaid(id)) : 0);
+  let openOwe = (id) => (+l(id).opening < 0 ? Math.max(0, -l(id).opening - openPaid(id)) : 0);
+  let withOpening = () => (e.contacts || []).filter((k) => +k.opening);
+  let openDueAll = () => y(withOpening(), (k) => openDue(k.id));
+  let openOweAll = () => y(withOpening(), (k) => openOwe(k.id));
   // GST charged on top of a full-price GST bill is the government's money: it is in what the buyer owes,
   // but never in our sales value or profit.
   let gstCollected = (e) => (e.tax === 'full' ? (k(e) * 18) / 118 : 0);
@@ -401,7 +410,7 @@ export function createEngine(e) {
       });
     };
     (e.capital || [])
-      .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
+      .filter((x) => x.status !== 'cancelled' && !x.opening && CAPITAL_KINDS[x.kind]?.cash)
       .forEach((x) => {
         let k = CAPITAL_KINDS[x.kind];
         let who = c(e.investors, x.who);
@@ -435,7 +444,8 @@ export function createEngine(e) {
         i(e.date, `Refund from seller · ${l(d(e.doc)?.contact).name}`, e.amount, 0, 'Purchase', e.doc, e.mode, m2(e));
       } else if (e.kind === 'out') {
         let t = d(e.doc);
-        i(e.date, `Paid to seller · ${l(t?.contact).name}`, 0, e.amount, 'Purchase', e.doc, e.mode, m2(e));
+        let open = String(e.doc).startsWith('OPEN:');
+        i(e.date, `Paid to seller · ${l(e.contact || t?.contact).name}${open ? ' · old balance' : ''}`, 0, e.amount, 'Purchase', open ? e.id : e.doc, e.mode, m2(e));
       } else {
         i(
           e.date,
@@ -443,7 +453,7 @@ export function createEngine(e) {
           e.amount,
           0,
           'Sale',
-          e.doc || e.rcpt,
+          String(e.doc || '').startsWith('OPEN:') ? e.rcpt : e.doc || e.rcpt,
           e.mode,
           m2(e)
         );
@@ -458,7 +468,7 @@ export function createEngine(e) {
     );
     e.income.forEach((e) => i(e.date, `${e.cat}${e.desc && e.desc !== e.cat ? ` · ${e.desc}` : ''}`, e.amount, 0, 'Income', e.id, e.mode, { p: n(e), acct: e.acct, k: ['income', e.id], utr: e.ref || '' }));
     e.credits.forEach((e) => {
-      i(e.date, `Credit given · ${e.to}`, 0, e.amount, 'Credit', e.id, e.mode, { acct: e.acct, k: ['credit', e.id] });
+      if (!e.opening) i(e.date, `Credit given · ${e.to}`, 0, e.amount, 'Credit', e.id, e.mode, { acct: e.acct, k: ['credit', e.id] });
       e.returns.forEach((t) => i(t.date, `Credit returned · ${e.to}`, t.amount, 0, 'Credit', e.id, t.mode, { acct: t.acct, k: ['creditBack', e.id] }));
     });
     e.advances.forEach((e) =>
@@ -694,6 +704,9 @@ export function createEngine(e) {
           })
         );
       });
+    e.pay
+      .filter((p) => p.kind === 'out' && p.doc === `OPEN:${t}`)
+      .forEach((p) => r.push({ date: p.date, type: 'Old balance paid', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
     let i = {};
     e.pay
       .filter((e) => e.type === 'refund' && (e.contact === t || f(e.doc)?.contact === t))
@@ -1153,6 +1166,10 @@ export function createEngine(e) {
     saleCost: A,
     saleProfit: j,
     saleDue: ee,
+    openDue,
+    openOwe,
+    openDueAll,
+    openOweAll,
     holdOf: te,
     pbDue: ne,
     notesOf: w,

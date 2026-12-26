@@ -81,8 +81,8 @@ export function redactFor(state, user) {
     // statement, without saying whose it is or why.
     out.capital = (state.capital || [])
       .filter((x) => x.status !== 'cancelled' && CAPITAL_KINDS[x.kind]?.cash)
-      .map((x) => ({ id: x.id, date: x.date, kind: CAPITAL_KINDS[x.kind].cash === 'in' ? 'introduced' : 'withdrawn', amount: x.amount, mode: x.mode, acct: x.acct, who: '', status: 'ok' }));
-    out.settings = strip(state.settings || {}, ['profitSplits']);
+      .map((x) => ({ id: x.id, date: x.date, kind: CAPITAL_KINDS[x.kind].cash === 'in' ? 'introduced' : 'withdrawn', amount: x.amount, mode: x.mode, acct: x.acct, who: '', status: 'ok', ...(x.opening ? { opening: true } : {}) }));
+    out.settings = strip(state.settings || {}, ['profitSplits', 'moneySheet']);
     out.docs = [...visibleDocs(state, user), ...kycMarks(state)];
     out.contacts = (state.contacts || []).map(publicContact);
     out.bin = [];
@@ -92,7 +92,7 @@ export function redactFor(state, user) {
   if (user.role === 'investor') {
     const keep = {
       version: state.version,
-      settings: strip(state.settings || {}, ['bank', 'brandCodes']),
+      settings: strip(state.settings || {}, ['bank', 'brandCodes', 'moneySheet']),
       n: {},
       ack: state.ack,
     };
@@ -112,12 +112,12 @@ export function redactFor(state, user) {
   // They choose the account money goes into, but never see what is in it.
   out.accounts = (state.accounts || []).map((a) => strip(a, ['opening', 'openingDate', 'counted', 'handle']));
   out.docs = [...visibleDocs(state, user), ...(user.role === 'staff' ? kycMarks(state) : [])];
-  out.contacts = (state.contacts || []).map(publicContact);
+  out.contacts = (state.contacts || []).map((k) => strip(publicContact(k), ['opening']));
   out.jobs = (state.jobs || []).map((j) => ({ ...j, cost: null, estimate: null }));
   out.followups = (state.followups || []).filter((f) => f.by === user.id || f.assignee === user.id);
   out.users = publicUsers(state, user);
   out.audit = [];
-  out.settings = strip(state.settings || {}, ['profitSplits', 'opening', 'openingMode', 'bank', 'minCash']);
+  out.settings = strip(state.settings || {}, ['profitSplits', 'opening', 'openingMode', 'bank', 'minCash', 'moneySheet']);
   out.items = (state.items || []).map((i) => ({ ...i, buy: null }));
   const myStaff = (state.staff || []).find((s) => s.id === user.staffId);
   out.staff = (state.staff || []).map((s) => (s.id === user.staffId ? s : { id: s.id, name: s.name, office: s.office, team: s.team || '', designation: s.designation || '' }));
@@ -153,7 +153,7 @@ export function redactFor(state, user) {
   out.units = (state.units || [])
     .filter((u) => !u.sale || visible.has(u.sale) || ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status))
     .map((u) => ({ ...u, price: null }));
-  out.contacts = (state.contacts || []).map((c) => strip(c, ['idno', 'pan']));
+  out.contacts = (state.contacts || []).map((c) => strip(c, ['idno', 'pan', 'opening']));
   return out;
 }
 
@@ -173,6 +173,7 @@ const LOCKED_FIELDS = {
   purchases: ['contact', 'date', 'total', 'lines', 'staff', 'by'],
   units: ['price', 'pb', 'serial', 'item'],
   expenses: ['amount', 'date', 'cat', 'mode', 'acct'],
+  contacts: ['opening'],
 };
 /** Collections whose records nobody but an admin may change after they are created. */
 const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs', 'transfers', 'income'];

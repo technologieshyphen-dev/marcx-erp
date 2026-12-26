@@ -2,7 +2,7 @@
 // Drive folder and shared with buyers. Same figures as the screens (createEngine).
 import PDFDocument from 'pdfkit';
 import { amountInWords, finYear, fmtDate, stateCode } from '../src/lib/format.js';
-import { QC_ITEMS } from '../src/lib/actions.js';
+import { QC_ITEMS, docName } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
 import { maskId } from '../src/lib/kyc.js';
@@ -244,7 +244,7 @@ export async function receiptPdf(S, r) {
   header(doc, S, { title: 'PAYMENT RECEIPT', no: r.id, date: r.date });
   boxes(doc, [partyBox('Received from', k), { label: 'Payment', name: money(r.amount), lines: [`By ${r.mode}${r.app ? ` · ${r.app}` : ''}`, r.utr && `UTR / transaction ID: ${r.utr}`, r.payer && `Paid by: ${r.payer}`, r.note, r.status === 'cancelled' && 'CANCELLED'] }]);
   table(doc, [{ label: 'Against', w: 34 }, { label: 'Bill date', w: 20 }, { label: 'This receipt', w: 22, right: true }, { label: 'Still due', w: 22, right: true }],
-    rows.map((p) => { const s = p.doc && c.SL(p.doc); return [p.doc || 'Advance (not used yet)', s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
+    rows.map((p) => { const s = p.doc && c.SL(p.doc); return [docName(p.doc) || 'Advance (not used yet)', s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y, { continued: true }).font('r').text(text(amountInWords(r.amount)));
   doc.moveDown(0.6).font('b').fontSize(11).text(`Balance now: ${money(c.ledger(r.contact).balance)}`);
   remarksBox(doc, r.remark, r.remarkPrint);
@@ -310,7 +310,7 @@ export async function paymentPdf(S, p) {
   const k = c.C(p.contact || against?.contact);
   const { doc, finish } = open(p.id);
   header(doc, S, { title: p.kind === 'in' ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER', no: p.id, date: p.date });
-  boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `Against: ${p.doc || 'account (advance)'}`, p.status === 'cancelled' && 'VOID'] }]);
+  boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `Against: ${docName(p.doc) || 'account (advance)'}`, p.status === 'cancelled' && 'VOID'] }]);
   words(doc, p.amount);
   signatures(doc, p.kind === 'in' ? 'Paid by' : 'Receiver signature', 'Authorised signatory');
   return finish();

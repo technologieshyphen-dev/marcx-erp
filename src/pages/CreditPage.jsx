@@ -31,7 +31,7 @@ export function CreditPage() {
     note: '',
     ...startVia(S, user, 'out'),
   });
-  let l = S.credits.map((e) => {
+  let l = S.credits.filter((e) => e.status !== 'cancelled').map((e) => {
     let t = e.returns.reduce((e, t) => e + t.amount, 0);
     return {
       ...e,

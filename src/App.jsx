@@ -36,6 +36,7 @@ import { SalesPage } from './pages/SalesPage.jsx';
 import { SearchPage } from './pages/SearchPage.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
 import { SetupPage, StorageMissingPage } from './pages/SetupPage.jsx';
+import { SheetPage } from './pages/SheetPage.jsx';
 import { StockPage } from './pages/StockPage.jsx';
 import { UsersPage } from './pages/UsersPage.jsx';
 import { StoreProvider, useStore } from './store.jsx';
@@ -103,6 +104,7 @@ const ROUTES = [
   ['/hr', 'hr', HrPage],
   ['/gst', 'gst', GstPage],
   ['/settings', 'settings', SettingsPage],
+  ['/sheet', 'settings', SheetPage],
   ['/users', 'users', UsersPage],
   ['/audit', 'audit', AuditPage],
   ['/approvals', 'approvals', ApprovalsPage],

@@ -42,7 +42,8 @@ export function realBook(state, { keep = [], by = 'System', at = new Date().toIS
   out.staff.forEach((x) => delete x.openingAdvance);
   out.ack = false;
   // The accounts stay; the money in hand on the real first day is counted and entered again.
-  out.accounts = (out.accounts || []).filter((a) => !a.closed).map((a) => (a.kind === 'upi' ? a : { ...a, opening: 0, openingDate: s.openingDate, counted: false }));
+  // (the account that held the total of the Money Master sheet goes with its entries, so the sheet can be brought in again)
+  out.accounts = (out.accounts || []).filter((a) => !a.closed && !a.sheet).map((a) => (a.kind === 'upi' ? a : { ...a, opening: 0, openingDate: s.openingDate, counted: false }));
   // The first version came with the example address of the demo. It must not be printed on a real bill.
   if (s.address === OLD_DEMO.address) s.address = '';
   if (s.terms === OLD_DEMO.terms) s.terms = DEFAULT_TERMS;

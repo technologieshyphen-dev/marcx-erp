@@ -537,10 +537,10 @@ function Ageing() {
         n: n.reduce((e, t) => e + t.lines.length, 0),
         t: n.reduce((t, n) => t + c.saleNet(n), 0),
         p: n.reduce((t, n) => t + c.saleProfit(n), 0),
-        due: n.reduce((t, n) => t + c.saleDue(n), 0),
+        due: n.reduce((t, n) => t + c.saleDue(n), 0) + c.openDue(t.id),
       };
     })
-    .filter((e) => e.n)
+    .filter((e) => e.n || e.due)
     .sort((e, t) => t.t - e.t);
   let s = (e, t, n) => (
     <Card title={e}>

@@ -65,7 +65,7 @@ export function DuesPage() {
                   Split the old balance
                 </Button>
               )}
-              {x.k.openingNote && <Badge className="!whitespace-normal">Note: {x.k.openingNote}</Badge>}
+              {x.k.openingNote && !x.lines.some((l) => l.what === x.k.openingNote) && <Badge className="!whitespace-normal">Note: {x.k.openingNote}</Badge>}
             </div>
           </Card>
         ))}

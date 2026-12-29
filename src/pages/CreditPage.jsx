@@ -194,7 +194,7 @@ export function CreditPage() {
                   <span className="block text-muted">{shown.opening ? 'before the books began' : `from ${c.acctOf(shown)}`}{shown.note ? ` · ${shown.note}` : ''}</span>
                   <EnteredBy rec={shown} />
                 </span>
-                <b className="num text-neg">− {inr(shown.amount)}</b>
+                <b className="num shrink-0 whitespace-nowrap text-neg">− {inr(shown.amount)}</b>
               </li>
               {S.credits.find((x) => x.id === shown.id).returns.map((x, i) => (
                 <li key={x.id || i} className="flex items-start justify-between gap-3 px-3.5 py-2.5">
@@ -208,7 +208,7 @@ export function CreditPage() {
                       </button>
                     )}
                   </span>
-                  <b className="num text-pos">+ {inr(x.amount)}</b>
+                  <b className="num shrink-0 whitespace-nowrap text-pos">+ {inr(x.amount)}</b>
                 </li>
               ))}
             </ul>

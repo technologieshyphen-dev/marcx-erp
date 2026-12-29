@@ -285,8 +285,8 @@ function OwnerReport() {
         }
       />
       <Card>
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Days" className="sm:col-span-2 lg:col-span-1">
+        <div className="grid items-end gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+          <Field label="Days">
             <Select
               value={mode === 'month' ? period : mode}
               onChange={(e) => {

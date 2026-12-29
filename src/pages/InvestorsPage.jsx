@@ -392,7 +392,7 @@ function AllPeople() {
           </>
         }
       />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-5">
         <Stat label="All money put in now" value={inr(g.putIn)} sub="after withdrawals" icon={PiggyBankIcon} onClick={() => setParams({}, { replace: true })} className="col-span-2 lg:col-span-1" />
         {g.list.map((x) => (
           <Stat key={x.id} label={x.label} value={inr(x.putIn)} sub={x.rows.length === 1 ? '1 account' : `${x.rows.length} accounts`} tone={x.id === 'partner' ? 'brand' : x.id === 'investor' ? 'accent' : 'muted'} onClick={() => setParams({ t: x.id }, { replace: true })} />
@@ -413,7 +413,7 @@ function AllPeople() {
                 label: 'Name',
                 mobile: 'title',
                 render: (r) => (
-                  <span>
+                  <span className="block md:min-w-[120px]">
                     <b>{r.p.name}</b>
                     {r.parts.length > 0 && <span className="block text-[12px] text-muted">with {r.parts.map((q) => `${q.p.name} ${inr(q.putIn)}`).join(', ')}</span>}
                   </span>

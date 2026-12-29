@@ -992,7 +992,7 @@ function AllStaff({ onOpen, onLedger }) {
           { key: 'n', label: 'Name', mobile: 'title', render: (s) => (<span className="flex items-center gap-2.5"><StaffPhoto staff={s} size="h-8 w-8" /><b>{s.name}</b></span>) },
           { key: 'r', label: 'Role · team', mobile: 'sub', render: (s) => [s.designation, teamsOf(S.settings).find((t) => t.id === s.team)?.name].filter(Boolean).join(' · ') || '—' },
           { key: 'p', label: 'Mobile', render: (s) => s.phone || <Badge tone="warn">Add mobile</Badge> },
-          { key: 'j', label: s0(left), render: (s) => fmtDate(left ? s.left : s.joined) },
+          { key: 'j', label: s0(left), render: (s) => <span className="whitespace-nowrap">{fmtDate(left ? s.left : s.joined)}</span> },
           { key: 's', label: 'Salary', num: true, mobile: 'amount', render: (s) => { const x = c.salaryAt(s, c.curPeriod()); return inr(x.basic + x.allow + (x.other || 0)); } },
           { key: 'b', label: 'Account', num: true, render: (s) => { const b = c.staffLedger(s.id).closing; return Math.abs(b) < 0.5 ? '—' : b > 0 ? `we owe ${inr(b)}` : <span className="text-neg">advance {inr(-b)}</span>; } },
           { key: 'x', label: '', render: (s) => (<Button size="sm" variant="ghost" icon={ScrollTextIcon} onClick={(e) => (e.stopPropagation(), onLedger(s))}>Ledger</Button>) },

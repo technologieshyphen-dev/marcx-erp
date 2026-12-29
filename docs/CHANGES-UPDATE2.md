@@ -28,6 +28,7 @@ All new collections and settings are optional, so the version of the data stays 
 - **Advances** are a part of the salary and are entered in Payroll only. What is more than the salary is carried to the next month ("Owes ₹500").
 - **Attendance** is taken off the salary only from the day set in Settings. Until then it is only written down.
 - **"Live" on**: the server makes a full backup first, checks that both ways of the total profit agree, then locks the opening. New entries get today's date (the owner can open older dates for 2 hours; logged). A saved entry changes only after "Approve" in the e-mail. Deleting asks for the reason and the code from the e-mail, as before.
+- **“Reset all demo data”** is no longer in Settings once the real book has started.
 - **The month report** of a month is made in the night after its last day (5th), or later if so set, and again every night until it worked.
 
 ## Tests

@@ -417,7 +417,7 @@ export function StockPage() {
                 <R className="h-5 w-5" />
               </span>
               <span className="min-w-0">
-                <span className="block truncate text-[12px] font-semibold text-muted">{t.label}</span>
+                <span className="block text-[12px] font-semibold leading-snug text-muted">{t.label}</span>
                 <b className="num block font-display text-[20px] leading-tight">{n.length}</b>
                 {seesCost(user) && (
                   <span className="num block truncate text-[12px] text-muted">
@@ -431,8 +431,8 @@ export function StockPage() {
       </div>
       <Card>
         <div className="flex flex-col gap-3">
-          <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto_auto]">
-            <div className="flex gap-2">
+          <div className="grid gap-2 sm:grid-cols-4 2xl:grid-cols-[1fr_auto_auto_auto_auto]">
+            <div className="flex gap-2 sm:col-span-4 2xl:col-span-1">
               <SearchInput value={s} onChange={c} placeholder="Search model, IMEI, seller, staff, stock no…" className="flex-1" />
               <ScanButton onRead={(v) => c(v)} className="shrink-0" />
             </div>

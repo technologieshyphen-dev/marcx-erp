@@ -249,7 +249,7 @@ export function SettingsPage() {
             </div>
           </Card>,
     ] },
-    { id: 'drive', label: 'Google Drive', wide: true, cards: [<StorageCard key="drive" />, !isLive(S.settings) && <ResetDemoCard key="reset" Card={Card} />] },
+    { id: 'drive', label: 'Google Drive', wide: true, cards: [<StorageCard key="drive" />, !isLive(S.settings) && !S.settings.startedOn && <ResetDemoCard key="reset" Card={Card} />] },
   ].filter((x) => x.show !== false);
   const save = () => act((e) => saveSettings(e, patch), { action: 'Changed settings', detail: Object.keys(patch).join(', ') }, 'Settings saved') && setPatch({});
   const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
@@ -259,7 +259,7 @@ export function SettingsPage() {
         title="Settings"
         sub="Everything that can be set, on one page"
       />
-      <nav aria-label="Parts of the settings" className="scroll-thin sticky top-16 z-20 -mx-4 flex gap-2 overflow-x-auto bg-bg/95 px-4 py-2 sm:mx-0 sm:px-0">
+      <nav aria-label="Parts of the settings" className="no-scrollbar sticky top-16 z-20 -mx-4 flex gap-2 overflow-x-auto bg-bg/95 px-4 py-2 sm:mx-0 sm:px-0">
         {SECTIONS.map((x) => (
           <button key={x.id} type="button" onClick={() => jump(x.id)} className="min-h-10 shrink-0 whitespace-nowrap rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold hover:border-brand/40 hover:text-brand">
             {x.label}
@@ -270,7 +270,7 @@ export function SettingsPage() {
       {SECTIONS.map((x) => (
         <section key={x.id} id={x.id} aria-label={x.label} className="scroll-mt-36">
           <h2 className="mb-3 font-display text-[18px] font-bold">{x.label}</h2>
-          <div className={cx('grid items-start gap-5', !x.wide && 'xl:grid-cols-2')}>{x.cards}</div>
+          <div className={cx('grid items-start gap-5 [&>*]:min-w-0', !x.wide && 'xl:grid-cols-2')}>{x.cards}</div>
         </section>
       ))}
       {changed && (

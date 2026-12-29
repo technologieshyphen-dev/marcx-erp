@@ -120,4 +120,5 @@ Once the company exists, only a signed-in owner can reconnect (Drive button → 
   copy is deleted at once).
 * A bank statement is read in the browser. Its lines are kept with the last bank check of each account, the file itself is not.
 * What changed in Update 1 (26 Dec 2026), with migration and tests: `docs/CHANGES-UPDATE1.md`.
+* What changed in Update 2 (29 Dec 2026): `docs/CHANGES-UPDATE2.md`.
 * What changed in the FINAL prompt, with test checklists: `docs/CHANGES-FINAL.md`. Moving to a database: `docs/DATABASE-PLAN.md`.

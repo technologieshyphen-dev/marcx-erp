@@ -27,7 +27,7 @@ export const ROLES = {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Own team price list & purchases, views stock, own payslip — no profit or investor data',
+    desc: 'Attendance, leave and pay of their own; adds purchases and sales; price list. No other sales, no cost, profit or cash',
   },
   billing: {
     label: 'Billing – GST bills only',
@@ -36,10 +36,10 @@ export const ROLES = {
     desc: 'Creates and sees only GST bills (and their notes / returns); no purchase prices, profit or partners',
   },
   investor: {
-    label: 'Investor',
+    label: 'Partner / investor (own account only)',
     short: 'Investor',
     tone: 'warn',
-    desc: 'Own statement only',
+    desc: 'Reads only their own account: money put in, profit share, payments. Nothing else',
   },
 };
 const ACCESS_FULL = 'full';
@@ -49,7 +49,6 @@ export const PERMISSIONS = {
   owner: {
     items: ACCESS_FULL,
     receipts: ACCESS_FULL,
-    performance: ACCESS_FULL,
     hr: ACCESS_FULL,
     gst: ACCESS_FULL,
     home: ACCESS_FULL,
@@ -78,11 +77,17 @@ export const PERMISSIONS = {
     followups: ACCESS_FULL,
     custdocs: ACCESS_FULL,
     bin: ACCESS_FULL,
+    attendance: ACCESS_FULL,
+    staffprofit: ACCESS_FULL,
+    today: ACCESS_FULL,
+    dues: ACCESS_FULL,
   },
   accountant: {
     items: ACCESS_VIEW,
+    attendance: ACCESS_VIEW,
+    today: ACCESS_VIEW,
+    dues: ACCESS_VIEW,
     receipts: ACCESS_FULL,
-    performance: ACCESS_VIEW,
     hr: ACCESS_VIEW,
     gst: ACCESS_FULL,
     home: ACCESS_FULL,
@@ -111,8 +116,10 @@ export const PERMISSIONS = {
   },
   ops: {
     items: ACCESS_FULL,
+    attendance: ACCESS_FULL,
+    today: ACCESS_VIEW,
+    dues: ACCESS_VIEW,
     receipts: ACCESS_VIEW,
-    performance: ACCESS_VIEW,
     hr: ACCESS_FULL,
     gst: ACCESS_VIEW,
     home: ACCESS_FULL,
@@ -136,7 +143,8 @@ export const PERMISSIONS = {
   },
   staff: {
     items: ACCESS_VIEW,
-    performance: ACCESS_OWN,
+    attendance: ACCESS_OWN,
+    staffprofit: ACCESS_OWN,
     hr: ACCESS_OWN,
     home: ACCESS_OWN,
     stock: ACCESS_VIEW,
@@ -176,11 +184,32 @@ export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
 /** Staff logins do not carry the receipts, so what a dealer paid or still owes is not shown to them (it would be wrong). */
 export const seesDues = (u) => !!u && !['staff', 'investor'].includes(u.role);
 export const seesCost = (u) => !!u && !['staff', 'billing', 'investor'].includes(u.role);
+/** Pages whose "New / Add" button the owner can switch on or off for each login. */
+export const ADD_AREAS = [
+  ['purchases', 'Purchases'],
+  ['sales', 'Sales'],
+  ['receipts', 'Receipts (money from dealers)'],
+  ['payments', 'Payments (money to sellers)'],
+  ['expenses', 'Expenses'],
+  ['credit', 'Credit (Kadam)'],
+  ['investors', 'Partners & investors'],
+  ['payroll', 'Payroll'],
+];
+/** Where this role can add when nothing is chosen for the login. */
+export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMISSIONS[role]?.[a] === 'full' || (role === 'staff' && ['purchases', 'sales'].includes(a)));
+/** May this login enter something new there? */
+export const canAdd = (u, area) => {
+  if (!u || u.role === 'investor') return false;
+  if (isAdmin(u)) return true;
+  if (!PERMISSIONS[u.role]?.[area]) return false; // a page the role cannot open
+  return (Array.isArray(u.adds) ? u.adds : roleAdds(u.role)).includes(area);
+};
 export const can = (e, t, n = 'view') => {
   if (!e) {
     return false;
   }
   let r = PERMISSIONS[e.role]?.[t];
+  if (n !== 'view' && Array.isArray(e.adds) && !isAdmin(e) && ADD_AREAS.some(([a]) => a === t) && !e.adds.includes(t)) return false;
   return r ? n === 'view' || (n === 'own' && r === 'own') || r === 'full' : false;
 };
 export const isOwnOnly = (e, t) => PERMISSIONS[e?.role]?.[t] === 'own';
@@ -201,7 +230,6 @@ export const AREAS = [
   ['investors', 'Investors'],
   ['payroll', 'Payroll'],
   ['hr', 'HR, leave & letters'],
-  ['performance', 'Staff performance'],
   ['docs', 'Documents'],
   ['gst', 'GST workspace'],
   ['settings', 'Settings'],
@@ -209,7 +237,11 @@ export const AREAS = [
   ['audit', 'Audit log'],
   ['approvals', 'Approvals'],
   ['prices', 'Purchase price ranges'],
-  ['partners', 'Partners & profit'],
+  ['partners', 'Profit'],
+  ['attendance', 'Attendance'],
+  ['staffprofit', 'Staff profit report'],
+  ['today', 'Today & all transactions'],
+  ['dues', 'Who owes whom'],
   ['returns', 'Returns'],
   ['exports', 'Bulk export'],
   ['bills', 'Seller bills & documents'],

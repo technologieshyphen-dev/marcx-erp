@@ -34,7 +34,7 @@ test('1: no serial → temporary ID with a reason, can be sold, the serial is ad
   assert.deepEqual([a.serial, b.serial, c.serial], [`MX-${yy}-0001`, `MX-${yy}-0002`, 'REAL9']);
   const eng = createEngine(s);
   assert.equal(eng.serialPending().length, 2);
-  assert.ok(eng.alerts().some((x) => /2 units without a serial number/.test(x.t) && x.go === '/stock?f=noserial'));
+  assert.ok(eng.alerts().some((x) => /2 items without a serial number/.test(x.t) && x.go === '/stock?f=noserial'));
   sell(s, [a.id]);
   assert.equal(a.status, 'sold', 'sold by its temporary ID');
   assert.throws(() => A.addSerial(s, { unit: a.id, serial: 'LATE1' }, { name: 'Anil' }), /admin must approve/);
@@ -217,8 +217,9 @@ test('API: staff ask to delete five purchases, the admins get a mail, one approv
   const mails = drive.mails.length;
   st = await save(nim, st, (x) => requestChange(x, { action: 'deleteMany', args: { items, reason: 'Entered for training' }, ref: '5 records', summary: '5 purchase bills' }, { id: 'USR3', name: 'Nimisha' }));
   assert.ok(await waitFor(() => drive.mails.length >= mails + 2), 'Hawas and Rifan get a mail');
-  assert.match(drive.mails.at(-1).subject, /Nimisha asks to delete 5 records/);
-  assert.match(drive.mails.at(-1).text, /\/approvals/);
+  const subject = Buffer.from(drive.mails.at(-1).subject.replace(/^=\?UTF-8\?B\?|\?=$/g, ''), 'base64').toString('utf8');
+  assert.match(subject, /Approve\? Delete .* 5 records .* Nimisha/);
+  assert.match(drive.mails.at(-1).text, /\/api\/decide\/[^?]+\?a=approve/);
   const id = st.changes[0].id;
   assert.equal((await api.call('POST', '/changes/decide', { ids: [id], approve: true }, nim)).status, 403);
   const ok = await api.call('POST', '/changes/decide', { ids: [id], approve: true }, token);
@@ -281,7 +282,11 @@ test('API: files get a type each, also on a sale; the type is changed later; sta
   const seen = mine.docs.find((x) => x.id === d.id);
   assert.equal(seen.fileId, undefined, 'staff only see that a PAN is there');
   assert.equal((await fetch(`${api.base}/files/${a.id}`, { headers: { Authorization: `Bearer ${nim}` } })).status, 403);
-  assert.equal((await fetch(`${api.base}/files/${inv.id}`, { headers: { Authorization: `Bearer ${nim}` } })).status, 200);
+  const open = async (f) => (await fetch(`${api.base}/files/${f.id}`, { headers: { Authorization: `Bearer ${nim}` } })).status;
+  assert.equal(await open(inv), 404, 'the bill of somebody else is not for staff');
+  const live = (await data()).state;
+  await save(token, live, (x) => (x.sales[0].staff = x.users.find((u) => u.id === mine.users.find((k) => k.staffId)?.id)?.staffId));
+  assert.equal(await open(inv), 200, 'her own sale is');
   assert.equal((await api.call('POST', `/documents/${d.id}/type`, { type: 'photo' }, nim)).status, 404, 'staff cannot open it by calling it a photo');
   // covered later: the open photo leaves Drive
   const m = (await up({ kind: 'kyc', pb }, 'aadhaar_front', { masked: true })).body;

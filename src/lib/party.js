@@ -9,9 +9,9 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   const pret = (S.purchaseReturns || []).filter((r) => r.status !== 'cancelled' && r.contact === id);
   const pay = S.pay.filter((p) => p.status !== 'cancelled' && p.type !== 'realloc');
   const rows = [];
-  if (+k.opening) rows.push({ date: S.settings.openingDate, type: 'Opening balance', ref: '', debit: k.opening > 0 ? +k.opening : 0, credit: k.opening < 0 ? -k.opening : 0 });
+  if (+k.opening) rows.push({ date: S.settings.openingDate, type: 'Old balance, from before the books', ref: '', what: k.openingNote || '', debit: k.opening > 0 ? +k.opening : 0, credit: k.opening < 0 ? -k.opening : 0 });
   // debit = they owe us more; credit = they owe us less (or we owe them)
-  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Normal bill' : 'GST bill', ref: s.id, debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
+  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Normal bill' : 'GST bill', ref: c.billNo(s.id), what: s.lines.map((l) => c.uname(c.U(l.unit))).filter(Boolean).join(', '), debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
   notes.forEach((n) =>
     rows.push({
       date: n.date,
@@ -31,7 +31,7 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
     });
   rows.push(...Object.values(receipts));
   pay.filter((p) => p.type === 'refund' && (p.contact === id || sales.some((s) => s.id === p.doc))).forEach((p) => rows.push({ date: p.date, type: 'Refund paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
-  bills.forEach((b) => rows.push({ date: b.date, type: 'Purchase bill (we owe)', ref: b.id, debit: 0, credit: b.total, go: `/purchases?open=${encodeURIComponent(b.id)}` }));
+  bills.forEach((b) => rows.push({ date: b.date, type: 'Purchase bill (we owe)', ref: b.id, what: b.lines.map((u) => c.uname(c.U(u))).filter(Boolean).join(', '), debit: 0, credit: b.total, go: `/purchases?open=${encodeURIComponent(b.id)}` }));
   pret.forEach((r) => rows.push({ date: r.date, type: 'Purchase return', ref: r.id, debit: r.amount, credit: 0 }));
   pay.filter((p) => p.kind === 'out' && !p.type && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
   pay.filter((p) => p.kind === 'out' && p.doc === `OPEN:${id}`).forEach((p) => rows.push({ date: p.date, type: 'Old balance paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));

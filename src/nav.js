@@ -28,9 +28,12 @@ import {
   ShoppingCartIcon,
   TagsIcon,
   Trash2Icon,
-  TrophyIcon,
   UsersIcon,
   WalletIcon,
+  ArrowDownUpIcon,
+  ClockIcon,
+  ListChecksIcon,
+  MedalIcon,
 } from 'lucide-react';
 export const NAV = [
   {
@@ -40,8 +43,15 @@ export const NAV = [
         to: '/',
         area: 'home',
         label: 'Home',
-        hint: 'Dashboard',
+        hint: 'Thudakkam',
         icon: LayoutDashboardIcon,
+      },
+      {
+        to: '/today',
+        area: 'today',
+        label: 'Today',
+        hint: 'Innathe idapaadukal',
+        icon: ArrowDownUpIcon,
       },
       {
         to: '/alerts',
@@ -53,7 +63,7 @@ export const NAV = [
     ],
   },
   {
-    group: 'Inventory',
+    group: 'Stock',
     items: [
       {
         to: '/stock',
@@ -65,7 +75,7 @@ export const NAV = [
       {
         to: '/items',
         area: 'items',
-        label: 'Items & SKU',
+        label: 'Items (models)',
         hint: 'Inangal',
         icon: TagsIcon,
       },
@@ -96,6 +106,13 @@ export const NAV = [
         icon: HandCoinsIcon,
       },
       {
+        to: '/dues',
+        area: 'dues',
+        label: 'Who owes whom',
+        hint: 'Kittanum kodukkanum',
+        icon: ListChecksIcon,
+      },
+      {
         to: '/bills',
         area: 'bills',
         label: 'Seller bills & ID',
@@ -112,7 +129,7 @@ export const NAV = [
       {
         to: '/prices',
         area: 'prices',
-        label: 'Price ranges',
+        label: 'Prices',
         hint: 'Vila',
         icon: RulerIcon,
       },
@@ -173,8 +190,8 @@ export const NAV = [
       {
         to: '/gst',
         area: 'gst',
-        label: 'GST workspace',
-        hint: 'CA',
+        label: 'GST (tax)',
+        hint: 'Nikuthi',
         icon: CalculatorIcon,
       },
       {
@@ -187,8 +204,41 @@ export const NAV = [
     ],
   },
   {
-    group: 'People & capital',
+    group: 'Profit, partners & investors',
     items: [
+      {
+        to: '/profit',
+        area: 'partners',
+        label: 'Profit',
+        hint: 'Laabham',
+        icon: HandshakeIcon,
+      },
+      {
+        to: '/investors',
+        area: 'investors',
+        label: 'Partners & investors',
+        hint: 'Pankalikal, nikshepam',
+        icon: PiggyBankIcon,
+      },
+    ],
+  },
+  {
+    group: 'Staff',
+    items: [
+      {
+        to: '/attendance',
+        area: 'attendance',
+        label: 'Attendance',
+        hint: 'Haajar',
+        icon: ClockIcon,
+      },
+      {
+        to: '/hr',
+        area: 'hr',
+        label: 'Leave & letters',
+        hint: 'Avadhi',
+        icon: CalendarDaysIcon,
+      },
       {
         to: '/payroll',
         area: 'payroll',
@@ -197,32 +247,11 @@ export const NAV = [
         icon: BadgeIndianRupeeIcon,
       },
       {
-        to: '/performance',
-        area: 'performance',
-        label: 'Staff performance',
-        hint: 'Staff joli',
-        icon: TrophyIcon,
-      },
-      {
-        to: '/hr',
-        area: 'hr',
-        label: 'Leave & HR letters',
-        hint: 'Avadhi',
-        icon: CalendarDaysIcon,
-      },
-      {
-        to: '/partners',
-        area: 'partners',
-        label: 'Partners & profit',
-        hint: 'Pankalikal',
-        icon: HandshakeIcon,
-      },
-      {
-        to: '/investors',
-        area: 'investors',
-        label: 'Investors',
-        hint: 'Nikshepam',
-        icon: PiggyBankIcon,
+        to: '/staff-profit',
+        area: 'staffprofit',
+        label: 'Staff profit report',
+        hint: 'Staff laabham, target',
+        icon: MedalIcon,
       },
     ],
   },
@@ -294,7 +323,21 @@ export const NAV_FLAT = NAV.flatMap((e) =>
     group: e.group,
   }))
 );
-export const navFor = (e) => NAV_FLAT.find((t) => (t.to === '/' ? e === '/' : e.startsWith(t.to)));
+export const navFor = (e) => NAV_FLAT.find((t) => (t.to === '/' ? e === '/' : e === t.to || e.startsWith(`${t.to}/`)));
+
+/** Pages the owner can put on the bottom bar of the phone (Settings); the first four are used from the start. */
+export const BOTTOM_DEFAULT = ['/', '/stock', '/sales', '/banking'];
+const BOTTOM_LABEL = { '/': 'Home', '/attendance': 'Check in', '/stock': 'Stock', '/banking': 'Money', '/today': 'Today', '/receipts': 'Receipts', '/dues': 'Dues', '/investors': 'Investors', '/staff-profit': 'Staff', '/customer-documents': 'Files', '/bills': 'Bills', '/hr': 'Leave' };
+export const bottomLabel = (n) => BOTTOM_LABEL[n.to] || n.label.split(' ')[0];
+export const bottomPages = (user, settings) => {
+  const wanted = settings?.bottomNav?.length ? settings.bottomNav : BOTTOM_DEFAULT;
+  const open = (to) => NAV_FLAT.find((n) => n.to === to && can(user, n.area));
+  const own = user?.role === 'staff' ? ['/', '/attendance', '/purchases', '/prices'] : user?.role === 'investor' ? ['/', '/investors'] : wanted;
+  const list = [...new Set(own)].map(open).filter(Boolean);
+  // a page this login cannot open: the next one it can
+  for (const to of [...BOTTOM_DEFAULT, '/purchases', '/contacts']) if (list.length < Math.min(4, own.length) && open(to) && !list.some((n) => n.to === to)) list.push(open(to));
+  return list.slice(0, 4);
+};
 
 /** Where an alert is put right, for this user. '' when their role cannot open it. */
 export function alertPath(user, a) {

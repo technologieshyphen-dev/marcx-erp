@@ -1,13 +1,14 @@
 // Shared pieces for partners' and investors' capital accounts.
 import { BanIcon, PrinterIcon, Share2Icon } from 'lucide-react';
 import { useState } from 'react';
-import { CAPITAL_KINDS } from '../lib/capital.js';
+import { CAPITAL_KINDS, GROUPS } from '../lib/capital.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
-import { addCapitalEntry } from '../lib/actions.js';
+import { addCapitalEntry, moveCapital } from '../lib/actions.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { EntryDate } from './entry.jsx';
 import { AccountField, startVia } from './money.jsx';
-import { Badge, Button, DataTable, DefList, Field, Input, Modal, PromptDialog, Select, Sheet } from './ui.jsx';
+import { Badge, Button, DataTable, Field, Hint, Input, Modal, PromptDialog, Segmented, Select, Sheet, Stat } from './ui.jsx';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
@@ -30,145 +31,215 @@ export function printTable(title, sub, head, rows, foot = []) {
   setTimeout(() => w.print(), 300);
 }
 
-/** Full running statement of one partner / investor with print (PDF) and WhatsApp share. */
-export function CapitalStatement({ who, onClose }) {
+/** The statement of a person: own account and the accounts that belong to it, with a running balance. */
+export function StatementBody({ who }) {
   const { c, S, user } = useStore();
   const change = useChange();
   const p = c.person(who);
+  const ids = c.withParts(who);
+  const [part, setPart] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(TODAY);
   const [voiding, setVoiding] = useState(null);
-  const L = c.capLedger(who, from, to || '9999-12-31');
-  const admin = ['owner', 'admin', 'accountant'].includes(user.role);
-  const text = `${S.settings.brand} — ${p.kind === 'partner' ? 'Partner' : 'Investor'} statement · ${p.name}\n${from ? `From ${fmtDate(from)} ` : ''}to ${fmtDate(to)}\nCapital introduced ${inr(L.introduced)}\nWithdrawn ${inr(L.withdrawn + L.drawings)}\nProfit credited ${inr(L.credited)}\nProfit paid ${inr(L.paid)}\nBalance ${inr(L.closing)}`;
+  const L = c.capLedger(part || ids, from, to || '9999-12-31');
+  const mayVoid = ['owner', 'admin', 'accountant'].includes(user.role);
+  const title = part ? c.person(part).name : p.name;
+  const text = `${S.settings.brand || 'MARCX'} · Statement of ${title}\n${from ? `From ${fmtDate(from)} ` : ''}till ${fmtDate(to)}\nMoney put in ${inr(L.introduced)}\nTaken back ${inr(L.withdrawn + L.drawings)}\nProfit written to the account ${inr(L.credited)}\nProfit paid ${inr(L.paid)}\nBalance ${inr(L.closing)}`;
   const print = () =>
     printTable(
-      `${p.name} — ${p.kind === 'partner' ? 'partner capital account' : 'investor statement'}`,
-      `${S.settings.company} · ${from ? fmtDate(from) : 'start'} to ${fmtDate(to)}`,
-      ['Date', 'Entry', 'Remark', 'Money in / credit', 'Money out / debit', 'Balance'],
-      [['', 'Opening balance', '', '', '', inr(L.opening)], ...L.rows.map((r) => [fmtDate(r.date), r.label, r.remark || '', r.credit ? inr(r.credit) : '', r.debit ? inr(r.debit) : '', inr(r.bal)])],
-      ['', 'Closing balance', '', '', '', inr(L.closing)]
+      `Statement of ${title}`,
+      `${S.settings.company} · ${from ? fmtDate(from) : 'from the beginning'} till ${fmtDate(to)}`,
+      ['Date', 'Entry number', 'What', 'Remark', 'Plus', 'Minus', 'Balance'],
+      [['', '', 'Opening balance', '', '', '', inr(L.opening)], ...L.rows.map((r) => [fmtDate(r.date), r.id, r.label, r.remark || '', r.credit ? inr(r.credit) : '', r.debit ? inr(r.debit) : '', inr(r.bal)])],
+      ['', '', 'Closing balance', '', '', '', inr(L.closing)]
     );
   return (
-    <Modal
-      open
-      wide
-      onClose={onClose}
-      title={p.name}
-      sub={p.kind === 'partner' ? `Partner · profit share ${c.splitAt(c.curPeriod())[p.id] ?? 0}%` : 'Investor'}
-      footer={
-        <>
+    <div className="grid gap-4">
+      {ids.length > 1 && <Segmented value={part} onChange={setPart} options={[['', `${p.name} in all`], ...ids.map((id) => [id, c.person(id).name])]} />}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Stat label="Money put in" value={inr(L.introduced)} tone="ok" />
+        <Stat label="Taken back" value={inr(L.withdrawn + L.drawings)} sub={L.drawings ? `drawings ${inr(L.drawings)}` : ''} tone="warn" />
+        <Stat label="Profit share" value={inr(L.credited - L.debited)} sub={L.paid ? `paid ${inr(L.paid)}` : ''} />
+        <Stat label="Balance now" value={inr(L.closing)} valueTone={L.closing < 0 ? 'text-neg' : ''} />
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="From" className="w-[150px]">
+          <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="Till" className="w-[150px]">
+          <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </Field>
+        <Button variant="secondary" icon={PrinterIcon} onClick={print}>
+          Print / PDF
+        </Button>
+        {user.role !== 'investor' && (
           <a href={waLink(p.phone || '', text)} target="_blank" rel="noreferrer">
             <Button variant="secondary" icon={Share2Icon}>
               WhatsApp
             </Button>
           </a>
-          <Button icon={PrinterIcon} onClick={print}>
-            Print / PDF
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-4">
-        <div className="grid gap-3 sm:grid-cols-[1fr_1fr_2fr]">
-          <Field label="From">
-            <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </Field>
-          <Field label="To">
-            <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          </Field>
-          <DefList
-            rows={[
-              ['Capital introduced', inr(L.introduced)],
-              ['Withdrawn + drawings', inr(L.withdrawn + L.drawings)],
-              ['Profit credited / loss debited', `${inr(L.credited)} / ${inr(L.debited)}`],
-              ['Profit paid out', inr(L.paid)],
-              ['Balance', inr(L.closing), true],
-            ]}
-          />
-        </div>
-        <DataTable
-          dense
-          exportName={`statement-${p.name}`}
-          rows={[{ id: 'open', date: from || '', label: 'Opening balance', bal: L.opening, credit: 0, debit: 0 }, ...L.rows]}
-          columns={[
-            { key: 'date', label: 'Date', mobile: 'sub', render: (r) => (r.date ? fmtDate(r.date) : '') },
-            {
-              key: 'e',
-              label: 'Entry',
-              mobile: 'title',
-              render: (r) => (
-                <div>
-                  <b>{r.label}</b> {r.closing && <Badge tone="muted">month close</Badge>}
-                  {r.remark && <div className="text-[12px] text-muted">{r.remark}</div>}
-                </div>
-              ),
-            },
-            { key: 'mode', label: 'Account', render: (r) => c.acctOf(r) },
-            { key: 'in', label: 'In / credit', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
-            { key: 'out', label: 'Out / debit', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
-            { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => inr(r.bal) },
-            {
-              key: 'x',
-              label: '',
-              render: (r) =>
-                admin && r.id !== 'open' && !r.closing && <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label="Void" onClick={() => setVoiding(r)} />,
-            },
-          ]}
-        />
+        )}
       </div>
+      <DataTable
+        dense
+        exportName={`statement-${title}`}
+        rows={[{ id: 'open', date: from || '', label: 'Opening balance', bal: L.opening, credit: 0, debit: 0 }, ...L.rows]}
+        columns={[
+          { key: 'date', label: 'Date', mobile: 'sub', render: (r) => (r.date ? fmtDate(r.date) : '') },
+          {
+            key: 'e',
+            label: 'Entry',
+            mobile: 'title',
+            render: (r) => (
+              <div>
+                <b>{r.label}</b> {r.closing && <Badge tone="muted">month closed</Badge>}
+                {!part && ids.length > 1 && r.who && r.who !== who && <Badge tone="muted">{c.person(r.who).name}</Badge>}
+                {r.id !== 'open' && <div className="text-[12px] text-muted">{[r.id, r.remark].filter(Boolean).join(' · ')}</div>}
+              </div>
+            ),
+          },
+          { key: 'mode', label: 'Account', render: (r) => c.acctOf(r) },
+          { key: 'in', label: 'Plus', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
+          { key: 'out', label: 'Minus', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
+          { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => inr(r.bal) },
+          {
+            key: 'x',
+            label: '',
+            render: (r) =>
+              mayVoid && r.id !== 'open' && !r.closing && !(r.opening && S.settings.openingFinal) && !(r.share && ['profit_credit', 'loss_debit'].includes(r.kind)) && (
+                <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => setVoiding(r)}>
+                  Cancel entry
+                </Button>
+              ),
+          },
+        ]}
+      />
       <PromptDialog
         open={!!voiding}
         onClose={() => setVoiding(null)}
-        title={`Void ${voiding?.id}?`}
+        title={`Cancel ${voiding?.id}? ${voiding ? inr(voiding.amount) : ''}`}
         label="Reason"
-        okText="Void entry"
+        okText="Cancel entry"
         tone="danger"
-        onOk={(reason) => change('voidCapital', { id: voiding.id, reason }, { ref: voiding.id, okMessage: 'Entry voided' }) && setVoiding(null)}
+        hint={voiding?.pair ? 'Both sides of this move are cancelled together' : 'The entry stays visible in the log'}
+        onOk={(reason) => change('voidCapital', { id: voiding.id, reason }, { ref: voiding.id, summary: `${c.person(voiding.who).name} · ${inr(voiding.amount)}`, okMessage: 'Entry cancelled' }) && setVoiding(null)}
       />
+    </div>
+  );
+}
+export function CapitalStatement({ who, onClose }) {
+  const { c } = useStore();
+  const p = c.person(who);
+  return (
+    <Modal open wide onClose={onClose} title={p.name} sub={p.kind === 'partner' ? `Partner · ${c.splitAt(c.curPeriod())[p.id] ?? 0}% of the final profit` : GROUPS[c.groupOf(p)].one}>
+      <StatementBody who={who} />
     </Modal>
   );
 }
 
-/** Capital introduced / withdrawn, drawings, profit paid — moves cash or bank. */
-export function CapitalEntryForm({ who: whoIn, kinds, onClose }) {
+const KIND_WORDS = { introduced: 'Money put in', withdrawn: 'Money taken back', drawings: 'Partner drawing', profit_paid: 'Profit paid' };
+/** Names in their groups, for a list to choose from. */
+export function PersonSelect({ value, onChange, only, skip, ...rest }) {
+  const { c } = useStore();
+  const all = c.capitalGroups().list.filter((g) => !only || only.includes(g.id));
+  const row = (p, owner) => <option key={p.id} value={p.id}>{owner ? `${p.name} (part of ${owner.name})` : p.name}</option>;
+  return (
+    <Select value={value} onChange={(e) => onChange(e.target.value)} {...rest}>
+      <option value="">Choose…</option>
+      {all.map((g) => (
+        <optgroup key={g.id} label={g.label}>
+          {g.rows.flatMap((r) => [row(r.p), ...r.parts.map((x) => row(x.p, r.p))]).filter((x) => x.key !== skip)}
+        </optgroup>
+      ))}
+    </Select>
+  );
+}
+
+/** Money put in or taken back, partner drawing: it moves cash or bank. */
+export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose }) {
   const { S, c, act, user } = useStore();
-  const list = [...c.partners(), ...c.investors()];
-  const [f, setF] = useState({ who: whoIn || list[0]?.id || '', kind: kinds[0], date: TODAY, amount: '', ...startVia(S, user, 'capital'), remark: '' });
-  const p = c.person(f.who);
+  const [f, setF] = useState({ who: whoIn, kind, date: TODAY, amount: '', ...startVia(S, user, 'capital'), remark: '' });
+  const p = f.who ? c.person(f.who) : null;
+  const group = p ? c.groupOf(p) : '';
+  const kinds = ['introduced', 'withdrawn', ...(!p || p.kind === 'partner' ? ['drawings'] : [])];
+  const mail = p && (p.email || c.person(c.ownerOf(p)).email);
   return (
     <Sheet
       open
       onClose={onClose}
-      title="Capital account entry"
+      title="Money in or out"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => addCapitalEntry(s, f), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved · Cash & Bank updated') && onClose()}>Save</Button>
+          <Button disabled={!f.who || !(+f.amount > 0)} onClick={() => act((s) => addCapitalEntry(s, f), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved') && onClose()}>
+            Save
+          </Button>
         </>
       }
     >
       <div className="grid gap-3">
-        <Field label="Partner / investor">
-          <Select value={f.who} onChange={(e) => setF({ ...f, who: e.target.value })} options={list.map((x) => [x.id, `${x.name} · ${x.kind === 'partner' ? 'partner' : 'investor'}`])} />
+        <Field label="What" required>
+          <Segmented value={f.kind} onChange={(v) => setF({ ...f, kind: v })} options={kinds.map((k) => [k, KIND_WORDS[k]])} />
         </Field>
-        <Field label="Entry" hint={f.kind === 'drawings' ? 'Drawings are not an expense — they reduce the partner’s capital account' : `Balance now ${inr(c.capBalance(f.who))}`}>
-          <Select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} options={kinds.map((k) => [k, CAPITAL_KINDS[k].label])} />
+        <Field label="Who" required hint={p ? `${GROUPS[group].one} · balance now ${inr(c.capBalance(p.id))}` : 'Partner, outside investor or company money'}>
+          <PersonSelect value={f.who} onChange={(who) => setF({ ...f, who, kind: f.kind === 'drawings' && c.person(who).kind !== 'partner' ? 'withdrawn' : f.kind })} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Date">
-            <Input type="date" value={f.date} max={TODAY} onChange={(e) => setF({ ...f, date: e.target.value })} />
-          </Field>
-          <Field label="Amount">
+          <Field label="Amount" required>
             <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
           </Field>
+          <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
           <AccountField className="col-span-2" label={CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received in' : 'Paid from'} use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
           <Field label="Remark" className="col-span-2">
             <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
           </Field>
         </div>
+        {f.kind === 'drawings' && <Hint>A drawing is not an expense. It goes off the partner’s own account.</Hint>}
+        {p && group !== 'company' && <Hint>{mail ? `Proof with the entry number goes to ${mail}.` : `No e-mail address is entered for ${p.name}, so no proof is sent.`}</Hint>}
+      </div>
+    </Sheet>
+  );
+}
+
+/** From one capital account to another. No cash moves. */
+export function MoveCapitalForm({ from = '', onClose }) {
+  const { c, act } = useStore();
+  const [f, setF] = useState({ from, to: '', amount: '', date: TODAY, remark: '' });
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="Move between accounts"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!f.from || !f.to || !(+f.amount > 0)} onClick={() => act((s) => moveCapital(s, f), { action: 'Moved between capital accounts', ref: `${c.person(f.from).name} → ${c.person(f.to).name}`, detail: inr(+f.amount) }, 'Moved. The cash stays as it is') && onClose()}>
+            Move
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <Field label="From" required hint={f.from ? `Balance ${inr(c.capBalance(f.from))}` : ''}>
+          <PersonSelect value={f.from} skip={f.to} onChange={(v) => setF({ ...f, from: v })} />
+        </Field>
+        <Field label="To" required hint={f.to ? `Balance ${inr(c.capBalance(f.to))}` : ''}>
+          <PersonSelect value={f.to} skip={f.from} onChange={(v) => setF({ ...f, to: v })} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Amount" required>
+            <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+          </Field>
+          <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
+        </div>
+        <Field label="Remark">
+          <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
+        </Field>
+        <Hint>Only the names change. Cash, bank and profit stay exactly as they are.</Hint>
       </div>
     </Sheet>
   );

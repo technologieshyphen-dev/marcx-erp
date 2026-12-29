@@ -7,7 +7,7 @@ import { inr } from '../lib/format.js';
 import { BIN_DAYS, CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
-import { Button, Callout, Field, Input, Modal, cx } from './ui.jsx';
+import { Button, Callout, Field, Input, Modal, Sheet, cx } from './ui.jsx';
 
 /** Asks for a 6-digit code by e-mail and gives { challenge, code } back when it is typed. */
 export function EmailCode({ purpose, value, onChange, disabled }) {
@@ -65,6 +65,7 @@ const Part = ({ title, tone, list, children }) =>
 /** items: [{ collection, id }]. Admins delete now with the e-mailed code; everyone else sends one request for the group. */
 export function RemoveDialog({ items, onClose, onDone }) {
   const { S, act, user, toast, saveNow, syncNow } = useStore();
+  const [sure, setSure] = useState(false);
   const [reason, setReason] = useState('');
   const [mail, setMail] = useState({ challenge: '', code: '' });
   const [busy, setBusy] = useState(false);
@@ -102,6 +103,33 @@ export function RemoveDialog({ items, onClose, onDone }) {
     );
     if (ok) finish();
   };
+  // First the plain question, then the reason and the code from the e-mail.
+  if (go.length > 0 && !sure) {
+    const first = go[0];
+    const what = go.length === 1 ? `${first.how === 'cancel' ? REMOVABLE[first.collection] : ''} ${first.ref}${first.party ? `, ${first.party}` : ''}`.trim() : `${go.length} entries`;
+    return (
+      <Sheet
+        open
+        onClose={onClose}
+        title={`${word} ${what}?`}
+        footer={
+          <>
+            <Button variant="secondary" className="flex-1" onClick={onClose}>
+              {plan.del.length ? 'Cancel' : 'No, keep it'}
+            </Button>
+            <Button variant="danger" className="flex-1" icon={Trash2Icon} onClick={() => setSure(true)}>
+              {word}
+            </Button>
+          </>
+        }
+      >
+        <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>
+        <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. Only Hawas or Rifan can bring it back from the recycle bin, for ${BIN_DAYS} days.` : 'The bill keeps its number and shows “Cancelled”.'}</p>
+        {go.length === 1 && first.links.length > 0 && <p className="mt-2 text-[13px] text-muted">{first.links.join(' · ')}</p>}
+        <p className="mt-2 text-[13px] text-muted">{admin ? 'Next: the reason, and the code from your e-mail.' : 'Next: the reason. Then it waits for approval.'}</p>
+      </Sheet>
+    );
+  }
   return (
     <Modal
       open

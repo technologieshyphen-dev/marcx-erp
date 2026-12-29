@@ -1,28 +1,30 @@
 import { useCallback } from 'react';
 import { useStore } from '../store.jsx';
 import { REQUESTS, isApprover, requestChange } from './approvals.js';
+import { isLive } from './live.js';
 
 /**
- * Runs an edit / void of a money record. Admins: applied now (logged).
- * Everyone else: a change request waits in Approvals until Hawas or Rifan approves it.
+ * Runs an edit / cancellation of a saved entry.
+ *   "Live" on:  nobody changes it directly. A request goes to the company e-mail; the change is made after "Approve" there.
+ *   "Live" off: Hawas and Rifan change it now (logged); everyone else sends a request.
  * Returns true when it was applied or sent.
  */
 export function useChange() {
-  const { act, user } = useStore();
+  const { act, user, S } = useStore();
+  const live = isLive(S.settings);
   return useCallback(
     (action, args, { ref, summary, okMessage } = {}) => {
       const spec = REQUESTS[action];
-      if (isApprover(user)) {
+      if (isApprover(user) && !live) {
         return act((s) => spec.run(s, { ...args, approvedBy: user.name }), { action: spec.label, ref, detail: args.reason || summary || '' }, okMessage || 'Saved');
       }
       return act(
         (s) => requestChange(s, { action, args, ref, summary }, user),
         { action: `Asked for approval · ${spec.label}`, ref, detail: args.reason || '' },
-        'Sent for approval — Hawas or Rifan must approve it'
+        live ? 'Not changed yet. An e-mail with “Approve” went to the company mail' : 'Sent for approval. Hawas or Rifan must approve it',
+        { undo: false }
       );
     },
-    [act, user]
+    [act, user, live]
   );
 }
-
-export const useIsApprover = () => isApprover(useStore().user);

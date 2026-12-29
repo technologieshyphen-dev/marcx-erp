@@ -131,10 +131,11 @@ export function GstPage() {
   // Table 13: documents issued, by number series
   let series = {};
   let note = (id, cancelled) => {
-    let k = id.replace(/\/\d+$/, '');
+    let k = id.replace(/[-/]\d+$/, ''); // INV/26-27/0001 and MRC-440
+    let nr = (x) => +(x.match(/(\d+)$/) || [])[1] || 0;
     let x = (series[k] ||= { id: k, from: id, to: id, total: 0, cancelled: 0 });
-    if (id < x.from) x.from = id;
-    if (id > x.to) x.to = id;
+    if (nr(id) < nr(x.from)) x.from = id;
+    if (nr(id) > nr(x.to)) x.to = id;
     x.total++;
     if (cancelled) x.cancelled++;
   };
@@ -230,11 +231,11 @@ export function GstPage() {
   return (
     <>
       <PageHeader
-        title={`GST workspace · ${P.label}`}
-        sub={`For the CA. Calendar ${cycle === 'quarterly' ? 'quarter' : 'month'} ${fmtDate(P.start)} – ${fmtDate(P.end)} (change monthly / quarterly in Settings). Profit and salary keep the 6th → 5th month.`}
+        title={`GST, ${P.label}`}
+        sub={`GST goes by the calendar ${cycle === 'quarterly' ? 'quarter' : 'month'}: ${fmtDate(P.start)} to ${fmtDate(P.end)}. The lists below are for the CA.`}
         actions={
           <>
-            <Select aria-label="GST period" className="w-44" value={P.key} onChange={(x) => setKey(x.target.value)} options={periods.map((x) => [x.key, x.label])} />
+            <Select aria-label="GST month" className="w-44" value={P.key} onChange={(x) => setKey(x.target.value)} options={periods.map((x) => [x.key, x.label])} />
             <Button variant="secondary" icon={DownloadIcon} onClick={b.gstr1}>
               GSTR-1 (CSV)
             </Button>
@@ -249,24 +250,32 @@ export function GstPage() {
           </>
         }
       />
+      <Card title={`GST to pay for ${P.label}: ${inr(_)}`} sub="GST is the government’s tax on what you earn from a sale">
+        <ul className="grid gap-x-8 gap-y-2 text-[13.5px] sm:grid-cols-2">
+          <li><b>GST on our profit</b> (“margin”): the profit has 18% GST inside it, profit × 18 ÷ 118. It is on almost every bill, also on Normal bills.</li>
+          <li><b>GST on the full price</b>: 18% is put on top of the price and the dealer pays it. You only pass it on.</li>
+          <li><b>CGST + SGST</b>: the two halves of the GST for a buyer in Kerala. <b>IGST</b>: the same amount in one line for a buyer in another state.</li>
+          <li><b>GSTR-1, GSTR-3B</b>: the two forms the CA files every month. <b>HSN</b>: the government’s code for the kind of goods.</li>
+        </ul>
+      </Card>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat
           label="Bills with GST counted"
           value={l.length}
-          sub={`${l.filter((e) => e.b2b).length} B2B · ${l.filter((e) => !e.b2b).length} B2C`}
+          sub={`${l.filter((e) => e.b2b).length} to GST dealers (B2B), ${l.filter((e) => !e.b2b).length} to others (B2C)`}
         />
-        <Stat label="Taxable value" value={inr(u(l, 'taxable'))} tone="ok" />
-        <Stat label="Output tax (after notes)" value={inr(_)} tone="warn" />
+        <Stat label="Amount the GST is counted on" value={inr(u(l, 'taxable'))} tone="ok" />
+        <Stat label="GST to pay" value={inr(_)} tone="warn" />
         <Stat
           label="Normal bills"
           value={inr(h)}
-          sub={`${s.length} bill(s) · GST on margin ${inr(normalTax)}`}
+          sub={`${s.length} bills, GST on the profit ${inr(normalTax)}`}
           tone="muted"
         />
         <Stat
-          label="All sales (one book)"
+          label="All sales"
           value={inr(u(a, (t) => e.saleTotal(t)))}
-          sub={`${a.length} documents`}
+          sub={`${a.length} bills`}
           tone="brand"
           className="col-span-2 lg:col-span-1"
         />
@@ -277,7 +286,7 @@ export function GstPage() {
         items={[
           ['summary', 'GSTR-3B summary'],
           ['gstr1', 'GSTR-1 detail', l.length],
-          ['cdn', 'Credit / debit notes', d.length],
+          ['cdn', 'Price changes and returns', d.length],
           ['hsn', 'HSN summary', p.length],
           ['docs', 'Documents issued', docsIssued.length],
           ['registers', 'Registers'],
@@ -440,12 +449,12 @@ export function GstPage() {
           </Card>
         )}
         {r === 'cdn' && (
-          <Card title="Credit / debit notes this period">
+          <Card title="Credit and debit notes" sub="Price changes and goods that came back">
             <DataTable
             exportName="credit-debit-notes"
               rows={d}
               onRow={(x) => openRef(x.id)}
-              empty="No notes this period"
+              empty="No notes in this month"
               columns={[
                 {
                   key: 'id',
@@ -492,7 +501,7 @@ export function GstPage() {
             exportName="hsn-summary"
               rows={p}
               rowKey={(e) => e.hsn}
-              empty="No taxable sales this period"
+              empty="No sales in this month"
               columns={[
                 {
                   key: 'h',
@@ -537,12 +546,12 @@ export function GstPage() {
           </Card>
         )}
         {r === 'docs' && (
-          <Card title="Documents issued (Table 13)" sub="Number series used in this period — also the cancelled numbers">
+          <Card title="Documents issued (Table 13)" sub="Bill numbers used, the cancelled ones too">
             <DataTable
             exportName="documents-issued"
               rows={docsIssued}
               onRow={(x) => openRef(x.to, x.from)}
-              empty="No documents in this period"
+              empty="No bills in this month"
               columns={[
                 { key: 'id', label: 'Series', mobile: 'title', render: (x) => <b>{x.id}</b> },
                 { key: 'f', label: 'From', mobile: 'sub', render: (x) => x.from },
@@ -635,7 +644,7 @@ export function GstPage() {
             </Card>
           </div>
         )}
-        <Callout tone="info" title="One legal book — no hidden mode">
+        <Callout tone="info" title="One legal book, no hidden mode">
           Every GST bill and Normal bill is numbered in sequence and visible to the owner, the accountant
           and any auditor. The tax filter at the top is only a labelled view; it never removes anything from
           totals or returns.

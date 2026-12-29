@@ -34,7 +34,7 @@ import {
   Tabs,
   cx,
 } from '../components/ui.jsx';
-import { can, seesCost } from '../lib/access.js';
+import { can, canAdd, seesCost } from '../lib/access.js';
 import { alive, locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
 import { ScanButton } from '../components/scan.jsx';
@@ -223,7 +223,8 @@ function UnitDetail({ id, onClose, onSend }) {
       )}
       <DefList
         rows={[
-          ['Category · HSN', `${s.cat} · ${s.hsn}`],
+          ['Kind', s.cat],
+          ['HSN (goods code on GST bills)', s.hsn],
           ['Condition', s.cond],
           ...(s.tempId ? [['Temporary number before', `${s.tempId}${s.serialAdded ? ` · serial added by ${s.serialAdded.by}` : ''}`]] : []),
           ...(seesCost(user)
@@ -238,7 +239,7 @@ function UnitDetail({ id, onClose, onSend }) {
           ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
           ...(s.warrantyTill ? [['Warranty till', fmtDate(s.warrantyTill)]] : []),
           ['SKU', s.sku || '—'],
-          ['Bought in period', r.pName(r.pOf(r.P(s.pb)))],
+          ['Bought in', r.pName(r.pOf(r.P(s.pb)))],
           ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
           ['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`],
           ['Handled by', r.staffName(c.staff)],
@@ -247,7 +248,7 @@ function UnitDetail({ id, onClose, onSend }) {
             'At dealer',
             `${r.C(s.dealer).name} since ${fmtDate(s.sentOn)}${s.challan ? ` · ${s.challan}` : ''}`,
           ],
-          l && ['Sold', `${l.id} · ${fmtDate(l.date)} · ${r.C(l.contact).name}`],
+          l && ['Sold', `${r.billNo(l.id)} · ${fmtDate(l.date)} · ${r.C(l.contact).name}`],
         ]}
       />
       <div className="mt-4 flex flex-wrap gap-2">
@@ -280,7 +281,7 @@ export function StockPage() {
   let i = useNavigate();
   let [a, o] = useFilterParam('in_stock');
   let [s, c] = useState('');
-  let [l, u] = useState('');
+  let [l, u] = useState(() => new URLSearchParams(window.location.search).get('cat') || '');
   let [d, f] = useState('');
   let [p, m] = useState('');
   let [h, g] = useState(null);
@@ -342,7 +343,7 @@ export function StockPage() {
     <>
       <PageHeader
         title="Stock room"
-        sub="Every unit, by SKU and serial / IMEI. Value = agreed purchase price."
+        sub={`Every item with its serial number or IMEI${seesCost(user) ? ', at purchase price' : ''}`}
         actions={
           <>
             <Button
@@ -385,7 +386,7 @@ export function StockPage() {
             >
               Excel, all details
             </Button>
-            {can(user, 'purchases', 'own') && (
+            {canAdd(user, 'purchases') && (
               <Button icon={PlusIcon} onClick={() => i('/purchases?new=1')}>
                 Purchase
               </Button>
@@ -393,7 +394,7 @@ export function StockPage() {
           </>
         }
       />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-7">
         {CATEGORIES.map((t) => {
           let n = C.filter((e) => e.cat === t.key);
           let R = w[t.key] || BoxesIcon;
@@ -500,7 +501,7 @@ export function StockPage() {
                 label: 'Item',
                 mobile: 'title',
                 render: (t) => (
-                  <div>
+                  <div className="md:min-w-[150px]">
                     <b>{e.uname(t)}</b>
                     <div className="font-mono text-[11px] text-muted">
                       {t.sku}
@@ -537,7 +538,7 @@ export function StockPage() {
                 render: (t) => {
                   let n = e.P(t.pb);
                   return (
-                    <div>
+                    <div className="md:min-w-[90px]">
                       <span>{e.C(n.contact).name}</span>
                       <div className="text-[11.5px] text-muted">
                         {'by '}

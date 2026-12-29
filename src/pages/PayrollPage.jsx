@@ -5,7 +5,10 @@ import { FileButtons } from '../components/capture.jsx';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PeriodChip, PeriodTag, Segmented, Select, Sheet, Stat, cx } from '../components/ui.jsx';
-import { can, isAdmin, isOwnOnly, teamsOf } from '../lib/access.js';
+import { useNavigate, useSearchParams } from 'react-router';
+import { EntryDate } from '../components/entry.jsx';
+import { salaryPaid } from '../lib/salary.js';
+import { can, canAdd, isAdmin, isOwnOnly, teamsOf } from '../lib/access.js';
 import { addAdvance, approveSalaries, checkSalaryRows, importSalaries, payAllSalaries, paySalary, reopenSalary, saveSalarySheet, saveStaff, setAttendance } from '../lib/actions.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { openAccounts, accountLabel } from '../lib/money.js';
@@ -91,7 +94,7 @@ function StaffForm({ staff, onClose }) {
           <Field label="Name" required className="col-span-2">
             <Input value={f.name} onChange={(e) => set({ name: e.target.value })} />
           </Field>
-          <Field label="Mobile" required>
+          <Field label="Mobile" hint="Can be added later">
             <Input inputMode="numeric" value={f.phone} onChange={(e) => set({ phone: e.target.value.replace(/\D/g, '').slice(0, 10) })} />
           </Field>
           <Field label="Role">
@@ -112,9 +115,9 @@ function StaffForm({ staff, onClose }) {
           {num('basic', 'Basic')}
           {num('allow', 'Allowance')}
           <b className="col-span-2 mt-1 text-[13px]">Incentive</b>
-          {num('target', 'Units to buy first', 'No incentive for these')}
-          {num('rate', '₹ for each unit above that')}
-          {num('profitPct', '% of the profit on their units')}
+          {num('target', 'Target: items to buy', 'The incentive starts above it')}
+          {num('rate', '₹ for each item above the target')}
+          {num('profitPct', '% of the profit on their items')}
           {num('bonus', 'Fixed bonus every month')}
         </section>
         <section className="grid grid-cols-2 gap-3">
@@ -169,10 +172,10 @@ function StaffForm({ staff, onClose }) {
   );
 }
 
-function AdvanceForm({ onClose }) {
+function AdvanceForm({ onClose, staff }) {
   let { act, S, c, user } = useStore();
   let [i, a] = useState({
-    staff: c.activeStaff()[0]?.id,
+    staff: staff || '',
     amount: '',
     date: TODAY,
     ...startVia(S, user, 'expense'),
@@ -180,6 +183,12 @@ function AdvanceForm({ onClose }) {
     note: '',
   });
   let o = c.pDate(i.date);
+  let who = c.byId(S.staff, i.staff);
+  let line = who && c.payrollLine(who, i.periodOverride || o);
+  // what is still to pay of this month's salary, before this advance
+  let left = line && !line.inactive ? line.balance : 0;
+  let over = who ? Math.max(0, (+i.amount || 0) - left) : 0;
+  let dues = line?.owes || line?.carryOut || 0;
   return (
     <Sheet
       open
@@ -217,7 +226,7 @@ function AdvanceForm({ onClose }) {
                 staff: e.target.value,
               })
             }
-            options={c.activeStaff().map((e) => [e.id, e.name])}
+            options={[['', 'Choose staff'], ...c.activeStaff().filter((e) => !e.left || e.left >= TODAY).map((e) => [e.id, e.name])]}
           />
         </Field>
         <Field label="Amount">
@@ -233,21 +242,10 @@ function AdvanceForm({ onClose }) {
             autoFocus
           />
         </Field>
-        <Field label="Date">
-          <Input
-            type="date"
-            value={i.date}
-            onChange={(e) =>
-              a({
-                ...i,
-                date: e.target.value,
-              })
-            }
-          />
-        </Field>
+        <EntryDate value={i.date} onChange={(date) => a({ ...i, date })} />
         <AccountField label="Paid from" use="expense" acct={i.acct} mode={i.mode} onChange={(v) => a({ ...i, ...v })} />
         <Field
-          label="Deduct in period"
+          label="Taken off in"
           className="col-span-2"
           hint={`Normally ${periodName(o)} (from the date). Choose another period to move it — e.g. advance on the 4th, deduct next month.`}
         >
@@ -280,13 +278,77 @@ function AdvanceForm({ onClose }) {
           />
         </Field>
       </div>
-      <Hint>
-        If advances are more than the salary, the extra is carried forward and deducted next period
-        automatically.
-      </Hint>
+      <div className="mt-3 grid gap-3">
+        {who && (
+          <p className="rounded-xl bg-surface2 px-3.5 py-2.5 text-[13.5px]">
+            Salary still to pay to {who.name} this month: <b className="num">{inr(left)}</b>
+            {dues > 0.5 && <b className="block text-neg">Owes {inr(dues)} already</b>}
+          </p>
+        )}
+        {over > 0.5 && (
+          <Callout tone="warn" title="More than the salary still to pay this month">
+            {inr(over)} will be taken off the next salary.
+          </Callout>
+        )}
+        <Hint>An advance is a part of the salary. It is not counted again as an expense.</Hint>
+      </div>
     </Sheet>
   );
 }
+/** Salary day of one person in one step: the month is closed for them and the rest of the salary is paid. */
+function SalaryPaidSheet({ line, onClose }) {
+  const { S, act, user } = useStore();
+  const [f, setF] = useState({ date: TODAY, ...startVia(S, user, 'salary') });
+  const rest = Math.max(0, line.net - line.paid);
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Salary paid: ${line.st.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={() => act((s) => salaryPaid(s, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Salary paid', ref: line.st.name, detail: `${line.p} · ${inr(line.earned)} · paid now ${inr(rest)}` }, `Salary of ${line.st.name} closed for ${periodName(line.p)}`) && onClose()}>
+            {rest > 0.5 ? `Pay ${inr(rest)}` : 'Close the month'}
+          </Button>
+        </>
+      }
+    >
+      <ul className="mb-4 divide-y divide-line rounded-xl border border-line text-[14px]">
+        {[
+          [`Salary of ${periodName(line.p)}`, line.gross],
+          line.leaveDed > 0 && ['Leave and absent days', -line.leaveDed],
+          line.minus > 0 && [line.minusNote || 'Taken off', -line.minus],
+          line.deduct > 0 && ['Advances already given', -line.deduct],
+          line.paid > 0 && ['Paid before', -line.paid],
+        ]
+          .filter(Boolean)
+          .map(([k, v]) => (
+            <li key={k} className="flex justify-between gap-3 px-3.5 py-2.5">
+              <span>{k}</span>
+              <b className="num">{v < 0 ? `− ${inr(-v)}` : inr(v)}</b>
+            </li>
+          ))}
+        <li className="flex items-baseline justify-between gap-3 bg-surface2 px-3.5 py-3 font-bold">
+          <span>To pay now</span>
+          <span className="num font-display text-[18px]">{inr(rest)}</span>
+        </li>
+      </ul>
+      {line.carryOut > 0.5 && (
+        <Callout tone="warn" title={`Owes ${inr(line.carryOut)}`}>
+          The advances are more than the salary. It is taken off the next salary first.
+        </Callout>
+      )}
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
+        {rest > 0.5 && <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />}
+      </div>
+    </Sheet>
+  );
+}
+
 function PaySalaryDialog({ line, onClose }) {
   const { S, act, c, user } = useStore();
   const [f, setF] = useState({ amount: Math.round(line.balance), date: TODAY, ...startVia(S, user, 'salary') });
@@ -314,9 +376,7 @@ function PaySalaryDialog({ line, onClose }) {
         <Field label="Amount" required hint="A part payment is fine">
           <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} autoFocus />
         </Field>
-        <Field label="Date" required>
-          <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
-        </Field>
+        <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
         <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
       </div>
       {to && (to.upi || to.account) && (
@@ -355,9 +415,7 @@ function PayAllSheet({ lines, period, onClose }) {
       <div className="grid gap-3">
         <div className="grid grid-cols-2 gap-3">
           <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} hint={`Now in it: ${inr(have)}`} />
-          <Field label="Date" required className="col-span-2">
-            <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
-          </Field>
+          <EntryDate className="col-span-2" value={f.date} onChange={(date) => setF({ ...f, date })} />
         </div>
         {total > have + 0.5 && <Callout tone="warn">That is {inr(total - have)} more than this account has. Choose another account or untick somebody.</Callout>}
         <ul className="divide-y divide-line rounded-xl border border-line">
@@ -537,7 +595,7 @@ function AttendanceCard({ lines, month }) {
   }, [month]);
   const leaveOn = (staff, date) => (S.leaves || []).filter((l) => l.staff === staff && l.date === date).reduce((a, l) => a + (+l.days || 0), 0);
   return (
-    <Card title="Attendance" sub="Everyone is present. Tap a day: half day → leave → present again." icon={CalendarCheckIcon}>
+    <Card title="Leave by hand" sub="Until the check in counts: everyone is present. Tap a day: half day, leave, present again." icon={CalendarCheckIcon}>
       <div ref={box} className="scroll-thin relative overflow-x-auto rounded-xl border border-line">
         <table className="border-collapse text-center text-[12px]">
           <thead>
@@ -754,9 +812,11 @@ function ExcelSalaries({ period: first, onClose }) {
 
 export function PayrollPage() {
   const { S, c, user, month, act } = useStore();
+  const nav = useNavigate();
+  const [params, setParams] = useSearchParams();
   const [open, setOpen] = useState(null); // { what, line | staff }
   const own = isOwnOnly(user, 'payroll');
-  const full = can(user, 'payroll', 'full');
+  const full = canAdd(user, 'payroll');
   const admin = isAdmin(user);
   const lines = c.payroll(month).filter((l) => !own || l.st.id === user.staffId);
   const future = month > c.curPeriod();
@@ -768,11 +828,21 @@ export function PayrollPage() {
   const toPay = lines.filter((l) => l.state === 'approved' && l.balance > 0.5);
   const approve = (list) => act((s) => approveSalaries(s, { period: month, staff: list.map((l) => l.st.id) }, user), { action: 'Approved salaries', ref: month, detail: list.map((l) => `${l.st.name} ${inr(l.net)}`).join(' · ') }, list.length === 1 ? `${list[0].st.name}'s salary approved` : `${list.length} salaries approved`);
   const show = (what, x) => setOpen({ what, ...x });
+  // links from other pages: /payroll?staff=<id> opens that person's account, ?new=1 a new advance
+  const wanted = params.get('staff');
+  const fresh = params.get('new');
+  useEffect(() => {
+    if (!wanted && !fresh) return;
+    const st = wanted && S.staff.find((x) => x.id === wanted);
+    if (st && (!own || st.id === user.staffId)) setOpen({ what: 'ledger', staff: st });
+    else if (fresh && full) setOpen({ what: 'advance' });
+    setParams({}, { replace: true });
+  }, [wanted, fresh]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <PageHeader
-        title={`Payroll · ${periodName(month)}`}
-        sub={`${fmtDate(range.start)} to ${fmtDate(range.end)}. Draft → approved → paid.`}
+        title={own ? 'My salary' : `Payroll, ${periodName(month)}`}
+        sub={`${fmtDate(range.start)} to ${fmtDate(range.end)}. ${own ? 'Salary, advances and what is still to come' : 'On salary day press “Salary paid”: the advances are taken off and the rest is paid.'}`}
         actions={
           full && (
             <>
@@ -834,14 +904,14 @@ export function PayrollPage() {
             rowKey={(l) => l.st.id}
             onRow={(l) => show('slip', { line: l })}
             empty="No staff on payroll in this month. Press “Add staff”."
-            hide={[!sum('plus') && !sum('minus') && 'o', !sum('paid') && 'acc'].filter(Boolean)}
+            hide={[!sum('leaveDed') && 'lv', !sum('inc') && 'inc', !sum('plus') && !sum('minus') && 'o', !sum('paid') && 'acc'].filter(Boolean)}
             columns={[
-              { key: 'n', label: 'Staff', mobile: 'title', render: (l) => (<span className="flex items-center gap-2.5"><StaffPhoto staff={l.st} size="h-9 w-9" /><span><b className="block">{l.st.name}</b><span className="block text-[11.5px] font-normal text-muted">{l.st.designation}</span></span></span>) },
-              { key: 'd', label: 'Present · leave', num: true, mobile: 'sub', render: (l) => `${l.present} of ${l.workDays} · ${l.leaveDays} leave` },
+              { key: 'n', label: 'Staff', mobile: 'title', render: (l) => (<span className="flex items-center gap-2.5"><StaffPhoto staff={l.st} size="h-9 w-9" /><span><b className="block">{l.st.name}</b><span className="block text-[12px] font-normal text-muted">{l.st.designation}</span></span></span>) },
+              { key: 'd', label: 'Present · leave', num: true, mobile: 'sub', render: (l) => [`${l.present} of ${l.workDays}`, l.leaveDays && `${l.leaveDays} leave`, l.absent && `${l.absent} absent`, l.lateHalf && `${l.lateHalf} half`].filter(Boolean).join(' · ') },
               { key: 'b', label: 'Salary', num: true, render: (l) => inr(l.sal.basic + l.sal.allow + (l.sal.other || 0)) },
               { key: 'lv', label: 'Leave deduction', num: true, render: (l) => (l.leaveDed ? <span className="text-neg">−{inr(l.leaveDed)}</span> : '—') },
               { key: 'inc', label: 'Incentive', num: true, render: (l) => (l.inc ? <span className="text-pos">+{inr(l.inc)}</span> : '—') },
-              { key: 'ad', label: 'Advance', num: true, render: (l) => (l.deduct ? <span className="text-neg" title={l.carryOut ? `${inr(l.carryOut)} goes to next month` : ''}>−{inr(l.deduct)}{l.carryOut ? ' *' : ''}</span> : '—') },
+              { key: 'ad', label: 'Advance', num: true, render: (l) => (l.deduct || l.carryOut ? <span className="text-neg">{l.deduct > 0 && `−${inr(l.deduct)}`}{l.carryOut > 0.5 && <b className="block text-[12px]">Owes {inr(l.carryOut)}</b>}</span> : '—') },
               { key: 'o', label: 'Other', num: true, render: (l) => (l.plus - l.minus ? <span title={[l.plusNote, l.minusNote].filter(Boolean).join(' · ')}>{inr(l.plus - l.minus)}</span> : '—') },
               { key: 'net', label: 'Net pay', num: true, mobile: 'amount', render: (l) => <b>{inr(l.net)}</b> },
               { key: 'acc', label: 'Paid from', render: (l) => [...new Set((S.salPay || []).filter((p) => p.staff === l.st.id && p.period === month).map((p) => c.acctOf(p)))].join(', ') || '—' },
@@ -854,14 +924,19 @@ export function PayrollPage() {
                     {full && l.state !== 'approved' && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={PencilIcon} aria-label="Change this salary" onClick={() => show('row', { line: l })} />}
                     <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={ScrollTextIcon} aria-label="Staff ledger" onClick={() => show('ledger', { staff: l.st })} />
                     {full && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={UserIcon} aria-label="Staff profile" onClick={() => show('staff', { staff: l.st })} />}
-                    {admin && !future && l.state !== 'approved' && (
-                      <Button size="sm" onClick={() => approve([l])}>
-                        Approve
+                    {admin && !future && l.earned > 0 && (l.state !== 'approved' || l.balance > 0.5) && (
+                      <Button size="sm" variant="ok" onClick={() => show('paid', { line: l })}>
+                        Salary paid
                       </Button>
                     )}
-                    {full && l.state === 'approved' && l.balance > 0.5 && (
+                    {full && !admin && l.state === 'approved' && l.balance > 0.5 && (
                       <Button size="sm" variant="ok" onClick={() => show('pay', { line: l })}>
                         Pay
+                      </Button>
+                    )}
+                    {full && l.state === 'approved' && l.balance > 0.5 && admin && (
+                      <Button size="sm" variant="ghost" onClick={() => show('pay', { line: l })}>
+                        Pay a part
                       </Button>
                     )}
                   </div>
@@ -871,15 +946,21 @@ export function PayrollPage() {
             foot={['Total', '', inr(lines.reduce((a, l) => a + l.sal.basic + l.sal.allow + (l.sal.other || 0), 0)), inr(sum('leaveDed')), inr(sum('inc')), inr(sum('deduct')), inr(sum('plus') - sum('minus')), inr(sum('net')), '', '', '']}
             footMobile={`Net ${inr(sum('net'))} · paid ${inr(sum('paid'))}`}
           />
-          <Hint className="mt-3">{admin ? 'Approve fixes the figures. After that, later purchases, leave or advances count in the next month.' : 'An admin approves the salaries, then they can be paid.'} {lines.some((l) => l.carryOut) && '* the rest of the advance goes to next month.'}</Hint>
+          <Hint className="mt-3">{admin ? 'Approve fixes the figures. After that, later purchases, leave or advances count in the next month.' : 'An admin approves the salaries, then they can be paid.'} {lines.some((l) => l.carryOut > 0.5) && '“Owes” is taken off the next salary first.'}</Hint>
         </Card>
       )}
-      {full && !early && lines.length > 0 && !future && <AttendanceCard lines={lines} month={month} />}
+      {full && !early && lines.length > 0 && !future && (
+        <Callout tone="info" title="Attendance" action={<Button size="sm" variant="secondary" onClick={() => nav('/attendance')}>Open attendance</Button>}>
+          Leave, absent days and half days come from the page Attendance.
+        </Callout>
+      )}
+      {full && !early && lines.length > 0 && !future && !S.settings.attendance?.countFrom && <AttendanceCard lines={lines} month={month} />}
       {!own && <AdvancesList onOpen={(staff) => show('ledger', { staff })} />}
       {full && <AllStaff onOpen={(staff) => show('staff', { staff })} onLedger={(staff) => show('ledger', { staff })} />}
       {open?.what === 'advance' && <AdvanceForm onClose={() => setOpen(null)} />}
       {open?.what === 'staff' && <StaffForm staff={open.staff} onClose={() => setOpen(null)} />}
       {open?.what === 'row' && <SheetRowForm line={open.line} onClose={() => setOpen(null)} />}
+      {open?.what === 'paid' && <SalaryPaidSheet line={lines.find((l) => l.st.id === open.line.st.id) || open.line} onClose={() => setOpen(null)} />}
       {open?.what === 'pay' && <PaySalaryDialog line={open.line} onClose={() => setOpen(null)} />}
       {open?.what === 'payall' && <PayAllSheet lines={toPay} period={month} onClose={() => setOpen(null)} />}
       {open?.what === 'ledger' && <StaffLedger staff={open.staff} onClose={() => setOpen(null)} />}
@@ -928,14 +1009,14 @@ function AdvancesList({ onOpen }) {
     .filter((e) => c.pOf(e) === month || c.pDate(e.date) === month)
     .sort((e, t) => t.date.localeCompare(e.date));
   return (
-    <Card title="Advances in this period" sub="Advance moved to another period shows ✎ on its period chip">
+    <Card title="Advances of this month" sub="They are taken off the salary">
       <DataTable
             exportName={`advances-${month}`}
         dense
         rows={r}
         onRow={(e) => onOpen(S.staff.find((x) => x.id === e.staff))}
         pick={del.pick}
-        empty="No advances in this period"
+        empty="No advances in this month"
         columns={[
           {
             key: 'd',

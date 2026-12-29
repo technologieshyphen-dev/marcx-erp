@@ -1,4 +1,5 @@
 // Money accounts: choosing one on a form, the "Money now" card, the account list in Settings.
+import { EntryDate } from './entry.jsx';
 import { ArrowLeftRightIcon, ArrowRightIcon, BanknoteIcon, CheckCircle2Icon, LandmarkIcon, PencilIcon, PlusIcon, SmartphoneIcon, TriangleAlertIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -300,9 +301,7 @@ export function TransferSheet({ onClose, from }) {
           <Field label="To" required>
             <Select value={f.to} onChange={(e) => set({ to: e.target.value })} options={opts} />
           </Field>
-          <Field label="Date" required>
-            <Input type="date" max={TODAY} value={f.date} onChange={(e) => set({ date: e.target.value })} />
-          </Field>
+          <EntryDate value={f.date} onChange={(date) => set({ date })} />
           <Field label="Reference">
             <Input value={f.ref} onChange={(e) => set({ ref: e.target.value })} placeholder="UTR / slip no" />
           </Field>

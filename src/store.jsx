@@ -13,6 +13,7 @@ import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
 import { createEmptyData } from './lib/setup.js';
 import { ApiError, api, setServerMode, setSettle, tokenStore } from './sync/client.js';
+import { dateProblem, isLive, needsApproval, olderEntries, stampNew } from './lib/live.js';
 import { diffState } from './sync/diff.js';
 import { hasShifts, renameState } from './sync/renumber.js';
 import { DATA_VERSION } from './lib/migrate.js';
@@ -425,8 +426,19 @@ export function StoreProvider({ children }) {
       const next = structuredClone(stateRef.current);
       try {
         const result = mutate(next);
+        const actor = next.users.find((u) => u.id === sessionId);
+        const was = stateRef.current;
+        stampNew(was, next, actor);
+        // "Live": the same rules the server has, so that the answer comes at once
+        if (isLive(was.settings) && isLive(next.settings)) {
+          for (const o of diffState(was, next).ops) {
+            const why = o.op === 'create' ? dateProblem(was.settings, actor, o.collection, o.record) : o.op === 'update' ? needsApproval(o.collection, was[o.collection].find((x) => x.id === o.id), o.record) : '';
+            if (why) throw new Error(why);
+          }
+          const older = olderEntries(was, next);
+          if (older.length) next.audit.unshift({ id: uid('L'), at: new Date().toISOString(), user: actor?.name || '', action: 'Entered an older date', ref: `${older.length} ${older.length === 1 ? 'entry' : 'entries'}`, detail: older.slice(0, 20).join(', ') });
+        }
         if (audit) {
-          const actor = next.users.find((u) => u.id === sessionId);
           next.audit.unshift({
             id: uid('L'),
             at: new Date().toISOString(),

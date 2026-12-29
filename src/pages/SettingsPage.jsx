@@ -23,7 +23,11 @@ import {
   Segmented,
   Select,
   Toggle,
+  cx,
 } from '../components/ui.jsx';
+import { BillNumberCard, BottomPagesCard, HolidayCard, LiveCard, OfficeTimesCard, ReportSettingsCard, VisibilityCard } from '../components/settings.jsx';
+import { isAdmin } from '../lib/access.js';
+import { isLive } from '../lib/live.js';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
 import { StartRealCard } from '../components/realStart.jsx';
 import { MoneyAccountsCard } from '../components/money.jsx';
@@ -34,7 +38,8 @@ import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 export function SettingsPage() {
-  let { S, act, toast, health, mode } = useStore();
+  let { S, act, toast, health, mode, user } = useStore();
+  const admin = isAdmin(user);
   useEffect(() => {
     const at = window.location.hash.slice(1);
     if (at) setTimeout(() => document.getElementById(at)?.scrollIntoView({ behavior: 'smooth' }), 300);
@@ -51,14 +56,11 @@ export function SettingsPage() {
       setFixing(false);
     }
   };
-  let [i, a] = useState({
-    ...S.settings,
-  });
-  let c = (e) =>
-    a((t) => ({
-      ...t,
-      ...e,
-    }));
+  // Only the changed boxes are saved, so this page never puts back an older value of another setting.
+  let [patch, setPatch] = useState({});
+  let i = { ...S.settings, ...patch };
+  let c = (e) => setPatch((t) => ({ ...t, ...e }));
+  let changed = Object.keys(patch).length > 0;
   let l = (e, t, n, r = 'text') => (
     <Field label={t} hint={n}>
       <Input
@@ -72,44 +74,35 @@ export function SettingsPage() {
       />
     </Field>
   );
-  return (
-    <>
-      <PageHeader
-        title="Settings"
-        sub="Entered once, used everywhere — documents, alerts and calculations."
-        actions={
-          <Button
-            icon={SaveIcon}
-            onClick={() =>
-              act(
-                (e) => saveSettings(e, i),
-                {
-                  action: 'Changed settings',
-                },
-                'Settings saved'
-              )
-            }
-          >
-            Save settings
-          </Button>
-        }
-      />
-      <StartRealCard />
-      <div id="money" className="scroll-mt-36 sm:scroll-mt-24">
-        <MoneyAccountsCard />
-      </div>
-      <StorageCard />
-      <PeriodRulesCard />
-      <ResetDemoCard Card={Card} />
-      <div id="company" className="grid scroll-mt-36 gap-5 sm:scroll-mt-24 xl:grid-cols-2">
-        <Card title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
+  // One page for everything that can be set. A new setting is one more card in this list.
+  const SECTIONS = [
+    { id: 'live', label: 'Live & approvals', show: admin, cards: [<LiveCard key="live" />] },
+    { id: 'reports', label: 'Month & reports', wide: true, cards: [<ReportSettingsCard key="rep" />, <PeriodRulesCard key="rule" />] },
+    { id: 'bills', label: 'Bills', cards: [<BillNumberCard key="no" />,
+          <Card key="sell" title="Selling and GST" sub="Rules for every sale" icon={CalculatorIcon}>
+            <div className="grid grid-cols-2 gap-3">
+              {l('minProfit', 'Minimum profit per item ₹', 'A sale with less needs a reason and an approval', 'number')}
+              {l('retypeAbove', 'Type the amount again from ₹', 'Receipts read from a screenshot', 'number')}
+              {l('ewayAbove', 'E-way bill reminder above ₹', 'Goods sent in one lot', 'number')}
+              <Field label="GST returns" hint="How often the CA files them">
+                <Select value={i.gstCycle || 'monthly'} onChange={(e) => c({ gstCycle: e.target.value })} options={[['monthly', 'Every calendar month'], ['quarterly', 'Every 3 months']]} />
+              </Field>
+              {l('kycAbove', 'Seller ID needed for purchases above ₹', '0 = every purchase · a reason is needed to skip it', 'number')}
+            </div>
+          </Card>,
+    ] },
+    { id: 'attendance', label: 'Staff & leave', cards: [<OfficeTimesCard key="office" />, <HolidayCard key="hol" />, <VisibilityCard key="see" />] },
+    { id: 'accounts', label: 'Money accounts', wide: true, cards: [<MoneyAccountsCard key="money" />] },
+    { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
+    { id: 'company', label: 'Company', cards: [
+        <Card key="company" title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
           <div className="grid gap-3 sm:grid-cols-2">
             {l('company', 'Legal name')}
             {l('brand', 'Brand / short name')}
             {l('phone', 'Phone')}
             {l('cin', 'CIN')}
             <div className="sm:col-span-2">{l('address', 'Address')}</div>
-            <Field label="Company GSTIN" required hint={i.gstin ? '15 characters · prints on every document' : 'Needed before the first GST bill'}>
+            <Field label="GST number of the company" required hint={i.gstin ? 'Printed on every bill' : 'Needed before the first GST bill'}>
               <Input
                 value={i.gstin}
                 onChange={(e) =>
@@ -137,9 +130,8 @@ export function SettingsPage() {
             <div className="sm:col-span-2">{l('bank', 'Bank details (on invoices)')}</div>
             {l('upi', 'UPI ID')}
           </div>
-        </Card>
-        <div className="flex flex-col gap-5">
-          <Card title="Calculations" icon={CalculatorIcon}>
+        </Card>,
+          <Card key="calc" title="Calculations" icon={CalculatorIcon}>
             <div className="flex flex-col gap-3">
               <Field
                 label="Cost basis for profit"
@@ -160,8 +152,8 @@ export function SettingsPage() {
               </Field>
               {l(
                 'paidLeave',
-                'Paid leave days per period',
-                'Leave above this is deducted (basic + allowance ÷ 30 per day)',
+                'Paid leave days a month',
+                'More leave than this is taken off: salary ÷ 30 for each day',
                 'number'
               )}
               <div className="grid gap-3 sm:grid-cols-2">
@@ -172,22 +164,10 @@ export function SettingsPage() {
               </div>
               {l('openingDate', 'Books start on', 'Opening balances are entered in Money accounts above', 'date')}
             </div>
-          </Card>
-          <Card title="Selling & GST" sub="Rules for every sale" icon={CalculatorIcon}>
-            <div className="grid grid-cols-2 gap-3">
-              {l('minProfit', 'Minimum profit per unit ₹', 'Below cost + this: reason and approval', 'number')}
-              {l('retypeAbove', 'Type the amount again from ₹', 'Receipts read from a screenshot', 'number')}
-              {l('ewayAbove', 'E-way bill reminder above ₹', 'Goods sent in one lot', 'number')}
-              <Field label="Normal bill number series" hint="Ask your CA before changing it">
-                <Select value={i.normalSeries || 'BOS'} onChange={(e) => c({ normalSeries: e.target.value })} options={[['BOS', 'BOS/ (as now)'], ['NB', 'NB/ – Normal bill'], ['CM', 'CM/ – Cash memo'], ['SB', 'SB/ – Sale bill']]} />
-              </Field>
-              <Field label="GST returns" hint="As the CA files them">
-                <Select value={i.gstCycle || 'monthly'} onChange={(e) => c({ gstCycle: e.target.value })} options={[['monthly', 'Every calendar month'], ['quarterly', 'Every quarter (QRMP)']]} />
-              </Field>
-              {l('kycAbove', 'Seller ID needed for purchases above ₹', '0 = every purchase · a reason is needed to skip it', 'number')}
-            </div>
-          </Card>
-          <Card title="Alert thresholds" icon={BellRingIcon}>
+          </Card>,
+    ] },
+    { id: 'limits', label: 'Reminders', wide: true, cards: [
+          <Card key="alerts" title="When to remind" icon={BellRingIcon}>
             <div className="grid grid-cols-2 gap-3">
               {l('minCash', 'Low cash below ₹', '', 'number')}
               {l('stockDays', 'In stock longer than (days)', '', 'number')}
@@ -205,24 +185,10 @@ export function SettingsPage() {
                 />
               </Field>
             </div>
-          </Card>
-          <Card title="Claude (AI) connection" icon={ShieldCheckIcon}>
-            <div className="flex flex-col gap-2 text-[13px]">
-              <p>
-                Work by chat: “add purchase: Daikin 1 ton 3 star from Anil Thrissur ₹25,800 cash”, “what does this dealer still owe?”, “export this month&apos;s sales”.
-              </p>
-              <ol className="list-decimal pl-5 text-muted">
-                <li>In Claude: Settings → Connectors → Add custom connector.</li>
-                <li>
-                  Paste this URL: <b className="select-all font-mono text-ink">{window.location.origin}/api/mcp</b>
-                </li>
-                <li>Sign in with your MARCX login. Claude can do only what your role can do.</li>
-              </ol>
-              <Hint>Everything Claude enters waits as a draft (Approvals → Confirm & post) or a proforma. The audit log marks it “via Claude”.</Hint>
-            </div>
-          </Card>
-          <div id="security" className="scroll-mt-36 sm:scroll-mt-24">
-          <Card title="Security" icon={ShieldCheckIcon}>
+          </Card>,
+    ] },
+    { id: 'security', label: 'Security', cards: [
+          <Card key="sec" title="Security" icon={ShieldCheckIcon}>
             <div className="flex flex-col gap-3">
               {mailOff && (
                 <Callout
@@ -266,10 +232,58 @@ export function SettingsPage() {
                 an e-mailed code and wait 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
             </div>
-          </Card>
-          </div>
+          </Card>,
+          <Card key="ai" title="Claude (AI) connection" icon={ShieldCheckIcon}>
+            <div className="flex flex-col gap-2 text-[13px]">
+              <p>
+                Work by chat: “add purchase: Daikin 1 ton 3 star from Anil Thrissur ₹25,800 cash”, “what does this dealer still owe?”, “export this month&apos;s sales”.
+              </p>
+              <ol className="list-decimal pl-5 text-muted">
+                <li>In Claude: Settings → Connectors → Add custom connector.</li>
+                <li>
+                  Paste this URL: <b className="select-all font-mono text-ink">{window.location.origin}/api/mcp</b>
+                </li>
+                <li>Sign in with your MARCX login. Claude can do only what your role can do.</li>
+              </ol>
+              <Hint>Everything Claude enters waits as a draft (Approvals → Confirm & post) or a proforma. The audit log marks it “via Claude”.</Hint>
+            </div>
+          </Card>,
+    ] },
+    { id: 'drive', label: 'Google Drive', wide: true, cards: [<StorageCard key="drive" />, !isLive(S.settings) && <ResetDemoCard key="reset" Card={Card} />] },
+  ].filter((x) => x.show !== false);
+  const save = () => act((e) => saveSettings(e, patch), { action: 'Changed settings', detail: Object.keys(patch).join(', ') }, 'Settings saved') && setPatch({});
+  const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  return (
+    <>
+      <PageHeader
+        title="Settings"
+        sub="Everything that can be set, on one page"
+      />
+      <nav aria-label="Parts of the settings" className="scroll-thin sticky top-16 z-20 -mx-4 flex gap-2 overflow-x-auto bg-bg/95 px-4 py-2 sm:mx-0 sm:px-0">
+        {SECTIONS.map((x) => (
+          <button key={x.id} type="button" onClick={() => jump(x.id)} className="min-h-10 shrink-0 whitespace-nowrap rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold hover:border-brand/40 hover:text-brand">
+            {x.label}
+          </button>
+        ))}
+      </nav>
+      {!isLive(S.settings) && <StartRealCard />}
+      {SECTIONS.map((x) => (
+        <section key={x.id} id={x.id} aria-label={x.label} className="scroll-mt-36">
+          <h2 className="mb-3 font-display text-[18px] font-bold">{x.label}</h2>
+          <div className={cx('grid items-start gap-5', !x.wide && 'xl:grid-cols-2')}>{x.cards}</div>
+        </section>
+      ))}
+      {changed && (
+        <div className="fixed inset-x-0 bottom-20 z-30 mx-auto flex w-fit items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3 shadow-lift lg:bottom-6">
+          <span className="text-[13.5px] font-semibold">Not saved yet</span>
+          <Button size="sm" variant="ghost" onClick={() => setPatch({})}>
+            Undo
+          </Button>
+          <Button size="sm" icon={SaveIcon} onClick={save}>
+            Save settings
+          </Button>
         </div>
-      </div>
+      )}
     </>
   );
 }
@@ -303,8 +317,8 @@ function PeriodRulesCard() {
   let c = shiftPeriod(t.curPeriod(), 1);
   return (
     <Card
-      title="Accounting period (salary cycle)"
-      sub="Salary is paid on the 5th. Month = 6th → 5th, named after the month it starts in. Dates use India time."
+      title="Month start day"
+      sub="The month runs from the 6th to the 5th and has the name of the month it starts in. Salary is paid on the last day."
       icon={CalendarRangeIcon}
     >
       <div className="grid gap-5 xl:grid-cols-[1.1fr_1fr]">
@@ -364,7 +378,7 @@ function PeriodRulesCard() {
                         act(
                           (t) => removePeriodRule(t, e.from),
                           {
-                            action: 'Removed future period rule',
+                            action: 'Removed a future month start day',
                             detail: e.from,
                           },
                           'Rule removed'
@@ -413,10 +427,10 @@ function PeriodRulesCard() {
                   act(
                     (e) => addPeriodRule(e, i),
                     {
-                      action: 'Added period rule',
+                      action: 'Changed the month start day',
                       detail: `${i.from} start day ${i.startDay}`,
                     },
-                    'Period rule saved'
+                    'Saved'
                   ) &&
                   a({
                     from: '',
@@ -429,14 +443,13 @@ function PeriodRulesCard() {
               </Button>
             </div>
             <Hint className="mt-2">
-              Only today or later. Past periods and their totals never move — only the grouping of future
-              dates changes.
+              Only from today on. Months that are over never change.
             </Hint>
           </div>
         </div>
         <div>
           <div className="mb-2 text-[12px] font-bold uppercase tracking-[0.1em] text-muted">
-            Check: date → period{o ? ' (with your new rule)' : ''}
+            Which day belongs to which month{o ? ' (with your new rule)' : ''}
           </div>
           <ul className="divide-y divide-line rounded-xl border border-line text-[13px]">
             {s.map((e) => {

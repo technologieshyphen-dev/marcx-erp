@@ -5,11 +5,12 @@
 import { createEngine } from '../src/lib/engine.js';
 import { buildSheets } from '../src/lib/exportAll.js';
 import { indiaDate } from '../src/lib/format.js';
+import { closeAttendance } from '../src/lib/attendance.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { binFiles, emptyOldBin } from '../src/lib/remove.js';
 import { periodOf, periodRange, shiftPeriod } from '../src/lib/periods.js';
 import { buildWorkbook, sheetsWorkbook } from './excel.js';
-import { DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
+import { BACKUPS, DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
 import { mailAvailable, sendMail } from './mail.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -44,6 +45,7 @@ export const addBackupEntry = (r, entry) => updateSystem(r, (s) => (s.backups = 
 export async function runBackup(r, kind, { period, by = 'System' } = {}) {
   const at = new Date().toISOString();
   const day = indiaDate();
+  // "golive": the copy made at the moment the real work begins. It is kept for good.
   const entry = { id: `${kind}-${kind === 'monthly' ? period : day}-${Date.now().toString(36)}`, kind, period: kind === 'monthly' ? period : day, at, by, ok: false, size: 0, files: [] };
   try {
     const { state, rev } = await r.loadState();
@@ -57,6 +59,12 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
         { id: b.id, name: `MARCX-${period}.json.zip`, size: zip.length },
         { id: a.id, name: `MARCX-${period}.xlsx`, size: xlsx.length },
       ];
+    } else if (kind === 'golive') {
+      const zip = await zipJson(`MARCX-before-live-${day}.json`, state, rev);
+      const xlsx = await buildWorkbook(state, { company: state.settings?.company, rev });
+      const a = await r.storage.putTo(BACKUPS, { name: `MARCX before Live ${day}.json.zip`, key: `golive:${day}`, content: zip, mime: 'application/zip' });
+      const b = await r.storage.putTo(BACKUPS, { name: `MARCX before Live ${day}.xlsx`, key: `golive-xlsx:${day}`, content: xlsx, mime: XLSX });
+      entry.files = [{ id: a.id, name: `MARCX before Live ${day}.json.zip`, size: zip.length }, { id: b.id, name: `MARCX before Live ${day}.xlsx`, size: xlsx.length }];
     } else {
       const zip = await zipJson(`MARCX-${day}.json`, state, rev);
       const a = await r.storage.putTo(DAILY, { name: `MARCX-${day}.json.zip`, key: `daily:${day}`, content: zip, mime: 'application/zip' });
@@ -81,7 +89,8 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
       list = list.filter((b) => !old.includes(b));
     }
     // the trial entries from before the real start are never dropped from the list
-    s.backups = [...list.filter((b) => b.kind !== 'start').slice(0, 199), ...list.filter((b) => b.kind === 'start')];
+    const keep = (b) => ['start', 'golive'].includes(b.kind);
+    s.backups = [...list.filter((b) => !keep(b)).slice(0, 199), ...list.filter(keep)];
   });
   for (const b of old) for (const f of b.files || []) await r.storage.trash(f.id).catch(() => null);
   return entry;
@@ -206,7 +215,7 @@ export async function writeRegisters(r, state, period, changed = null) {
 }
 
 /** The nightly job. Safe to call again: each part runs once a day / month. */
-export async function dailyJob(r, { force = false } = {}) {
+export async function dailyJob(r, { force = false, url = '' } = {}) {
   const day = indiaDate();
   const sys = await readSystem(r);
   const done = { day };
@@ -221,6 +230,11 @@ export async function dailyJob(r, { force = false } = {}) {
     done.monthly = (await runBackup(r, 'monthly', { period: last })).ok;
     await writeRegisters(r, state, last).catch((e) => console.error('[registers]', e.message));
   }
+  // Who forgot to check out yesterday is checked out at closing time.
+  if ((state.attendance || []).some((a) => a.in && !a.out && a.date < day)) done.checkedOut = await r.mutate('System', (s) => closeAttendance(s)).catch((e) => (console.error('[attendance]', e.message), 0));
+  const { reportIfDue } = await import('./reports.js');
+  const rep = await reportIfDue(r, { url }).catch((e) => ({ ok: false, error: e.message }));
+  if (rep) done.report = rep.ok ? rep.period : rep.error;
   const st = await storageStatus(r, { fresh: true }).catch((e) => ({ error: e.message }));
   let warned = false;
   if (!st.error && sys.warnedOn !== day) warned = await warnAdmins(r, state, st).catch(() => false);
@@ -246,6 +260,9 @@ export async function dailyJob(r, { force = false } = {}) {
 export async function systemAlerts(r) {
   const [st, s] = await Promise.all([storageStatus(r), readSystem(r)]);
   const alerts = [];
+  const { reportAlerts } = await import('./reports.js');
+  const { state } = await r.loadState();
+  alerts.push(...reportAlerts(s, state));
   const used = `${human(st.used)} of ${human(st.limit)} used`;
   if (st.level === 'yellow') alerts.push({ lvl: 'warn', t: `Google Drive ${st.pct}% full`, d: `${used}${st.monthsLeft != null ? ` · full in about ${st.monthsLeft} months` : ''}`, go: '/settings#storage' });
   if (st.level === 'red') alerts.push({ lvl: 'crit', t: `Google Drive ${st.pct}% full — act now`, d: `${used}. At 98% new photos and PDFs stop.`, go: '/settings#storage' });

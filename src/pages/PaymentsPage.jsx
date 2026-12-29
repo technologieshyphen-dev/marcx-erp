@@ -1,4 +1,4 @@
-import { docName, isOpenDoc } from '../lib/actions.js';
+import { isOpenDoc } from '../lib/actions.js';
 import { ArrowDownLeftIcon, ArrowUpRightIcon, PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -21,6 +21,7 @@ export function PaymentsPage() {
   let [o, s] = useState('');
   let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
   let acctName = (x) => e.acctOf(x);
+  let paidFor = (x) => e.paidFor(x);
   let l = (t) => e.C(t.contact || (e.SL(t.doc) || e.P(t.doc))?.contact);
   let u = c.filter(
     (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, acctName(e), e.ref, e.utr, String(e.amount)])
@@ -93,7 +94,7 @@ export function PaymentsPage() {
                 label: 'Against',
                 render: (e) => (
                   <span>
-                    <span className="text-brand">{docName(e.doc) || 'Advance'}</span>
+                    <span className="text-brand">{paidFor(e)}</span>
                     {TYPE[e.type] && <span className="block text-[11.5px] text-muted">{TYPE[e.type]}</span>}
                     {e.status === 'cancelled' && <Badge tone="muted">Void · {e.cancelReason}</Badge>}
                   </span>

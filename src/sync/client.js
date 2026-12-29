@@ -112,6 +112,11 @@ export const api = {
   /** The same screenshot read by Google Drive. It must never hold up the form, so it gets 14 seconds. */
   ocr: async (blob) => request('POST', '/ocr', { body: { data: await toBase64(blob) }, timeout: 14000 }),
   docType: (id, payload) => request('POST', `/documents/${encodeURIComponent(id)}/type`, { body: payload, timeout: 60000 }),
+  attendance: (action) => request('POST', '/attendance', { body: { action }, timeout: 40000 }),
+  saveOpening: (payload) => request('POST', '/opening', { body: payload, timeout: 90000 }),
+  live: (payload) => request('POST', '/live', { body: payload, timeout: 110000 }),
+  reports: () => request('GET', '/reports', { timeout: 30000 }),
+  saveReport: (period) => request('POST', '/reports', { body: { period }, timeout: 110000 }),
   sendCode: (purpose) => request('POST', '/codes', { body: { purpose }, timeout: 60000 }),
   remove: (payload) => request('POST', '/remove', { body: payload, timeout: 90000 }),
   restoreBin: (id) => request('POST', `/bin/${encodeURIComponent(id)}/restore`, { body: {}, timeout: 90000 }),
@@ -265,6 +270,14 @@ async function openBlob(path) {
   }
   const name = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || '';
   return { blob: await res.blob(), name };
+}
+
+/** A file the server makes from what is asked (month reports). → { blob, name } */
+export async function requestFile(path, body) {
+  await settle?.();
+  const res = await fetch(`/api${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenStore.get()}` }, body: JSON.stringify(body) });
+  if (!res.ok) throw new ApiError((await res.json().catch(() => ({}))).error || 'The file could not be made', res.status);
+  return { blob: await res.blob(), name: (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || '' };
 }
 
 /** A saved file → { blob, name }. `download`: written to the audit log as a download when it is an ID file. */

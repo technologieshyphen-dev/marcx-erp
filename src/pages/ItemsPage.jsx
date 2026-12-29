@@ -88,7 +88,7 @@ function ItemForm({ item, onClose }) {
                 cat: e.target.value,
               })
             }
-            options={CATEGORIES.map((e) => [e.key, `${e.label} · HSN ${e.hsn}`])}
+            options={CATEGORIES.map((e) => [e.key, e.label])}
           />
         </Field>
         <Field
@@ -443,7 +443,7 @@ export function ItemsPage() {
                 },
                 {
                   key: 'h',
-                  label: 'HSN',
+                  label: 'HSN (goods code)',
                   render: (e) => <span className="num">{e.hsn}</span>,
                 },
                 {

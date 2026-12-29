@@ -116,7 +116,7 @@ export function StartList() {
   const steps = [
     ['Money Master sheet or opening balances', 'Bring in the sheet, or type what there was on the first day', (S.accounts || []).some((a) => a.sheet) || (S.capital || []).some((x) => x.opening) || (S.contacts || []).some((k) => +k.opening), '/sheet'],
     ['Company address and phone', 'Printed on every bill', !!(s.address && s.phone), '/settings#company'],
-    ['Company GSTIN', 'GST bills cannot be made without it', !!s.gstin, '/settings#company'],
+    ['GST number of the company', 'GST bills cannot be made without it', !!s.gstin, '/settings#company'],
     ['Money in hand', 'Opening balance of cash and of each bank account', (S.accounts || []).filter((a) => a.kind !== 'upi' && !a.closed).every((a) => a.counted), '/settings#money'],
     ['Staff and December salaries', 'Staff profiles, then December 2026 once from the Excel sheet', (S.salarySheets || []).length > 0 || (S.salPay || []).length > 0, '/payroll'],
     ['Logins for partners and staff', 'Each person with their own role', active > 1, '/users'],

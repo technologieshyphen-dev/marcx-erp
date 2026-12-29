@@ -8,6 +8,7 @@
 // given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
 import crypto from 'node:crypto';
 import { isAdmin } from '../src/lib/access.js';
+import { ENTRIES } from '../src/lib/live.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { diffState } from '../src/sync/diff.js';
 import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
@@ -96,6 +97,8 @@ function mergeRecord(collection, existing, op) {
   return out;
 }
 
+/** The browser's time of an entry when it is about right, else the server's. */
+const near = (at) => (at && Math.abs(Date.parse(at) - Date.now()) < 15 * 60_000 ? at : new Date().toISOString());
 const refKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export class Repo {
@@ -320,13 +323,15 @@ export class Repo {
         for (const op of byCollection.get(name)) {
           const existing = at.get(op.id) || null;
           if (op.op === 'create' && existing) {
-            if (same(existing, op.record)) continue; // the same record again
+            if (same({ ...existing, enteredAt: '', enteredBy: '' }, { ...op.record, enteredAt: '', enteredBy: '' })) continue; // the same record again
             if (isAdmin(user) && !metaPatch?.nWas) op.op = 'update';
             else throw conflict(`${op.id} already exists — the latest copy is loaded, please try again.`);
           }
           if (op.op === 'update' && !existing && op.was) throw conflict(`${op.id} is no longer there. The latest copy is loaded.`);
           if (op.op === 'update' && existing) op.record = mergeRecord(name, existing, op);
-          authorizeOp(user, op, existing);
+          authorizeOp(user, op, existing, { settings: meta.settings || {}, batch: ops });
+          // Who entered it and when comes from the login, not from what the browser says.
+          if (op.op === 'create' && ENTRIES[name]) Object.assign(op.record, { enteredBy: user.id, enteredAt: near(op.record.enteredAt) });
           if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
           // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
           if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
@@ -388,6 +393,9 @@ export class Repo {
       throw httpError(403, 'Investor logins are read-only');
     }
     if (out.settings) {
+      const base = patch.settingsWas || meta.settings || {};
+      for (const k of ['live', 'openingFinal']) if (!same(base[k], out.settings[k]) && !(k === 'openingFinal' && !base[k] && user.role === 'owner')) throw httpError(403, '“Live” and the final opening position are changed on their own page only');
+      for (const k of ['importUntil', 'approvalMail', 'saleNo']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
       authorizeSettings(user, meta.settings || {}, out.settings);
       const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.

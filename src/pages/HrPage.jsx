@@ -20,7 +20,10 @@ import {
 } from '../components/ui.jsx';
 import { can, isOwnOnly } from '../lib/access.js';
 import { addLeave, addLetter, deleteLeave } from '../lib/actions.js';
-import { LEAVE_TYPES } from '../lib/constants.js';
+import { leaveBalance, leaveOk, leaveTypes } from '../lib/attendance.js';
+import { MyLeave } from '../components/attendance.jsx';
+import { HolidayCard } from '../components/settings.jsx';
+import { LeaveRequests } from './AttendancePage.jsx';
 import { TODAY, amountInWords, fmtDate, inr, waLink } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
@@ -180,8 +183,8 @@ export function HrPage() {
   return (
     <>
       <PageHeader
-        title="Leave & HR letters"
-        sub={`Leave counts in the salary period of its date. ${y} paid day(s) per period; extra days are deducted at (basic + allowance) ÷ 30.`}
+        title={s ? 'My leave' : 'Leave and letters'}
+        sub={s ? 'Ask for leave and see the holidays' : `Paid leave is not taken off the salary. ${leaveTypes(S.settings).some((t) => t.days !== '' && t.days != null) ? 'The days a year are in Settings.' : `${y} paid day a month; more days are taken off.`}`}
         actions={
           c && (
             <>
@@ -222,15 +225,19 @@ export function HrPage() {
         onChange={o}
         items={[
           ['leave', 'Leave', g.length],
+          ['holidays', 'Holidays'],
           ['letters', 'Letters', _.length],
           ['staff', 'Staff'],
         ]}
       />
-      {a === 'leave' && (
+      {a === 'holidays' && <HolidayCard readOnly={!['owner', 'admin'].includes(user.role)} />}
+      {a === 'leave' && s && <MyLeave />}
+      {a === 'leave' && !s && (
         <>
+          <LeaveRequests />
           <PeriodChip />
           <div className="grid gap-5 lg:grid-cols-[1fr_1.4fr]">
-            <Card title={`Leave summary · ${periodShort(month)}`} icon={CalendarDaysIcon}>
+            <Card title={`Leave in ${periodShort(month)}`} sub="And what is left this year" icon={CalendarDaysIcon}>
               <ul className="divide-y divide-line">
                 {l.map((e) => {
                   let n = t.payrollLine(e, month);
@@ -242,8 +249,8 @@ export function HrPage() {
                           '—'
                         ) : (
                           <>
-                            {n.leaveDays || 0}
-                            {' day(s)'}
+                            {leaveBalance(S, e.id).filter((b) => b.left != null).map((b) => <span key={b.id} className="mr-3">{b.name}: {b.left} left</span>)}
+                            {`${n.leaveDays || 0} ${n.leaveDays === 1 ? 'day' : 'days'}`}
                             {n.leaveDed ? (
                               <span className="ml-2 font-semibold text-neg">−{inr(n.leaveDed)}</span>
                             ) : (
@@ -261,7 +268,7 @@ export function HrPage() {
               <DataTable
             exportName="leave"
                 rows={g}
-                empty="No leave in this period"
+                empty="No leave in this month"
                 columns={[
                   {
                     key: 'd',
@@ -285,7 +292,7 @@ export function HrPage() {
                     mobile: 'badge',
                     render: (e) => (
                       <Badge tone={e.type === 'Unpaid' ? 'neg' : e.type === 'Sick' ? 'warn' : 'brand'}>
-                        {e.type}
+                        {e.type}{leaveOk(e) ? '' : e.status === 'asked' ? ', waiting' : e.status === 'rejected' ? ', rejected' : ', taken back'}
                       </Badge>
                     ),
                   },
@@ -468,7 +475,7 @@ export function HrPage() {
                     type: e.target.value,
                   })
                 }
-                options={LEAVE_TYPES}
+                options={leaveTypes(S.settings).map((t) => [t.id, t.name])}
               />
             </Field>
             <Field label="Date" hint={`Counts in ${periodName(t.pDate(u.date))}`}>

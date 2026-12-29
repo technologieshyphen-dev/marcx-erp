@@ -11,9 +11,24 @@ export const CAPITAL_KINDS = {
   profit_credit: { label: 'Profit share credited', sign: 1, cash: null },
   loss_debit: { label: 'Loss share debited', sign: -1, cash: null },
   profit_paid: { label: 'Profit paid out', sign: -1, cash: 'out' },
+  // from one capital account to another: no cash moves, the two entries belong together (`pair`)
+  moved_in: { label: 'Moved in from another account', sign: 1, cash: null },
+  moved_out: { label: 'Moved to another account', sign: -1, cash: null },
 };
 /** Kinds that change the capital used for capital-days (credited profit is not capital until it is left in). */
-const CAPITAL_ONLY = new Set(['introduced', 'withdrawn', 'drawings']);
+const CAPITAL_ONLY = new Set(['introduced', 'withdrawn', 'drawings', 'moved_in', 'moved_out']);
+/** Money really put in and taken out. Profit only written to an account (credited, debited) is not in it. */
+const POSTED = new Set(['profit_credit', 'loss_debit']);
+
+/** The four kinds of capital account. Only partners share the final profit; only outside investors get a share of their own. */
+export const GROUPS = {
+  partner: { label: 'Partners', one: 'Partner', hint: 'They share the final profit by %' },
+  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get their agreed % of the profit made with their money' },
+  separate: { label: 'Separate accounts', one: 'Separate account', hint: 'Can be taken back any time. No profit share' },
+  company: { label: 'Company money', one: 'Company money', hint: 'Belongs to the company. No profit share' },
+};
+/** Rates an outside investor can have. */
+export const INVESTOR_RATES = [12, 13, 14, 16, 18];
 
 const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : x), 0);
 const addDays = (d, n) => {
@@ -27,10 +42,37 @@ const addDays = (d, n) => {
  * @param {object} api engine functions already built (monthPL, months, pRange, curPeriod, …)
  */
 export function attachCapital(e, api) {
+  const NOW = () => e.asOf || TODAY;
   const entries = () => (e.capital || []).filter((x) => x.status !== 'cancelled');
   const people = () => e.investors || [];
   const partners = () => people().filter((p) => p.kind === 'partner');
   const investors = () => people().filter((p) => p.kind !== 'partner');
+  const plain = (n) => String(n || '').toLowerCase().split('(')[0].trim();
+  /** Which partner this account is a part of ("Momi card" → Momi), or ''. */
+  const ownerOf = (p) => (p.kind === 'partner' ? '' : p.of !== undefined ? p.of : p.group ? '' : partners().find((q) => plain(p.name) === `${plain(q.name)} card`)?.id || '');
+  /** partner · investor · separate · company. Chosen by the owner; until then it is read from the name. */
+  const groupOf = (p) => (p.kind === 'partner' || ownerOf(p) ? 'partner' : p.group || (/\bcompany\b|\bkuri\b/i.test(p.name) ? 'company' : /^extra\b/i.test(p.name) ? 'separate' : 'investor'));
+  /** The account itself and the accounts that belong to it. */
+  const withParts = (id) => [id, ...people().filter((p) => ownerOf(p) === id).map((p) => p.id)];
+  const outside = () => people().filter((p) => groupOf(p) === 'investor');
+  /** Money put in less money taken out (withdrawals, drawings, profit paid), without profit that is only credited. */
+  const putIn = (ids) => sum(entries().filter((x) => (!ids || ids.includes(x.who)) && !POSTED.has(x.kind)), signed);
+  /** Each group with its accounts; a partner's own part-accounts are counted with the partner. */
+  const capitalGroups = () => {
+    const rows = people()
+      .filter((p) => !ownerOf(p))
+      .map((p) => {
+        const ids = withParts(p.id);
+        return { p, group: groupOf(p), ids, parts: ids.slice(1).map((id) => ({ p: person(id), putIn: putIn([id]), balance: balance(id) })), putIn: putIn(ids), balance: sum(ids, (id) => balance(id)) };
+      });
+    const list = Object.entries(GROUPS).map(([id, g]) => {
+      const mine = rows.filter((r) => r.group === id);
+      return { id, ...g, rows: mine, putIn: sum(mine, (r) => r.putIn), balance: sum(mine, (r) => r.balance) };
+    });
+    // entries without a name (the office manager's copy of the book)
+    const noName = putIn() - sum(list, (g) => g.putIn);
+    return { list, putIn: putIn(), balance: sum(list, (g) => g.balance), noName };
+  };
   const person = (id) => people().find((p) => p.id === id) || { id, name: '—', kind: 'investor', terms: [] };
   const signed = (x) => (CAPITAL_KINDS[x.kind]?.sign || 0) * (+x.amount || 0);
 
@@ -50,10 +92,11 @@ export function attachCapital(e, api) {
   const balance = (who, upto = '9999-12-31') => sum(entries().filter((x) => x.who === who && x.date <= upto), signed);
   const capitalOn = (who, date) => sum(entries().filter((x) => x.who === who && CAPITAL_ONLY.has(x.kind) && x.date <= date), signed);
 
-  /** Running statement for one partner / investor. */
+  /** Running statement for one account, or for several accounts of one person together. */
   function ledger(who, from = '', to = '9999-12-31') {
+    const ids = Array.isArray(who) ? who : [who];
     const all = entries()
-      .filter((x) => x.who === who)
+      .filter((x) => ids.includes(x.who))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     let bal = sum(all.filter((x) => x.date < from), signed);
     const opening = bal;
@@ -77,10 +120,10 @@ export function attachCapital(e, api) {
     };
   }
 
-  /** capital × days for one person in a period, with the steps shown on screen. */
+  /** capital × days for one person in a period (or { start, end }), with the steps shown on screen. */
   function capitalDays(who, period) {
-    const { start, end } = api.pRange(period);
-    const stop = end < TODAY || period < api.curPeriod() ? end : TODAY < start ? start : TODAY;
+    const { start, end } = typeof period === 'string' ? api.pRange(period) : period;
+    const stop = end < NOW() ? end : NOW() < start ? start : NOW();
     const changes = [...new Set(entries().filter((x) => x.who === who && CAPITAL_ONLY.has(x.kind) && x.date > start && x.date <= stop).map((x) => x.date))].sort();
     const steps = [];
     let at = start;
@@ -112,7 +155,11 @@ export function attachCapital(e, api) {
     const invRows = investors()
       .map((p) => {
         const t = termsAt(p, period);
-        if (!t) return { p, terms: null, share: 0, how: 'No profit share agreed for this month' };
+        if (!t) return { p, terms: null, share: 0, how: 'No profit share agreed for this month', parts: [] };
+        if (t.method === 'items') {
+          const parts = api.sharesOf(p.id, period);
+          return { p, terms: t, share: sum(parts, (x) => x.share), how: parts.length === 1 ? parts[0].how : `${parts.length} weeks, see the working`, parts };
+        }
         let share = 0;
         let how = '';
         if (t.method === 'pct_profit') {
@@ -123,9 +170,9 @@ export function attachCapital(e, api) {
           share = net > 0 ? (net * part * t.pct) / 100 : 0;
           how = `${t.pct}% × net profit × capital-days ${Math.round(capDays[p.id].total).toLocaleString('en-IN')} ÷ ${Math.round(poolCapDays).toLocaleString('en-IN')} (${(part * 100).toFixed(2)}% of the pool)`;
         }
-        return { p, terms: t, share: Math.round(share), how };
+        return { p, terms: t, share: Math.round(share), how, parts: [] };
       })
-      .filter((r) => r.terms || balance(r.p.id) !== 0);
+      .filter((r) => r.terms || (groupOf(r.p) === 'investor' && balance(r.p.id) !== 0));
     const investorTotal = sum(invRows, (r) => r.share);
     const partnersProfit = net - investorTotal;
     const split = splitAt(period);
@@ -138,9 +185,18 @@ export function attachCapital(e, api) {
       return { p, pct, share, drawings, balance: balance(p.id, end) };
     });
     const closing = (e.closings || []).find((c) => c.id === period);
+    // A closed month keeps the shares it was closed with, and shows what is paid of them.
+    if (closing?.status === 'closed')
+      partnerRows.forEach((r) => {
+        r.share = closing.figures?.shares?.[r.p.id] ?? r.share;
+        r.paid = sum(entries().filter((x) => x.kind === 'profit_paid' && x.who === r.p.id && x.forMonth === period), (x) => +x.amount);
+        r.toPay = Math.max(0, r.share - r.paid);
+      });
     return {
       period,
       pl,
+      gross: pl.gross,
+      expenses: pl.sexp + pl.opex + pl.sal - pl.oinc,
       expensesByCat: Object.entries(cats).sort((a, b) => b[1] - a[1]),
       turnover: pl.turnover,
       cogs: pl.costs,
@@ -200,8 +256,7 @@ export function attachCapital(e, api) {
     const advancesReceived = overpaid + sum(e.pay.filter((p) => p.kind === 'in' && !p.doc && !p.type), (p) => p.amount);
     const credit = sum(e.credits || [], (c) => c.amount - sum(c.returns || [], (r) => r.amount));
     const kuri = sum((e.expenses || []).filter((x) => x.exclude), (x) => x.amount);
-    const months = api.months();
-    const plAll = months.map((m) => api.monthPL(m));
+    const plAll = api.bookMonths().map((m) => api.monthPL(m));
     const salaryCost = sum(plAll, (m) => m.sal);
     const salaryPaid = sum(e.salPay || [], (x) => x.amount) + sum(e.advances || [], (x) => x.amount);
     // Advances given before the books began are part of the opening position, not a debt of ours.
@@ -258,8 +313,11 @@ export function attachCapital(e, api) {
       partnersCap,
       investorsCap,
       retained,
+      opening,
+      profitAll,
+      parts: { cash, bank, stock, paidNotReceived, receivables, sellerOwes, credit, salaryAhead: Math.max(0, -salaryDue), kuri, payables, advancesReceived, salaryDue: Math.max(0, salaryDue), gstCollected: api.gstCollectedDue() },
     };
   }
 
-  return { partners, investors, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
+  return { partners, investors, outside, groupOf, ownerOf, withParts, putIn, capitalGroups, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
 }

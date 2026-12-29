@@ -26,6 +26,11 @@ const isoDate = (e) =>
   new Date(e.getTime() - e.getTimezoneOffset() * 60000 /* 6e4 */).toISOString().slice(0, 10);
 /** Today's date in India (the company's place), wherever the phone or server is. */
 export const indiaDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+/** The hour (0–23) and the time "10:42" in India. */
+export const indiaTime = (d = new Date()) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(d).replace(/^24/, '00');
+export const indiaHour = (d = new Date()) => +indiaTime(d).slice(0, 2);
+/** "10:42" → "10:42 am" */
+export const clock = (t) => (t ? `${((+t.slice(0, 2) + 11) % 12) + 1}:${t.slice(3, 5)} ${+t.slice(0, 2) < 12 ? 'am' : 'pm'}` : '');
 // `TODAY` follows the clock: a page left open overnight and a long-running server both move to the new day.
 export let TODAY = indiaDate();
 export const refreshToday = () => (TODAY = indiaDate());

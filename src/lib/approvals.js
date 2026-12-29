@@ -2,9 +2,11 @@
 // The request stores the action and its arguments; on approval the admin's browser runs it,
 // so the change is applied with admin rights and both steps are in the audit log.
 import * as A from './actions.js';
-import { TODAY, nextDocNo } from './format.js';
-import { MONEY_RECORDS, moveToAccount } from './money.js';
+import { TODAY, fmtDate, inr, nextDocNo } from './format.js';
+import { attendanceId, correctAttendance } from './attendance.js';
+import { MONEY_RECORDS, moveToAccount, saveAccount } from './money.js';
 import { removeMany } from './remove.js';
+import { moveAdvances } from './salary.js';
 
 export const APPROVER_ROLES = ['owner', 'admin'];
 export const isApprover = (u) => !!u && u.active !== false && APPROVER_ROLES.includes(u.role);
@@ -37,6 +39,13 @@ export const REQUESTS = {
   voidJob: { label: 'Void repair job card', run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
   editReceipt: { label: 'Correct a receipt', run: (s, a) => A.editReceipt(s, a), target: (a) => ['receipts', a.id] },
   convertNote: { label: 'Credit note → sales return', run: (s, a) => A.convertNoteToReturn(s, a), target: (a) => ['notes', a.id] },
+  expenseToDrawing: { label: 'Expense → partner drawing', run: (s, a) => A.expenseToDrawing(s, a), target: (a) => ['expenses', a.id] },
+  setFund: { label: 'Paid from investor money', run: (s, a) => A.setFund(s, a), target: (a) => ['purchases', a.id] },
+  reopenShare: { label: 'Open a closed investor period again', run: (s, a) => A.reopenShare(s, a), target: (a) => ['shares', a.id] },
+  editCredit: { label: 'Edit credit', run: (s, a) => A.editCredit(s, a), target: (a) => ['credits', a.id] },
+  moveAdvances: { label: 'Move salary advances into Payroll', run: (s, a) => moveAdvances(s, a, { name: a.approvedBy || '' }), target: () => null },
+  correctAttendance: { label: 'Correct attendance', run: (s, a) => correctAttendance(s, a, { name: a.askedBy || a.approvedBy || '' }), target: (a) => ['attendance', attendanceId(a.staff, a.date)] },
+  accountOpening: { label: 'Opening balance of an account', run: (s, a) => saveAccount(s, a.account), target: (a) => ['accounts', a.account.id] },
   saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
   deleteRecord: { label: 'Delete a record', run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
   // Runs on the server only (POST /changes/decide): the browser is never allowed to take records out of the book.
@@ -106,3 +115,41 @@ export function withdrawChange(state, { id }, user) {
 
 export const pendingChanges = (state, user) =>
   (state.changes || []).filter((r) => r.status === 'pending' && (isApprover(user) || r.by === user?.id));
+
+// ---- what a request changes, in words (e-mail and Approvals page) ---------------------------------------------------
+const FIELD = {
+  amount: 'Amount', date: 'Date', cat: 'Category', desc: 'Description', mode: 'Paid by', acct: 'Account', remarks: 'Remarks', remark: 'Remark', note: 'Note', notes: 'Notes', total: 'Total', staff: 'Bought by', contact: 'Name', status: 'Status', reason: 'Reason text',
+  utr: 'Bank / UPI number', payer: 'Paid by', app: 'App', who: 'Person', kind: 'Type', tax: 'Bill type', price: 'Price', serial: 'Serial number', cond: 'Condition', in: 'Check in', out: 'Check out', mark: 'Marked as', to: 'Given to', fund: 'Investor money', opening: 'Opening balance', openingDate: 'Counted on', name: 'Name', refundMode: 'Refund', from: 'From', invoice: 'Bill',
+};
+const SKIP = new Set(['id', 'history', 'by', 'enteredBy', 'enteredAt', 'cancelReason', 'movedTo', 'alloc', 'lines', 'conds', 'range', 'team', 'read', 'checkedBy', 'gstPart', 'units', 'remarkPrint', 'updatedAt', 'replacedBy', 'share', 'entry', 'items']);
+/** [{ field, was, now }] — what the record says now and what it would say after the approval. */
+export function changeLines(r, state) {
+  const { before, after, args = {} } = r;
+  const name = (list, id) => (state?.[list] || []).find((x) => x.id === id)?.name || id;
+  const show = (k, v) => {
+    if (v === '' || v == null) return 'nothing';
+    if (k === 'acct') return name('accounts', v);
+    if (k === 'staff') return name('staff', v);
+    if (k === 'contact') return name('contacts', v);
+    if (k === 'who') return name('investors', v);
+    if (k === 'fund') return (v || []).map((x) => `${name('investors', x.who)} ${inr(x.amount)}`).join(', ') || 'nothing';
+    if (['amount', 'total', 'price', 'opening'].includes(k)) return inr(+v);
+    if (['date', 'openingDate'].includes(k)) return fmtDate(v);
+    return typeof v === 'object' ? 'changed' : String(v).slice(0, 120);
+  };
+  const out = [];
+  if (before && after)
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (SKIP.has(k) || JSON.stringify(before[k] ?? '') === JSON.stringify(after[k] ?? '')) continue;
+      out.push({ field: FIELD[k] || k, was: show(k, before[k]), now: k === 'status' && after[k] === 'cancelled' ? 'Cancelled' : show(k, after[k]) });
+    }
+  // prices and serial numbers of a purchase bill are on its units
+  for (const l of args.lines || []) {
+    const u = (state?.units || []).find((x) => x.id === l.unit);
+    if (!u) continue;
+    if (l.price != null && +l.price !== +u.price) out.push({ field: `Price of ${u.brand} ${u.model}`, was: inr(u.price), now: inr(+l.price) });
+    if (l.serial && l.serial !== u.serial) out.push({ field: `Serial of ${u.brand} ${u.model}`, was: u.serial, now: l.serial });
+  }
+  if (r.action === 'expenseToDrawing') out.push({ field: 'Becomes', was: 'Expense', now: `Partner drawing of ${name('investors', args.who)}` });
+  return out;
+}

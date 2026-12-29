@@ -70,7 +70,7 @@ test('3: a full credit note entered by mistake becomes a sales return: unit in s
   A.createNote(s, { kind: 'credit', invoice: inv, amount: 42000, reason: 'Returned', purpose: 'price' });
   assert.equal(createEngine(s).saleProfit(createEngine(s).SL(inv)), -35000); // the state Hawas saw
   const [wrong] = A.wrongCreditNotes(s);
-  assert.ok(createEngine(s).alerts().some((a) => /still "sold"/.test(a.t)));
+  assert.ok(createEngine(s).alerts().some((a) => /still “sold”/.test(a.t)));
   const sr = A.convertNoteToReturn(s, { id: wrong.id, reason: 'Goods came back' });
   assert.match(sr, /^SR\//);
   const c = createEngine(s);

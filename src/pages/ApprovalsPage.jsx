@@ -1,7 +1,8 @@
 import { CheckIcon, ClipboardCheckIcon, Undo2Icon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Badge, Button, Callout, Card, DataTable, Empty, Modal, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
-import { decideChange, isApprover, withdrawChange } from '../lib/approvals.js';
+import { changeLines, decideChange, isApprover, withdrawChange } from '../lib/approvals.js';
+import { approvalMails, isLive } from '../lib/live.js';
 import { CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
 import { api } from '../sync/client.js';
 import { fmtDateTime, inr } from '../lib/format.js';
@@ -9,40 +10,23 @@ import { useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 
 const TONE = { pending: 'warn', approved: 'ok', rejected: 'neg', withdrawn: 'muted' };
-const SKIP = new Set(['history', 'id']);
-const show = (v) => {
-  if (v == null || v === '') return '—';
-  if (typeof v === 'number') return Math.abs(v) >= 100 ? inr(v) : String(v);
-  if (typeof v === 'object') return JSON.stringify(v).slice(0, 160);
-  return String(v);
-};
 
-/** Field-by-field before → after of the record the request changes. */
-export function ChangeDiff({ before, after }) {
-  if (!before && !after) return <p className="text-[12.5px] text-muted">New entry — confirming creates it.</p>;
-  const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])].filter(
-    (k) => !SKIP.has(k) && JSON.stringify(before?.[k] ?? null) !== JSON.stringify(after?.[k] ?? null)
-  );
-  if (!keys.length) return <p className="text-[12.5px] text-muted">No field changes on the record itself.</p>;
+/** Old value → new value of every field the request changes, in plain words. */
+export function ChangeDiff({ r }) {
+  const { S } = useStore();
+  const lines = changeLines(r, S);
+  if (!lines.length) return <p className="text-[13px] text-muted">{r.summary || r.label}</p>;
   return (
-    <table className="w-full text-[12.5px]">
-      <thead>
-        <tr className="text-left text-[11px] uppercase tracking-wide text-muted">
-          <th className="py-1 pr-3">Field</th>
-          <th className="py-1 pr-3">Before</th>
-          <th className="py-1">After</th>
-        </tr>
-      </thead>
-      <tbody>
-        {keys.map((k) => (
-          <tr key={k} className="border-t border-line align-top">
-            <td className="py-1.5 pr-3 font-semibold">{k}</td>
-            <td className="py-1.5 pr-3 text-neg line-through decoration-neg/40">{show(before?.[k])}</td>
-            <td className="py-1.5 font-semibold text-ok">{show(after?.[k])}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <ul className="divide-y divide-line text-[13.5px]">
+      {lines.map((l, i) => (
+        <li key={i} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2">
+          <span className="w-40 shrink-0 text-muted">{l.field}</span>
+          <span className="min-w-0 flex-1">
+            <span className="text-neg line-through decoration-neg/40">{l.was}</span> <span aria-hidden>→</span> <b className="text-ok">{l.now}</b>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -131,15 +115,20 @@ export function ApprovalsPage() {
       approve ? 'Approved and applied' : 'Rejected'
     );
   };
-  const waiting = mine.filter((r) => r.status === 'pending');
+  // In "Live" nobody approves his own change in the app: that is what the e-mail is for.
+  const live = isLive(S.settings);
+  const byMail = (r) => live && r.by === user.id && r.action !== 'confirmDraft';
+  const waiting = mine.filter((r) => r.status === 'pending' && !byMail(r));
   return (
     <>
       <PageHeader
         title="Approvals"
         sub={
           admin
-            ? 'Edits and voids of money records by office, staff and billing wait here. Approve applies the change now; both steps stay in the audit log.'
-            : 'Your requests to edit or void money records. Hawas or Rifan approves them.'
+            ? live
+              ? 'Every change of a saved entry waits for “Approve” in the e-mail. Requests of others can also be decided here.'
+              : 'Changes and deletions asked for by others wait here. “Approve” makes the change now; both steps stay in the audit log.'
+            : 'What you asked to change. Nothing changes before it is approved.'
         }
       />
       {admin && count('pending') > 0 && (
@@ -154,7 +143,7 @@ export function ApprovalsPage() {
             )
           }
         >
-          {count('pending')} request{count('pending') === 1 ? '' : 's'} waiting for you. Tap one to see what it changes.
+          {count('pending')} request{count('pending') === 1 ? '' : 's'} waiting. Tap one to see the old and the new value.
         </Callout>
       )}
       <Card className="mt-4">
@@ -177,9 +166,15 @@ export function ApprovalsPage() {
             expanded={(r) =>
               open === r.id && (
                 <div className="grid gap-3 rounded-xl bg-surface2 p-3 md:grid-cols-[1fr_auto]">
-                  {r.action === 'confirmDraft' ? <DraftView r={r} /> : r.action === 'deleteMany' ? <DeleteView r={r} /> : <ChangeDiff before={r.before} after={r.after} />}
+                  {r.action === 'confirmDraft' ? <DraftView r={r} /> : r.action === 'deleteMany' ? <DeleteView r={r} /> : <ChangeDiff r={r} />}
                   <div className="flex flex-wrap items-start gap-2 md:flex-col">
-                    {r.status === 'pending' && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
+                    {r.status === 'pending' && byMail(r) && (
+                      <p className="max-w-[260px] text-[13px]">
+                        <b className="block">Approve it in the e-mail</b>
+                        <span className="text-muted">It went to {approvalMails(S).join(', ')}. Open it and press “Approve”.</span>
+                      </p>
+                    )}
+                    {r.status === 'pending' && !byMail(r) && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
                       <>
                         <Button variant="ok" icon={CheckIcon} disabled={busy} onClick={(e) => (e.stopPropagation(), decide(r, true))}>
                           {busy ? 'Working…' : r.action === 'confirmDraft' ? 'Confirm & post' : 'Approve'}
@@ -252,7 +247,7 @@ export function ApprovalsPage() {
                           setOpen(open === r.id ? null : r.id);
                         }}
                       >
-                        {open === r.id ? 'Close' : admin ? 'Check & decide' : 'See details'}
+                        {open === r.id ? 'Close' : admin && !byMail(r) ? 'Look and decide' : 'See details'}
                       </Button>
                     </span>
                   ),

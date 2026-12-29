@@ -1,4 +1,5 @@
 // Bank interest, cashback …: money in that is not a sale.
+import { EntryDate } from './entry.jsx';
 import { PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { can } from '../lib/access.js';
@@ -52,9 +53,7 @@ export function IncomeForm({ first, onClose }) {
           <Field label="Amount" required>
             <Input type="number" inputMode="decimal" min="0" step="0.01" autoFocus={!first} value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
           </Field>
-          <Field label="Date" required>
-            <Input type="date" max={TODAY} value={f.date} onChange={(e) => set({ date: e.target.value })} />
-          </Field>
+          <EntryDate value={f.date} onChange={(date) => set({ date })} />
         </div>
         <AccountField label="Received in" use="income" acct={f.acct} mode={f.mode} onChange={set} />
         <Field label="Details" required={f.cat === 'Other'}>
@@ -86,7 +85,7 @@ export function IncomeCard({ openId, onOpen }) {
           rows={rows}
           pick={del.pick}
           onRow={(x) => onOpen(x.id)}
-          empty="Nothing in this period. Press “Add income” when the bank pays interest."
+          empty="Nothing in this month. Press “Add income” when the bank pays interest."
           columns={[
             { key: 'date', label: 'Date', mobile: 'sub', render: (x) => (<span className="inline-flex items-center gap-1.5">{fmtDate(x.date)} <PeriodTag rec={x} /></span>) },
             { key: 'cat', label: 'Kind', mobile: 'badge', render: (x) => <Badge tone="ok">{x.cat}</Badge> },

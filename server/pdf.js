@@ -2,7 +2,7 @@
 // Drive folder and shared with buyers. Same figures as the screens (createEngine).
 import PDFDocument from 'pdfkit';
 import { amountInWords, finYear, fmtDate, stateCode } from '../src/lib/format.js';
-import { QC_ITEMS, docName } from '../src/lib/actions.js';
+import { QC_ITEMS } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
 import { maskId } from '../src/lib/kyc.js';
@@ -189,13 +189,16 @@ export async function invoicePdf(S, s) {
   const k = c.C(s.contact);
   const inter = c.saleInter(s);
   const normal = s.tax === 'bos';
-  const { doc, finish } = open(s.id);
+  // A bill of December is known by its number in the sheet (MRC-386). A GST bill keeps its own number on top.
+  const name = c.billNo(s.id);
+  const no = normal ? name : s.id;
+  const { doc, finish } = open(no);
   header(doc, S, {
     title: normal ? 'BILL' : 'TAX INVOICE',
     sub: normal ? '' : s.tax === 'margin' ? 'Margin scheme – Rule 32(5)' : 'GST on full price',
-    no: s.id,
+    no,
     date: s.date,
-    extra: normal ? [] : [`Place of supply: ${c.posOf(s)} (${stateCode(c.posOf(s))})`],
+    extra: normal ? (name !== s.id ? [`Book no: ${s.id}`] : []) : [...(name !== s.id ? [`Our no: ${name}`] : []), `Place of supply: ${c.posOf(s)} (${stateCode(c.posOf(s))})`],
   });
   boxes(doc, [
     partyBox('Bill to', k),
@@ -227,7 +230,7 @@ export async function invoicePdf(S, s) {
 export async function challanPdf(S, s) {
   const c = createEngine(S);
   const { doc, finish } = open(s.challan);
-  header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Shipping a sale', no: s.challan, date: s.shippedOn || s.date, extra: [`Against: ${s.id}`, s.eway && s.eway !== 'NA' ? `E-way bill: ${s.eway}` : ''].filter(Boolean) });
+  header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Shipping a sale', no: s.challan, date: s.shippedOn || s.date, extra: [`For bill: ${c.billNo(s.id)}`, s.eway && s.eway !== 'NA' ? `E-way bill: ${s.eway}` : ''].filter(Boolean) });
   boxes(doc, [partyBox('Consignee', c.C(s.contact))]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], s.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), sn(u), u.hsn, 1]; }), ['', 'Total', '', '', s.lines.length]);
   doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent for delivery of the sale above.').fillColor(INK);
@@ -244,7 +247,7 @@ export async function receiptPdf(S, r) {
   header(doc, S, { title: 'PAYMENT RECEIPT', no: r.id, date: r.date });
   boxes(doc, [partyBox('Received from', k), { label: 'Payment', name: money(r.amount), lines: [`By ${r.mode}${r.app ? ` · ${r.app}` : ''}`, r.utr && `UTR / transaction ID: ${r.utr}`, r.payer && `Paid by: ${r.payer}`, r.note, r.status === 'cancelled' && 'CANCELLED'] }]);
   table(doc, [{ label: 'Against', w: 34 }, { label: 'Bill date', w: 20 }, { label: 'This receipt', w: 22, right: true }, { label: 'Still due', w: 22, right: true }],
-    rows.map((p) => { const s = p.doc && c.SL(p.doc); return [docName(p.doc) || 'Advance (not used yet)', s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
+    rows.map((p) => { const s = p.doc && c.SL(p.doc); return [c.paidFor(p), s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y, { continued: true }).font('r').text(text(amountInWords(r.amount)));
   doc.moveDown(0.6).font('b').fontSize(11).text(`Balance now: ${money(c.ledger(r.contact).balance)}`);
   remarksBox(doc, r.remark, r.remarkPrint);
@@ -256,7 +259,7 @@ export async function notePdf(S, n) {
   const c = createEngine(S);
   const s = c.SL(n.invoice);
   const { doc, finish } = open(n.id);
-  header(doc, S, { title: n.units?.length ? 'SALES RETURN' : n.kind === 'credit' ? 'CREDIT NOTE' : 'DEBIT NOTE', sub: n.units?.length ? 'Credit note – goods received back' : n.kind === 'credit' ? 'Price reduction' : 'Change in value', no: n.id, date: n.date, extra: [`Against: ${s.id} (${fmtDate(s.date)})`] });
+  header(doc, S, { title: n.units?.length ? 'SALES RETURN' : n.kind === 'credit' ? 'CREDIT NOTE' : 'DEBIT NOTE', sub: n.units?.length ? 'Credit note – goods received back' : n.kind === 'credit' ? 'Price reduction' : 'Change in value', no: n.id, date: n.date, extra: [`Against: ${s.tax === 'bos' ? c.billNo(s.id) : s.id} (${fmtDate(s.date)})`] });
   boxes(doc, [partyBox('Party', c.C(s.contact))]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Details', w: 70 }, { label: 'Amount', w: 25, right: true }], n.units?.length ? n.units.map((u, i) => [i + 1, `${c.uname(c.U(u))} · ${c.U(u)?.serial}`, money(s.lines.find((l) => l.unit === u)?.price)]) : [[1, n.reason, money(n.amount)]], ['', 'Total', money(n.amount)]);
   const tax = Math.abs(c.noteGst(n).tax);
@@ -310,7 +313,7 @@ export async function paymentPdf(S, p) {
   const k = c.C(p.contact || against?.contact);
   const { doc, finish } = open(p.id);
   header(doc, S, { title: p.kind === 'in' ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER', no: p.id, date: p.date });
-  boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `Against: ${docName(p.doc) || 'account (advance)'}`, p.status === 'cancelled' && 'VOID'] }]);
+  boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `For: ${c.paidFor(p)}`, p.status === 'cancelled' && 'VOID'] }]);
   words(doc, p.amount);
   signatures(doc, p.kind === 'in' ? 'Paid by' : 'Receiver signature', 'Authorised signatory');
   return finish();
@@ -466,6 +469,75 @@ export async function payslipPdf(S, staff, period) {
   remarksBox(doc, l.sheet?.note);
   signatures(doc, 'Staff signature', text(`For ${S.settings.company}`).slice(0, 44));
   return finish();
+}
+
+/** Every report of a month in one PDF: a list of contents, then one part for each report, wide tables on their side. */
+export async function reportPdf(S, { title, sub, list }) {
+  const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: M, font: REGULAR, info: { Title: title, Producer: 'MARCX ERP' }, bufferPages: true });
+  doc.registerFont('r', REGULAR);
+  doc.registerFont('b', BOLD);
+  const chunks = [];
+  doc.on('data', (c) => chunks.push(c));
+  const done = new Promise((ok) => doc.on('end', () => ok(Buffer.concat(chunks))));
+  const PW = 841.89 - M * 2;
+  const PH = 595.28;
+  const num = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : v);
+  const cell = (v) => (typeof v === 'number' ? num.format(Math.round(v)).replace('-', '−') : day(String(v ?? '')));
+  doc.image(LOGO, M, M, { width: 130 });
+  doc.font('b').fontSize(24).fillColor(INK).text(text(title), M, M + 70);
+  doc.font('r').fontSize(11).fillColor(MUTED).text(text(`${S.settings.company} · ${sub}`)).text(text(`Made on ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}. All amounts in rupees.`));
+  doc.moveDown(1);
+  list.forEach((r, i) => doc.font('r').fontSize(11.5).fillColor(INK).text(text(`${i + 1}.  ${r.title}`), { lineGap: 4 }));
+  for (const r of list) {
+    doc.addPage();
+    doc.font('b').fontSize(15).fillColor(INK).text(text(r.title), M, M, { width: PW });
+    doc.font('r').fontSize(9).fillColor(MUTED).text(text(r.sub || sub), { width: PW }).fillColor(INK);
+    doc.y += 8;
+    if (!r.rows.length) {
+      doc.font('r').fontSize(10).fillColor(MUTED).text('Nothing in these days.').fillColor(INK);
+      continue;
+    }
+    const right = new Set(r.right || []);
+    const strong = new Set(r.strong || []);
+    // the width of each column follows what is in it
+    doc.font('r').fontSize(8);
+    const want = r.head.map((h, i) => Math.max(34, Math.min(right.has(i) ? 90 : 230, Math.max(doc.widthOfString(text(h)) * 1.12, ...r.rows.slice(0, 300).map((x) => doc.widthOfString(text(cell(x[i])))), r.foot ? doc.widthOfString(text(cell(r.foot[i]))) * 1.08 : 0) + 12)));
+    const all = want.reduce((a, b) => a + b, 0);
+    const two = r.head.length === 2;
+    const widths = two ? [PW * 0.5, PW * 0.2] : want.map((w) => (w / all) * PW);
+    const xs = widths.reduce((a, w, i) => [...a, i ? a[i - 1] + widths[i - 1] : M], []);
+    const total = widths.reduce((a, b) => a + b, 0);
+    const draw = (cells, { bold, fill } = {}) => {
+      doc.font(bold ? 'b' : 'r').fontSize(8);
+      const h = Math.max(...cells.map((c, i) => doc.heightOfString(text(cell(c)), { width: widths[i] - 10 }))) + 7;
+      if (doc.y + h > PH - M - 14) {
+        doc.addPage();
+        doc.y = M;
+        draw(r.head, { bold: true, fill: SOFT });
+        doc.font(bold ? 'b' : 'r').fontSize(8);
+      }
+      const y = doc.y;
+      if (fill) doc.rect(M, y, total, h).fill(fill);
+      cells.forEach((c, i) => doc.fillColor(typeof c === 'number' && c < 0 ? '#B3261E' : INK).text(text(cell(c)), xs[i] + 5, y + 3.5, { width: widths[i] - 10, align: right.has(i) ? 'right' : 'left' }));
+      doc.moveTo(M, y + h).lineTo(M + total, y + h).lineWidth(0.5).strokeColor(LINE).stroke();
+      doc.fillColor(INK);
+      doc.x = M;
+      doc.y = y + h;
+    };
+    draw(r.head, { bold: true, fill: SOFT });
+    r.rows.forEach((x) => draw(x, { bold: strong.has(x[0]), fill: strong.has(x[0]) ? '#FAFBFE' : '' }));
+    if (r.foot) draw(r.foot, { bold: true, fill: SOFT });
+  }
+  const pages = doc.bufferedPageRange();
+  for (let i = 0; i < pages.count; i++) {
+    doc.switchToPage(i);
+    doc.page.margins.bottom = 0;
+    doc.font('r').fontSize(7.5).fillColor(MUTED).text(text(`${S.settings.brand || 'MARCX'} · ${title}`), M, PH - 26, { width: PW / 2, lineBreak: false });
+    doc.text(`${i + 1} / ${pages.count}`, M + PW / 2, PH - 26, { width: PW / 2, align: 'right', lineBreak: false });
+  }
+  doc.end();
+  return done;
 }
 
 /** The PDF of a document id, or null. kind: sale | challan | receipt | note */

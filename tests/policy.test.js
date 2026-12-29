@@ -51,7 +51,8 @@ test('staff see only their team: no partners, no other team prices or costs', as
   assert.equal(s.investors.length, 0);
   assert.equal(s.capital.length, 0);
   assert.deepEqual(s.priceList.map((r) => r.id), ['PL1']);
-  assert.equal(s.units.find((u) => u.id === 'U1').price, null); // wholesale unit: cost hidden
+  assert.equal(s.units.find((u) => u.id === 'U1'), undefined); // sold by somebody else: not sent at all
+  assert.equal(s.sales.length, 0); // other people's sales are not sent
   assert.equal(s.units.find((u) => u.id === 'U2').price, 20000); // own team: visible
   assert.ok(!s.users.find((u) => u.id === 'RIFAN').pass && !('email' in s.users.find((u) => u.id === 'RIFAN')));
   // cannot write sales or price lists

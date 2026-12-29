@@ -8,7 +8,7 @@
 // /changes/decide) after it has checked the e-mailed code or the approval; the browser uses them for the preview.
 import { cancelSale, docName, isOpenDoc, voidNote, voidPurchaseReturn } from './actions.js';
 import { createEngine } from './engine.js';
-import { inr } from './format.js';
+import { fmtDate, inr } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodName, periodOfRecord } from './periods.js';
 
 export const BIN_DAYS = 30;
@@ -27,6 +27,16 @@ export const REMOVABLE = {
   salPay: 'Salary payment',
   advances: 'Salary advance',
   transfers: 'Move between accounts',
+  credits: 'Credit given',
+  creditReturns: 'Credit that came back',
+};
+/** One "came back" line of a credit has no record of its own: credit id + # + its place, date and amount. */
+export const returnKey = (credit, i) => `${credit.id}#${credit.returns[i].id || `${i}-${credit.returns[i].date}-${credit.returns[i].amount}`}`;
+const findReturn = (e, key) => {
+  const [id, mark] = String(key).split('#');
+  const credit = byId(e.credits, id);
+  const at = credit ? credit.returns.findIndex((x, i) => (x.id || `${i}-${x.date}-${x.amount}`) === mark) : -1;
+  return at < 0 ? null : { credit, at, line: credit.returns[at] };
 };
 /** These keep their number: they are cancelled, never deleted. */
 export const CANCEL_ONLY = ['sales', 'notes', 'purchaseReturns'];
@@ -149,6 +159,18 @@ const HOW = {
     take(e, rows, 'followups', (f) => f.party === k.id);
     return { ref: k.name, party: k.phone, amount: 0, links: [d.length && plural(d.length, 'file')].filter(Boolean) };
   },
+  credits(e, x, rows) {
+    openMonth(e, x);
+    if (x.opening && e.settings.openingFinal) no('The opening position is final. It is changed in Sheet & opening, with the code from the e-mail');
+    take(e, rows, 'credits', (y) => y === x);
+    const back = x.returns.reduce((a, r) => a + r.amount, 0);
+    return { ref: x.note ? `${x.to} · ${x.note}` : x.to, party: 'Credit given', amount: x.amount, links: [back && `and ${inr(back)} that came back`, x.opening && 'opening position'].filter(Boolean) };
+  },
+  creditReturns(e, { credit, at, line }, rows) {
+    openMonth(e, line);
+    credit.returns.splice(at, 1);
+    return { ref: `${credit.to}${credit.note ? ` · ${credit.note}` : ''}`, party: `came back ${fmtDate(line.date)}`, amount: line.amount, links: ['only this line; the credit itself stays'], back: { credit: credit.id, line, at }, rows };
+  },
   proformas(e, p, rows) {
     if (p.status === 'converted') no(`${p.id} became ${p.invoice} — cancel that invoice instead`);
     take(e, rows, 'proformas', (x) => x === p);
@@ -193,7 +215,7 @@ const CANCEL = {
 /** One record. → { collection, id, how: 'delete' | 'cancel', ref, party, amount, links, rows, line? } or throws. */
 function removeOne(e, { collection, id }, reason) {
   if (!REMOVABLE[collection]) no('This record cannot be deleted here');
-  const rec = byId(e[collection], id);
+  const rec = collection === 'creditReturns' ? findReturn(e, id) : byId(e[collection], id);
   if (!rec) return null; // already gone together with another record of the same group
   if (CANCEL[collection]) return { collection, id, how: 'cancel', rows: [], ...CANCEL[collection](e, rec, reason) };
   const rows = [];
@@ -252,6 +274,7 @@ export function removeMany(e, { items, reason, approvedBy, askedBy }, user) {
       amount: out.amount,
       links: out.links,
       ...(out.line ? { line: out.line } : {}),
+      ...(out.back ? { back: out.back } : {}),
       rows: out.rows,
     });
   }
@@ -284,6 +307,12 @@ export function restoreBin(e, id) {
     if (!pb) no(`The bill ${b.line.pb} is not in the book — restore it first`);
     pb.lines.push(b.line.unit);
     pb.total += b.line.price;
+  }
+  if (b.back) {
+    const c = byId(e.credits, b.back.credit);
+    if (!c) no('The credit entry was deleted too — restore it first');
+    if (c.returns.reduce((a, r) => a + r.amount, 0) + b.back.line.amount > c.amount + 0.5) no('More would have come back than was given');
+    c.returns.splice(Math.min(b.back.at, c.returns.length), 0, b.back.line);
   }
   for (const { collection, record } of b.rows) (e[collection] ||= []).push(record);
   const eng = createEngine(e);

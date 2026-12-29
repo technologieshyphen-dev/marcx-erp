@@ -53,11 +53,11 @@ export function buildSheets(c, S, f) {
     {
       name: 'Sales',
       rows: [
-        ['Invoice', 'Date', 'Type', 'Buyer', 'GSTIN', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST', 'Received', 'Due', 'Stage', 'Payment', 'Remarks'],
+        ['Bill', 'Date', 'Type', 'Buyer', 'GST number', 'Items', 'Invoice value', 'Credit/debit notes', 'Net value', 'Cost', 'Profit', 'GST', 'Received', 'Due', 'Stage', 'Payment', 'Remarks', 'Number in the system'],
         ...sales.map((s) => {
           const st = c.saleState(s);
           return [
-            s.id,
+            c.billNo(s.id),
             s.date,
             s.tax === 'bos' ? 'Normal bill' : s.tax === 'full' ? 'GST bill (full price)' : 'GST bill (margin)',
             party(s.contact).name,

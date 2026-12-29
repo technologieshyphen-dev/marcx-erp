@@ -135,7 +135,7 @@ export function ContactForm({ contact, onClose }) {
               options={STATE_CODES.map((e) => e[1])}
             />
           </Field>
-          <Field label="GSTIN (buyers, optional)" hint="Prints on their GST bills · sets the state">
+          <Field label="GST number (only for buyers with GST)" hint="It is printed on their GST bills">
             <Input
               value={i.gstin}
               onChange={(e) =>
@@ -222,7 +222,7 @@ export function ContactsPage() {
       />
       <Card>
         <div className="flex flex-col gap-3">
-          <SearchInput value={a} onChange={o} placeholder="Search name, mobile, place, GSTIN…" />
+          <SearchInput value={a} onChange={o} placeholder="Name, mobile, place, GST number" />
           <Tabs
             value={r}
             onChange={i}
@@ -280,7 +280,7 @@ export function ContactsPage() {
               },
               {
                 key: 'gstin',
-                label: 'GSTIN',
+                label: 'GST number',
                 render: (e) => <span className="font-mono text-[11.5px]">{e.gstin || '—'}</span>,
               },
               {

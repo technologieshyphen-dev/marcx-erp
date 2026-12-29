@@ -60,6 +60,10 @@ export function saveAccount(e, t) {
     const opening = Math.round((Number(t.opening) || 0) * 100) / 100;
     assert(/^\d{4}-\d{2}-\d{2}$/.test(t.openingDate || ''), 'Choose the date of the opening balance');
     assert(kind !== 'cash' || opening >= 0, 'Cash in hand cannot be below zero');
+    if (e.settings.openingFinal) {
+      const same = old ? (+old.opening || 0) === opening && (old.openingDate || t.openingDate) === t.openingDate : opening === 0;
+      assert(same, old ? 'The opening position is final. Hawas changes it in Sheet & opening, with the code from the e-mail' : 'The opening position is final, so a new account starts with 0. Then move money into it (Move money)');
+    }
     Object.assign(rec, { opening, openingDate: t.openingDate, counted: true });
   }
   if (old) {

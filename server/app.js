@@ -7,7 +7,7 @@ import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
 import { waitUntil } from '@vercel/functions';
 import { EXCEL_NAME, buildWorkbook } from './excel.js';
-import { codeMail, mailAvailable, maskEmail, requestMail, sendMail } from './mail.js';
+import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
 import { can, isAdmin } from '../src/lib/access.js';
@@ -16,9 +16,8 @@ import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
 import { canSeePurchase, canUseDeal, visibleDocs } from './policy.js';
 import { SHAREABLE_DOCS, changeDocType, docParty } from '../src/lib/actions.js';
-import { decideChange } from '../src/lib/approvals.js';
 import { createEngine } from '../src/lib/engine.js';
-import { planRemoval, removeMany, restoreBin } from '../src/lib/remove.js';
+import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
 import { refreshToday } from '../src/lib/format.js';
 import { periodOf } from '../src/lib/periods.js';
@@ -29,6 +28,13 @@ import { MAX_PHOTO, openFile, placeAgain, saveUpload, startUpload, uploadPiece }
 import { rulesOf } from './layout.js';
 import { accountPdf, payslipPdf, pdfFor, savePdfs, statementPdf } from './pdf.js';
 import { readData, signData } from './auth.js';
+import { markAttendance } from '../src/lib/attendance.js';
+import { approvalMails, isLive } from '../src/lib/live.js';
+import { applyOpening, openingTotals } from '../src/lib/opening.js';
+import { startSaleSeries } from '../src/lib/series.js';
+import { decideByMail, decideOne, decidePage, mailPeople, mailRequests } from './notify.js';
+import { listReports, makeReport, reportIfDue, saveMonthReport } from './reports.js';
+import { chosenReports } from '../src/lib/monthreport.js';
 
 const MAX_BODY = 8 * 1024 * 1024;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -70,6 +76,14 @@ function sendBytes(res, buffer) {
   return res.end();
 }
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+/** Goes on after the answer is sent. */
+function later(job, tag = '[later]') {
+  const done = Promise.resolve(job).catch((e) => console.error(tag, e.message));
+  try {
+    waitUntil(done);
+  } catch {}
+  return done;
+}
 let lastArrange = 0;
 let arranged = false;
 let lastExcelKick = 0;
@@ -79,7 +93,9 @@ let lastExcelKick = 0;
  * month's registers and the PDFs of new invoices and receipts in Google Drive.
  */
 function scheduleExcel(r, changed = null, ops = []) {
-  if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes'].includes(c))) return Promise.resolve();
+  // proof mails to partners and investors go out whatever the way the entry was made
+  if (ops?.some((o) => o.collection === 'capital')) later(mailPeople(r, ops), '[mail]');
+  if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes', 'mails', 'attendance'].includes(c))) return Promise.resolve();
   const job = (async () => {
     const { state, rev } = await r.loadState();
     // An ID file that an admin removed goes to the Drive bin too (bills and photos stay in their folder).
@@ -203,24 +219,12 @@ function session(user, state, rev) {
   return { token: issueToken(user), user: publicUser(user), state: sanitize(state, user), rev };
 }
 
-/** Tells every admin with an e-mail address about new "Request delete" requests. */
-async function mailAdmins(r, req, asked) {
-  if (!(await mailAvailable())) return;
-  const { state } = await r.loadState();
-  const to = (state.users || []).filter((u) => isAdmin(u) && u.active && !u.deleted && u.email);
-  for (const c of asked) {
-    const plan = planRemoval(state, c.args?.items || []);
-    const lines = plan.rows.slice(0, 30).map((x) => `${x.ref}${x.party ? ` · ${x.party}` : ''} · ₹${Math.round(x.amount).toLocaleString('en-IN')} · ${x.how === 'cancel' ? 'cancel, number kept' : x.how === 'blocked' ? `not possible: ${x.why}` : 'delete'}`);
-    const mail = requestMail({ company: state.settings?.company || 'MARCX ERP', who: c.byName || 'Staff', reason: c.reason || c.args?.reason || '', lines, url: `${originOf(req)}/approvals` });
-    await Promise.all(to.map((u) => sendMail({ to: u.email, ...mail }).catch((e) => console.error('[mail]', e.message))));
-  }
-}
-
 /** Sends the 6-digit code an admin must type before records are deleted or the book is reset. */
-const CODE_FOR = { remove: 'delete or cancel records', reset: 'reset all demo data' };
+const CODE_FOR = { remove: 'delete or cancel records', reset: 'reset all demo data', opening: 'change the opening position', live: 'switch “Live” off' };
+const OWNER_CODES = ['reset', 'opening', 'live'];
 async function sendCode(r, user, purpose) {
   if (!CODE_FOR[purpose]) throw httpError(400, 'Unknown code');
-  if (purpose === 'reset' ? user.role !== 'owner' : !isAdmin(user)) throw httpError(403, purpose === 'reset' ? 'Only the super admin can do this' : 'Only Hawas or Rifan can delete directly — send a request instead');
+  if (OWNER_CODES.includes(purpose) ? user.role !== 'owner' : !isAdmin(user)) throw httpError(403, OWNER_CODES.includes(purpose) ? 'Only the super admin can do this' : 'Only Hawas or Rifan can delete directly — send a request instead');
   if (!user.email) throw httpError(400, 'Your login has no e-mail address. Add it in Users & roles, then try again.');
   if (!(await mailAvailable())) throw httpError(503, 'E-mail codes are off. Turn them on in Settings → Security, then try again.');
   const meta = await r.meta();
@@ -301,6 +305,13 @@ async function makePdf(state, user, kind, id, from, to) {
   const out = await pdfFor(state, kind, id);
   if (!out) throw httpError(404, 'Document not found');
   return out;
+}
+
+/** Bills that carry the sheet's MRC numbers: new bills go on with that series. Done once, it changes no bill. */
+const needsSeries = (state) => !state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] }));
+function beginSeries(s) {
+  const next = startSaleSeries(s);
+  if (next) s.audit.unshift(logLine({ name: 'System' }, 'Bill numbers go on from the sheet', next, 'The next sale bill gets this number. It can be changed in Settings before that bill is made.'));
 }
 
 const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
@@ -537,8 +548,12 @@ const routes = [
   ['GET', '/data', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    const { state, rev, updatedAt, updatedBy } = await r.loadState();
-    return { state: sanitize(state, user), rev, updatedAt, updatedBy };
+    let got = await r.loadState();
+    if (needsSeries(got.state)) {
+      await r.mutate('System', beginSeries).catch((e) => console.error('[series]', e.message));
+      got = await r.loadState();
+    }
+    return { state: sanitize(got.state, user), rev: got.rev, updatedAt: got.updatedAt, updatedBy: got.updatedBy };
   }],
 
   ['GET', '/revision', async ({ req }) => {
@@ -557,14 +572,9 @@ const routes = [
     const before = now?.rev || 0;
     if (Number.isInteger(body.baseRev) && body.baseRev < (now?.bookRev || 0)) throw httpError(409, 'A new book was started. It is loaded now — please enter your last change again.');
     const result = await r.applyOps(user, body.ops || [], body.meta || {}, String(body.batch || '').slice(0, 40));
-    // Staff ask to delete something: the admins get an e-mail with a link to the Approvals page.
-    const asked = (body.ops || []).filter((o) => o.op === 'create' && o.collection === 'changes' && o.record?.action === 'deleteMany').map((o) => o.record);
-    if (asked.length && result.changed) {
-      const job = mailAdmins(r, req, asked).catch((e) => console.error('[mail]', e.message));
-      try {
-        waitUntil(job);
-      } catch {}
-    }
+    // Somebody asks to change or delete a saved entry: the company mail gets it with Approve / Reject links.
+    const asked = (body.ops || []).filter((o) => o.op === 'create' && o.collection === 'changes').map((o) => o.record);
+    if (asked.length && result.changed) later(mailRequests(r, originOf(req), asked), '[mail]');
     // conflict hint: someone else saved since this browser last loaded
     return { ...result, behind: Number.isInteger(body.baseRev) && body.baseRev < before };
   }],
@@ -790,16 +800,16 @@ const routes = [
     if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can approve');
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 100);
     if (!ids.length) throw httpError(400, 'Choose a request');
+    const mail = await mailAvailable();
     return r.mutate(user.name, (s) => {
       const results = [];
       for (const id of ids) {
-        const copy = structuredClone(s);
-        const c = (copy.changes || []).find((x) => x.id === id);
+        const c = (s.changes || []).find((x) => x.id === id);
         try {
           if (body.approve && c?.action === 'deleteMany' && c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list, or ask the other admin');
-          const ref = decideChange(copy, { id, approve: !!body.approve, comment: String(body.comment || '') }, user);
-          copy.audit.unshift(logLine(user, `${body.approve ? 'Approved' : 'Rejected'} · ${c.label}`, ref, [c.byName && `asked by ${c.byName}`, c.reason, c.summary, body.comment].filter(Boolean).join(' · ').slice(0, 1500)));
-          for (const k of Object.keys(copy)) s[k] = copy[k];
+          // In "Live" nobody approves his own change here: that is what the e-mail is for.
+          if (body.approve && isLive(s.settings) && mail && c?.by === user.id && c.action !== 'confirmDraft') throw new Error(`Your own request is approved in the e-mail sent to ${approvalMails(s).map(maskEmail).join(', ')}`);
+          decideOne(s, { id, approve: !!body.approve, comment: String(body.comment || '') }, user);
           results.push({ id, ok: true });
         } catch (e) {
           results.push({ id, ok: false, error: e.message });
@@ -814,8 +824,109 @@ const routes = [
     const user = await currentUser(req, r);
     if (user.role !== 'owner') throw httpError(403, 'Only the super admin can do this');
     if (String(body.confirm || '').trim() !== 'RESET') throw httpError(400, 'Type RESET to confirm');
+    if (isLive((await r.meta())?.settings)) throw httpError(409, '“Live” is on: this is the real book, it cannot be reset. Delete or cancel single records instead');
     await checkCode(r, user, body, 'reset');
     return resetDemo(r, user, { confirm: 'RESET', keep: (Array.isArray(body.keep) ? body.keep : []).filter((k) => ['contacts', 'staff'].includes(k)) });
+  }],
+  // The links in the approval e-mail. Opening the page changes nothing; the button on it does.
+  ['GET', '/decide/:token', async ({ req, params }) => decidePage(await repo(), params.token, new URL(req.url, 'http://local').searchParams.get('a') || '')],
+  ['POST', '/decide/:token', async ({ params, body }) => decideByMail(await repo(), params.token, body || {})],
+  // Check in / check out: the time is the server's.
+  ['POST', '/attendance', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!user.staffId) throw httpError(400, 'Your login is not linked to a staff member. Ask Hawas (Users & roles)');
+    if (!['in', 'out'].includes(body.action)) throw httpError(400, 'Check in or check out?');
+    return r.mutate(user.name, (s) => {
+      try {
+        return { record: markAttendance(s, { staff: user.staffId, action: body.action }) };
+      } catch (e) {
+        throw httpError(409, e.message);
+      }
+    });
+  }],
+  // The opening position after it was marked "Final": owner, with the code from the e-mail, and every change in the log.
+  ['POST', '/opening', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only the super admin can change the final opening position');
+    const args = { date: String(body.date || ''), rows: Array.isArray(body.rows) ? body.rows : [], approved: true };
+    const { state } = await r.loadState();
+    try {
+      applyOpening(structuredClone(state), args, user);
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+    if (String(body.reason || '').trim().length < 4) throw httpError(400, 'Write a reason (at least 4 letters)');
+    await checkCode(r, user, body, 'opening');
+    return r.mutate(user.name, (s) => {
+      const before = createEngine(s).totalProfit().opening;
+      applyOpening(s, args, user);
+      const after = createEngine(s).totalProfit().opening;
+      s.audit.unshift(logLine(user, 'Changed the final opening position', args.date, `${String(body.reason).trim()} · left after all this: ₹${Math.round(before).toLocaleString('en-IN')} → ₹${Math.round(after).toLocaleString('en-IN')} · ${args.rows.length} rows · invested ₹${Math.round(openingTotals(args.rows).invested).toLocaleString('en-IN')} · e-mail code checked`));
+      return { before, after };
+    });
+  }],
+  // "Live" on: full backup first, then the rules start and the opening position is final. Off: owner with the e-mailed code.
+  ['POST', '/live', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only the super admin can switch “Live” on or off');
+    if (!body.on) {
+      await checkCode(r, user, body, 'live');
+      return r.mutate(user.name, (s) => {
+        s.settings.live = { on: false, at: new Date().toISOString(), by: user.name };
+        s.audit.unshift(logLine(user, 'Switched “Live” off', '', String(body.reason || '').trim()));
+        return { on: false };
+      });
+    }
+    const { state } = await r.loadState();
+    if (isLive(state.settings)) throw httpError(409, '“Live” is on already');
+    const t = createEngine(state).totalProfit();
+    if (Math.abs(t.difference) > 1) throw httpError(409, `The two ways of counting the total profit differ by ₹${t.difference}. Find the wrong entry first (Profit → Total profit till today)`);
+    const backup = await runBackup(r, 'golive', { by: user.name });
+    if (!backup.ok) throw httpError(502, `The backup before the start failed, so nothing was switched on: ${backup.error}`);
+    return r.mutate(user.name, (s) => {
+      const at = new Date().toISOString();
+      s.settings.live = { on: true, at, by: user.name, backup: backup.files.map((f) => f.name).join(', ') };
+      s.settings.openingFinal ||= { at, by: user.name };
+      delete s.settings.importUntil;
+      s.audit.unshift(logLine(user, 'Switched “Live” on', '', `Backup in Google Drive first: ${backup.files.map((f) => f.name).join(', ')} · total profit ₹${Math.round(t.profit).toLocaleString('en-IN')}`));
+      return { on: true, backup };
+    });
+  }],
+  // ---- monthly reports ----
+  ['GET', '/reports', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'reports')) throw httpError(403, 'Your role cannot open the reports');
+    return listReports(r);
+  }],
+  ['POST', '/reports', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can save the monthly report');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ''))) throw httpError(400, 'Choose the month');
+    const entry = await saveMonthReport(r, body.period, { by: user.name, url: `${originOf(req)}/reports?f=saved` });
+    if (!entry.ok) throw httpError(502, `Report not saved – try again. ${entry.error}`);
+    await r.log(user, 'Saved the monthly report', entry.period, entry.files.map((f) => f.name).join(', '));
+    return { entry };
+  }],
+  ['POST', '/reports/file', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user) && user.role !== 'accountant') throw httpError(403, 'Your role cannot download the month report');
+    const D = /^\d{4}-\d{2}-\d{2}$/;
+    const when = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || '')) ? body.period : D.test(body.from || '') && D.test(body.to || '') && body.from <= body.to ? { from: body.from, to: body.to } : null;
+    if (!when) throw httpError(400, 'Choose the month or the days');
+    const { state } = await r.loadState();
+    // the staff profit is for Hawas, and for the partners only when he allows it
+    const hidden = user.role === 'owner' || (user.role === 'admin' && state.settings.staffProfitPartners) ? [] : ['staff'];
+    const wanted = (Array.isArray(body.only) && body.only.length ? body.only.map(String) : chosenReports(state.settings)).filter((id) => !hidden.includes(id));
+    if (!wanted.length) throw httpError(403, 'Only Hawas can open this report');
+    const rep = await makeReport(state, when, wanted);
+    const pdf = body.kind === 'pdf';
+    return { file: { name: `MARCX ${rep.name.replace(/[^\w .-]+/g, '-')}.${pdf ? 'pdf' : 'xlsx'}`, mime: pdf ? 'application/pdf' : XLSX, buffer: await (pdf ? rep.pdf() : rep.xlsx()) } };
   }],
   // Another answer to "What is this?" for a saved file.
   ['POST', '/documents/:id/type', async ({ req, params, body }) => {
@@ -846,6 +957,8 @@ const routes = [
     const r = await repo();
     const user = await currentUser(req, r);
     if (!['owner', 'admin', 'accountant'].includes(user.role)) return { alerts: [] };
+    // The night job missed or failed: the month's report is made now, while the app is open.
+    if (isAdmin(user)) later(reportIfDue(r, { url: `${originOf(req)}/reports?f=saved` }), '[report]');
     return systemAlerts(r);
   }],
   ['GET', '/storage', async ({ req }) => {
@@ -907,7 +1020,8 @@ const routes = [
     if (!process.env.CRON_SECRET || !safeEqual(String(req.headers.authorization || ''), `Bearer ${process.env.CRON_SECRET}`)) throw httpError(401, 'Not allowed');
     const r = await repo();
     if (!(await r.meta())) return { skipped: 'not set up' };
-    return dailyJob(r);
+    const done = await dailyJob(r, { url: `${originOf(req)}/reports?f=saved` });
+    return done;
   }],
 
   // View-only, expiring link for a dealer: bill / warranty / product photos only — never the seller's ID.

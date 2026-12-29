@@ -1,11 +1,11 @@
 import {
+  BadgeIndianRupeeIcon,
   BellIcon,
-  BoxesIcon,
+  HandCoinsIcon,
   ClipboardCheckIcon,
   Grid2x2Icon,
   KeyRoundIcon,
   LandmarkIcon,
-  LayoutDashboardIcon,
   LogOutIcon,
   MenuIcon,
   MoonIcon,
@@ -22,9 +22,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
-import { ROLES, can, hashPassword, passwordProblem } from '../lib/access.js';
+import { ROLES, can, canAdd, hashPassword, passwordProblem } from '../lib/access.js';
 import { inr, inrShort } from '../lib/format.js';
-import { NAV, alertPath, navFor } from '../nav.js';
+import { NAV, alertPath, bottomLabel, bottomPages, navFor } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { DriveSyncButton } from './DriveSync.jsx';
 import { pendingChanges } from '../lib/approvals.js';
@@ -148,9 +148,8 @@ function useNavBadges() {
   return {
     approvals: pendingChanges(S, user).length,
     alerts: alerts.filter((e) => e.lvl !== 'info').length,
-    sales: c.sales().filter((t) => c.saleDue(t) > 0).length,
     purchases: c.purchases().filter((e) => e.status === 'ordered').length,
-    stock: S.units.filter((e) => e.status === 'at_dealer').length,
+    hr: ['owner', 'admin'].includes(user.role) ? new Set((S.leaves || []).filter((l) => l.status === 'asked').map((l) => l.group)).size : 0,
   };
 }
 function SideNav({ onPick }) {
@@ -176,7 +175,7 @@ function SideNav({ onPick }) {
                     onClick={onPick}
                     className={({ isActive }) =>
                       cx(
-                        'group relative flex h-10 items-center gap-3 rounded-xl px-3 text-[13.5px] font-semibold transition',
+                        'group relative flex min-h-12 items-center gap-3 rounded-xl px-3 py-1.5 text-[13.5px] font-semibold transition',
                         isActive
                           ? 'bg-white/[0.09] text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.06)]'
                           : 'text-nav-muted hover:bg-nav-hover hover:text-nav-ink'
@@ -192,12 +191,10 @@ function SideNav({ onPick }) {
                           className={cx('h-[18px] w-[18px] shrink-0', isActive ? 'text-accent' : '')}
                           strokeWidth={2}
                         />
-                        <span className="shrink-0">{t.label}</span>
-                        {t.hint && !r[t.area] && (
-                          <span className="ml-auto hidden min-w-0 truncate pl-1 text-[10.5px] font-medium italic text-nav-muted/60 xl:block">
-                            {t.hint}
-                          </span>
-                        )}
+                        <span className="min-w-0 leading-tight">
+                          <span className="block truncate">{t.label}</span>
+                          {t.hint && <span className={cx('block truncate text-[11px] font-medium', isActive ? 'text-white/70' : 'text-nav-muted/70')}>{t.hint}</span>}
+                        </span>
                         {r[t.area] > 0 && (
                           <span
                             className={cx(
@@ -452,28 +449,24 @@ function TopBar({ onMenu }) {
     </header>
   );
 }
-function BottomBar({ onMore, onAdd }) {
-  let { user } = useStore();
-  let r = can(user, 'purchases', 'own') || can(user, 'expenses', 'full');
-  let i = [
-    ['/', 'Home', LayoutDashboardIcon, 'home'],
-    ['/stock', 'Stock', BoxesIcon, 'stock'],
-    null,
-    ['/sales', 'Sales', ReceiptIcon, 'sales'],
-  ].filter((e) => (e === null ? r : can(user, e[3])));
+/** Home · Stock · + · Sales · Money · More. The four pages are chosen by the owner in Settings. */
+function BottomBar({ onMore, onAdd, moreOpen }) {
+  let { user, S } = useStore();
+  let pages = bottomPages(user, S.settings);
+  let mayAdd = quickAdds(user).length > 0;
+  let half = Math.min(2, Math.ceil(pages.length / 2));
+  let items = [...pages.slice(0, half), ...(mayAdd ? [null] : []), ...pages.slice(half)];
+  let { pathname } = useLocation();
+  let here = navFor(pathname)?.to;
+  // “Money” is Cash & Bank together with Today and who owes whom
+  let money = ['/today', '/dues'].includes(here) && !pages.some((n) => n.to === here) && pages.some((n) => n.to === '/banking') ? '/banking' : '';
+  let elsewhere = !money && !pages.some((n) => n.to === here);
+  let look = (on) => cx('flex min-h-[52px] w-full flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px] font-bold', on ? 'text-brand' : 'text-muted');
   return (
-    <nav
-      className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 px-2 pt-1.5 backdrop-blur-xl lg:hidden"
-      aria-label="Quick"
-    >
-      <ul
-        className="mx-auto grid max-w-md items-end"
-        style={{
-          gridTemplateColumns: `repeat(${i.length + 1}, minmax(0,1fr))`,
-        }}
-      >
-        {i.map((e, n) =>
-          e === null ? (
+    <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 px-1.5 pt-1 backdrop-blur-xl lg:hidden" aria-label="Quick">
+      <ul className="mx-auto grid max-w-lg items-end" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0,1fr))` }}>
+        {items.map((n) =>
+          n === null ? (
             <li key="add" className="flex justify-center">
               <button
                 onClick={onAdd}
@@ -484,32 +477,17 @@ function BottomBar({ onMore, onAdd }) {
               </button>
             </li>
           ) : (
-            <li key={e[0]}>
-              <NavLink
-                to={e[0]}
-                end={e[0] === '/'}
-                className={({ isActive }) =>
-                  cx(
-                    'flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] font-bold',
-                    isActive ? 'text-brand' : 'text-muted'
-                  )
-                }
-              >
-                {(() => {
-                  let [, , T] = e;
-                  return <T className="h-5 w-5" strokeWidth={2.1} />;
-                })()}
-                {e[1]}
+            <li key={n.to}>
+              <NavLink to={n.to} end={n.to === '/'} className={({ isActive }) => look(isActive || money === n.to)}>
+                <n.icon className="h-[22px] w-[22px]" strokeWidth={2.1} />
+                <span className="max-w-full truncate">{bottomLabel(n)}</span>
               </NavLink>
             </li>
           )
         )}
         <li>
-          <button
-            onClick={onMore}
-            className="flex w-full flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] font-bold text-muted"
-          >
-            <Grid2x2Icon className="h-5 w-5" strokeWidth={2.1} />
+          <button onClick={onMore} aria-expanded={moreOpen} className={look(moreOpen || elsewhere)}>
+            <Grid2x2Icon className="h-[22px] w-[22px]" strokeWidth={2.1} />
             More
           </button>
         </li>
@@ -517,37 +495,24 @@ function BottomBar({ onMore, onAdd }) {
     </nav>
   );
 }
+/** What this login may add with the big + button. */
+function quickAdds(user) {
+  return [
+    ['purchases', '/purchases?new=1', 'Purchase', 'Buy from a seller', ShoppingCartIcon, 'bg-brand-soft text-brand'],
+    ['sales', '/sales?new=1', 'Sale', 'Sell from stock', ReceiptIcon, 'bg-ok-soft text-ok'],
+    ['receipts', '/receipts?new=1', 'Money from dealer', 'He paid us', HandCoinsIcon, 'bg-ok-soft text-ok'],
+    ['expenses', '/expenses?new=1', 'Expense', 'Or a partner drawing', WalletIcon, 'bg-warn-soft text-warn'],
+    ['credit', '/credit?new=1', 'Credit', 'Money lent (kadam)', BadgeIndianRupeeIcon, 'bg-warn-soft text-warn'],
+    ['investors', '/investors?new=1', 'Investment', 'Money in or out', PiggyBankIcon, 'bg-accent-soft text-accent'],
+    ['payroll', '/payroll?new=1', 'Salary advance', 'Taken off the salary', BadgeIndianRupeeIcon, 'bg-surface2 text-ink'],
+    ['expenses', '/expenses?f=income&new=1', 'Other income', 'Interest from the bank', LandmarkIcon, 'bg-ok-soft text-ok'],
+    ['contacts', '/contacts?new=1', 'Contact', 'Seller, dealer, buyer', UserPlusIcon, 'bg-surface2 text-ink'],
+  ].filter(([area]) => (area === 'contacts' ? can(user, 'contacts', 'full') : canAdd(user, area)));
+}
 function QuickAddSheet({ open, onClose }) {
   let n = useNavigate();
   let { user } = useStore();
-  let i = [
-    [
-      'purchases',
-      '/purchases?new=1',
-      'Purchase',
-      'Buy from a seller',
-      ShoppingCartIcon,
-      'bg-brand-soft text-brand',
-    ],
-    ['sales', '/sales?new=1', 'Sale', 'Sell from stock', ReceiptIcon, 'bg-ok-soft text-ok'],
-    ['expenses', '/expenses?new=1', 'Expense', 'Rent, ads, delivery…', WalletIcon, 'bg-warn-soft text-warn'],
-    ['expenses', '/expenses?f=income&new=1', 'Other income', 'Interest from the bank', LandmarkIcon, 'bg-ok-soft text-ok'],
-    [
-      'investors',
-      '/investors?new=1',
-      'Investment',
-      'New investor contract',
-      PiggyBankIcon,
-      'bg-accent-soft text-accent',
-    ],
-    ['contacts', '/contacts?new=1', 'Contact', 'Seller, dealer, buyer', UserPlusIcon, 'bg-surface2 text-ink'],
-  ].filter((e) =>
-    e[0] === 'contacts'
-      ? can(user, 'contacts', 'full')
-      : e[0] === 'purchases'
-        ? can(user, 'purchases', 'own')
-        : can(user, e[0], 'full')
-  );
+  let i = quickAdds(user);
   return (
     <Modal open={open} onClose={onClose} title="Add new" sub="What do you want to record?">
       <div className="grid grid-cols-2 gap-2.5">
@@ -645,7 +610,7 @@ export function AppLayout({ children }) {
           {children}
         </main>
       </div>
-      <BottomBar onMore={() => n(true)} onAdd={() => i(true)} />
+      <BottomBar onMore={() => n(!t)} moreOpen={t} onAdd={() => i(true)} />
       <QuickAddSheet open={r} onClose={() => i(false)} />
       <ChangePasswordDialog open={a} onClose={() => o(false)} />
     </div>

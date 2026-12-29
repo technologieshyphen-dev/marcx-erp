@@ -1,4 +1,3 @@
-import { docName } from '../lib/actions.js';
 import { DownloadIcon, FileTextIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
 import { TAX_LABELS } from '../components/status.jsx';
@@ -183,11 +182,17 @@ function InvoiceDoc({ s: e }) {
       <DocHeader
         title={normal ? 'Bill' : 'Tax invoice'}
         subtitle={normal ? '' : full ? 'GST on full price' : 'Margin scheme – Rule 32(5)'}
-        no={e.id}
+        no={normal ? t.billNo(e.id) : e.id}
         date={e.date}
         extra={
           !normal && (
             <>
+              {t.billNo(e.id) !== e.id && (
+                <>
+                  <br />
+                  <b>Our no:</b> {t.billNo(e.id)}
+                </>
+              )}
               <br />
               <b>Place of supply:</b> {t.posOf(e)}
               {' ('}
@@ -387,7 +392,7 @@ function NoteDoc({ n: e }) {
         extra={
           <>
             <br />
-            <b>Against invoice:</b> {n.id}
+            <b>Against bill:</b> {n.tax === 'bos' ? c.billNo(n.id) : n.id}
             {' ('}
             {fmtDate(n.date)})
           </>
@@ -541,7 +546,7 @@ function ReceiptDoc({ p }) {
         {p.mode}
         {p.utr || p.ref ? ` · ref ${p.utr || p.ref}` : ''}
         {' against '}
-        <b>{docName(p.doc) || 'account (advance)'}</b>.
+        <b>{c.paidFor(p)}</b>.
         {p.payers?.length > 0 && (
           <div className="mt-2 text-[12px]">
             {'Paid from: '}
@@ -637,7 +642,7 @@ function listDocuments(e, t) {
   t.sales.forEach((t) => {
     n.push({
       id: `INV:${t.id}`,
-      no: t.id,
+      no: e.billNo(t.id),
       date: t.date,
       type: t.tax === 'bos' ? 'Normal bill' : 'GST bill',
       sub: TAX_LABELS[t.tax],
@@ -651,7 +656,7 @@ function listDocuments(e, t) {
         no: t.challan,
         date: t.shippedOn,
         type: 'Delivery challan',
-        sub: `Shipping ${t.id}`,
+        sub: `Goods of bill ${e.billNo(t.id)}`,
         party: e.C(t.contact),
         amt: e.saleTotal(t),
       });
@@ -688,7 +693,7 @@ function listDocuments(e, t) {
       no: t.id,
       date: t.date,
       type: t.kind === 'in' ? 'Payment receipt' : 'Payment voucher',
-      sub: docName(t.doc) || 'Advance',
+      sub: e.paidFor(t),
       party: e.C(t.contact || (t.kind === 'in' ? e.SL(t.doc) : e.P(t.doc))?.contact),
       amt: t.amount,
     })
@@ -712,7 +717,7 @@ function listDocuments(e, t) {
       date: t.date,
       cancelled: t.status === 'cancelled',
       type: t.units?.length ? 'Sales return' : t.kind === 'credit' ? 'Credit note' : 'Debit note',
-      sub: (t.units?.length ? 'Sales return · ' : '') + t.invoice,
+      sub: `${t.units?.length ? 'Goods came back, ' : ''}bill ${e.billNo(t.invoice)}`,
       party: e.C(e.SL(t.invoice)?.contact),
       amt: t.amount,
     })
@@ -723,7 +728,7 @@ function listDocuments(e, t) {
       no: t.id,
       date: t.date,
       type: 'Proforma',
-      sub: t.status === 'converted' ? `→ ${t.invoice}` : 'Draft',
+      sub: t.status === 'converted' ? `Bill ${e.billNo(t.invoice)}` : 'Draft',
       party: e.C(t.contact),
       amt: t.lines.reduce((e, t) => e + t.price, 0),
     })
@@ -772,12 +777,12 @@ export function DocsPage() {
     <>
       <PageHeader
         title="Documents"
-        sub="All documents in one book, own number series per financial year (INV/26-27/0001…). Cancelled ones keep their number."
+        sub="Every bill, note and voucher, to print or to send. A cancelled one keeps its number."
       />
       <Card>
         <div className="flex flex-col gap-3">
           {!S.settings.gstin && (
-            <Callout tone="warn" title="Company GSTIN missing">
+            <Callout tone="warn" title="The GST number of the company is missing">
               Enter it once in Settings — it prints on every document automatically.
             </Callout>
           )}

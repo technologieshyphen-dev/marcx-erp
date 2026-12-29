@@ -7,8 +7,6 @@ import {
   Callout,
   Card,
   DataTable,
-  DefList,
-  Hint,
   Money,
   Segmented,
   PageHeader,
@@ -21,22 +19,20 @@ import { alive } from '../lib/actions.js';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
-import { periodDays, periodName, periodShort, periodSpan } from '../lib/periods.js';
+import { periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { useOpenRef } from '../lib/openref.js';
+import { CompareMonths, MonthReport, SavedReports } from '../components/monthReport.jsx';
 const plColumns = (e) => [
   {
     key: 'm',
-    label: 'Period',
+    label: 'Month',
     mobile: 'title',
     render: (t) => (
       <div>
         <b>{periodName(t.m)}</b>
         <div className="num text-[11.5px] text-muted">
           {periodSpan(t.m, e.RULES)}
-          {' · '}
-          {periodDays(t.m, e.RULES)}
-          {' d'}
         </div>
       </div>
     ),
@@ -50,19 +46,19 @@ const plColumns = (e) => [
   },
   {
     key: 'turnover',
-    label: 'Turnover',
+    label: 'Sales',
     num: true,
     render: (e) => inr(e.turnover),
   },
   {
     key: 'costs',
-    label: 'Cost',
+    label: 'Bought for',
     num: true,
     render: (e) => inr(e.costs),
   },
   {
     key: 'gross',
-    label: 'Gross',
+    label: 'Profit from sales',
     num: true,
     render: (e) => <Money v={e.gross} />,
   },
@@ -74,13 +70,13 @@ const plColumns = (e) => [
   },
   {
     key: 'sexp',
-    label: 'Sale exp',
+    label: 'Delivery, commission',
     num: true,
     render: (e) => inr(e.sexp),
   },
   {
     key: 'opex',
-    label: 'Office exp',
+    label: 'Expenses',
     num: true,
     render: (e) => inr(e.opex),
   },
@@ -92,14 +88,14 @@ const plColumns = (e) => [
   },
   {
     key: 'final',
-    label: 'Final',
+    label: 'Profit',
     num: true,
     mobile: 'amount',
     render: (e) => <Money v={e.final} className="font-bold" />,
   },
   {
     key: 'mg',
-    label: 'GST on margin',
+    label: 'GST to pay',
     num: true,
     render: (e) => (e.marginGst ? inr(e.marginGst) : '—'),
   },
@@ -172,18 +168,20 @@ const plCsv = (e, t, n) =>
     ]),
   ]);
 function MonthlyPL() {
-  let { c, taxView } = useStore();
+  let { c, taxView, setMonth, user } = useStore();
+  let nav = useNavigate();
+  let openMonth = (m) => (setMonth(m), nav(can(user, 'partners') ? '/profit' : '/sales'));
   let n = c.months().map(c.monthPL);
   return (
     <Card
-      title="Profit & loss by accounting period"
-      sub="Period = 6th → 5th (named after the month it starts). Final = turnover − cost − sale exp − office exp − salaries + other income. GST on the margin still has to be paid from it."
+      title="Profit month by month"
+      sub="Sales − purchase price of the sold items − delivery − expenses − salaries. The GST still has to be paid from it."
       actions={
         <Button
           variant="secondary"
           size="sm"
           icon={DownloadIcon}
-          onClick={() => plCsv(c, 'marcx-pl-by-period', n)}
+          onClick={() => plCsv(c, 'marcx-profit-by-month', n)}
         >
           Excel
         </Button>
@@ -191,21 +189,22 @@ function MonthlyPL() {
     >
       {taxView !== 'all' && (
         <div className="mb-3">
-          <Callout tone="info" title="P&L always shows the whole book">
-            The tax filter changes lists, not profit. Profit includes every sale.
+          <Callout tone="info" title="The profit always counts every sale">
+            The filter “GST bills / Normal bills” changes only the lists.
           </Callout>
         </div>
       )}
       <DataTable
-            exportName="profit-by-period"
+            exportName="profit-by-month"
         rows={n}
+        onRow={(x) => openMonth(x.m)}
         rowKey={(e) => e.m}
         columns={plColumns(c)}
         hide={n.some((x) => x.oinc) ? [] : ['oinc']}
         foot={plTotals(n)}
         footMobile={
           <div className="flex justify-between">
-            <span>Total final</span>
+            <span>All months</span>
             <Money v={((e) => n.reduce((t, n) => t + n[e], 0))('final')} />
           </div>
         }
@@ -224,7 +223,7 @@ function YearlyPL() {
   return (
     <Card
       title={`Year ${n}`}
-      sub={o ? `${fmtDate(o.range.start)} → ${fmtDate(s.range.end)} · the periods named in ${n}` : ''}
+      sub={o ? `${fmtDate(o.range.start)} to ${fmtDate(s.range.end)}` : ''}
       actions={
         <>
           <Select value={n} onChange={(e) => r(e.target.value)} options={t} className="w-28" />
@@ -240,11 +239,11 @@ function YearlyPL() {
       }
     >
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Turnover" value={inr(a('turnover'))} />
-        <Stat label="Gross profit" value={inr(a('gross'))} tone="ok" />
+        <Stat label="Sales" value={inr(a('turnover'))} />
+        <Stat label="Profit from sales" value={inr(a('gross'))} tone="ok" />
         <Stat label="Expenses + salaries" value={inr(a('opex') + a('sal') + a('sexp'))} tone="warn" />
         <Stat
-          label="Final profit"
+          label="Profit after expenses"
           value={inr(a('final'))}
           tone={a('final') < 0 ? 'neg' : 'brand'}
           valueTone={a('final') < 0 ? 'text-neg' : 'text-pos'}
@@ -252,10 +251,6 @@ function YearlyPL() {
       </div>
       <DataTable
             exportName={`profit-${n}`} rows={i} rowKey={(e) => e.m} columns={plColumns(c)} hide={i.some((x) => x.oinc) ? [] : ['oinc']} foot={plTotals(i)} />
-      <Hint className="mt-3">
-        Changing the period rule later only changes how future dates are grouped — the total of all periods
-        always equals the total of all transactions.
-      </Hint>
     </Card>
   );
 }
@@ -285,7 +280,7 @@ function StockAgeingReport() {
           empty="Nothing older than 15 days"
           hide={cost ? [] : ['v']}
           columns={[
-            { key: 'u', label: 'Unit', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
+            { key: 'u', label: 'Item', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
             { key: 's', label: 'Serial', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{u.serial}</span> },
             { key: 'st', label: 'Where', render: (u) => (u.status === 'at_dealer' ? `At ${c.C(u.dealer).name}` : u.location || 'Office') },
             { key: 'by', label: 'Bought by', render: (u) => c.staffName(c.P(u.pb)?.staff) },
@@ -313,7 +308,7 @@ function FastMovers() {
         hide={cost ? [] : ['p', 'm']}
         columns={[
           { key: 'n', label: 'Model', mobile: 'title', render: (r) => <b>{r.name}</b> },
-          { key: 'k', label: 'SKU', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.key}</span> },
+          { key: 'k', label: 'Code', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.key}</span> },
           { key: 's', label: 'Sold', num: true, mobile: 'badge', render: (r) => r.sold },
           { key: 'd', label: 'Avg days to sell', num: true, render: (r) => r.avgDays.toFixed(1) },
           { key: 'r', label: 'Sales', num: true, render: (r) => inr(r.revenue) },
@@ -347,7 +342,7 @@ function StaffReport() {
           exportName={`staff-${month}`}
           rows={rows}
           rowKey={(r) => r.st.id}
-          empty="No buying or selling this period"
+          empty="Nothing bought or sold in this month"
           hide={cost ? [] : ['p', 'm']}
           columns={[
             { key: 'n', label: 'Staff', mobile: 'title', render: (r) => <b>{r.st.name}</b> },
@@ -381,38 +376,6 @@ function StaffReport() {
     </>
   );
 }
-function BalancePosition() {
-  let { c } = useStore();
-  let b = c.balanceCheck();
-  let ok = Math.abs(b.difference) <= 1;
-  let side = (title, rows, total, tone) => (
-    <Card title={title}>
-      <DefList rows={[...rows.map(([k, v]) => [k, inr(v)]), ['Total', inr(total), true]]} />
-    </Card>
-  );
-  return (
-    <div className="flex flex-col gap-4">
-      <div className={cx('rounded-2xl p-4 text-white', ok ? 'bg-gradient-to-br from-ok to-[#0f5132]' : 'bg-gradient-to-br from-neg to-[#7a0f1c]')}>
-        <div className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-80">Balance check</div>
-        <div className="mt-1 font-display text-[20px] font-extrabold">
-          Assets {inr(b.totalAssets)} − Liabilities {inr(b.totalLiab)} = {inr(b.netAssets)}
-        </div>
-        <div className="mt-1 text-[13px]">
-          Partners&apos; + investors&apos; capital + retained profit = {inr(b.totalEquity)} ·{' '}
-          {ok ? <b>Tallies ✓</b> : <b>Difference {inr(b.difference)} — find the missing entry</b>}
-        </div>
-      </div>
-      <div className="grid gap-4 lg:grid-cols-3">
-        {side('What the business has', b.assets, b.totalAssets)}
-        {side('What it owes', b.liabilities, b.totalLiab)}
-        {side('Whose money it is', b.equity, b.totalEquity)}
-      </div>
-      <Hint>
-        Cash + bank + stock + receivables + credit given + advances paid − payables − advances received = partners&apos; capital + investors&apos; capital + retained profit. A difference usually means a sale or bill dated before go-live, or an opening balance not entered.
-      </Hint>
-    </div>
-  );
-}
 function ProfitTrend() {
   let { c } = useStore();
   let t = c.months().map(c.monthPL);
@@ -421,18 +384,18 @@ function ProfitTrend() {
   return (
     <>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Stat label="Closing now" value={inr(r)} />
-        <Stat label="Total GST if all billed with tax" value={inr(n)} tone="warn" valueTone="text-neg" />
+        <Stat label="Cash and bank now" value={inr(r)} />
+        <Stat label="GST of all months" value={inr(n)} tone="warn" valueTone="text-neg" />
         <Stat
-          label="Closing after paying that GST"
+          label="Left after paying it"
           value={inr(r - n)}
           tone={r - n < 0 ? 'neg' : 'ok'}
           valueTone={r - n < 0 ? 'text-neg' : 'text-pos'}
         />
       </div>
       <Card
-        title="GST tax cost — margin scheme"
-        sub="Per period: GST = margin × 18 ÷ 118 (tax included). A projection only — it hides or removes nothing."
+        title="GST to pay, month by month"
+        sub="GST is the government’s tax on your profit from sales: profit × 18 ÷ 118"
       >
         <DataTable
             exportName="gst-on-margin"
@@ -441,7 +404,7 @@ function ProfitTrend() {
           columns={[
             {
               key: 'm',
-              label: 'Period',
+              label: 'Month',
               mobile: 'title',
               render: (t) => (
                 <div>
@@ -459,13 +422,13 @@ function ProfitTrend() {
             },
             {
               key: 'mg',
-              label: 'Margin',
+              label: 'Profit from these sales',
               num: true,
               render: (e) => inr(e.margin),
             },
             {
               key: 'g',
-              label: 'GST payable',
+              label: 'GST to pay',
               num: true,
               mobile: 'amount',
               render: (e) => <span className="text-neg">{inr(e.gst)}</span>,
@@ -480,8 +443,7 @@ function ProfitTrend() {
         />
         <div className="mt-3">
           <Callout tone="warn" title="Confirm with your CA">
-            Turnover is above ₹40 lakh — confirm GST registration and margin-scheme treatment (Rule 32(5)
-            CGST).
+            Ask your CA to confirm the GST registration and the tax on the profit only (margin scheme, Rule 32(5) CGST).
           </Callout>
         </div>
       </Card>
@@ -542,12 +504,14 @@ function Ageing() {
     })
     .filter((e) => e.n || e.due)
     .sort((e, t) => t.t - e.t);
-  let s = (e, t, n) => (
+  let nav = useNavigate();
+  let s = (e, t, n, to) => (
     <Card title={e}>
       <DataTable
             exportName={e.toLowerCase().replace(/ /g, '-')}
         dense
         rows={t}
+        onRow={() => nav(to)}
         rowKey={(e) => e.l}
         columns={[
           {
@@ -577,11 +541,11 @@ function Ageing() {
   return (
     <>
       <div className="grid gap-5 lg:grid-cols-3">
-        {s('Stock ageing', r, '')}
-        {s('Receivables ageing', i, 'text-pos')}
-        {s('Payables ageing', a, 'text-neg')}
+        {s('How old is the stock', r, '', '/stock')}
+        {s('Dealers owe us', i, 'text-pos', '/dues')}
+        {s('We owe sellers', a, 'text-neg', '/dues?f=sellers')}
       </div>
-      <Card title="Dealer / buyer-wise">
+      <Card title="Every buyer">
         <DataTable
             exportName="dealer-wise"
           rows={o}
@@ -627,17 +591,17 @@ function Ageing() {
   );
 }
 export function ReportsPage() {
-  let [e, t] = useFilterParam('pl');
-  let { month, c, user } = useStore();
-  let full = can(user, 'partners');
+  let [e, t] = useFilterParam('report');
+  let { user, S } = useStore();
+  let staffReport = user.role === 'owner' || (user.role === 'admin' && S.settings.staffProfitPartners);
   return (
     <>
       <PageHeader
         title="Reports"
-        sub={`Selected period ${periodName(month)} (${periodSpan(month, c.RULES)}) · totals on every table`}
+        sub="Every report for a month or for any days. Tap a line to open the entry."
         actions={
           <Button variant="secondary" icon={PrinterIcon} onClick={() => window.print()}>
-            Print / PDF
+            Print
           </Button>
         }
       />
@@ -645,25 +609,29 @@ export function ReportsPage() {
         value={e}
         onChange={t}
         items={[
-          ['pl', 'P&L by period'],
-          ['year', 'Year report'],
-          ...(full ? [['balance', 'Balance check']] : []),
-          ['gst', 'GST tax cost'],
-          ['ageing', 'Ageing & dealers'],
-          ['stock', 'Stock ageing'],
-          ['fast', 'Fast movers'],
-          ['staff', 'By staff & team'],
+          ['report', 'Month report'],
+          ['compare', 'Compare two months'],
+          ['saved', 'Saved in Drive'],
+          ['pl', 'Month by month'],
+          ['year', 'Year'],
+          ['gst', 'GST'],
+          ['ageing', 'Dues & buyers'],
+          ['stock', 'Old stock'],
+          ['fast', 'Fast sellers'],
+          ...(staffReport ? [['staff', 'Staff & teams']] : []),
         ]}
       />
-      <div className="print-area flex flex-col gap-5">
+      <div className={cx('flex flex-col gap-5', e !== 'report' && 'print-area')}>
+        {e === 'report' && <MonthReport onSaved={() => t('saved')} />}
+        {e === 'compare' && <CompareMonths />}
+        {e === 'saved' && <SavedReports />}
         {e === 'pl' && <MonthlyPL />}
-        {e === 'balance' && full && <BalancePosition />}
         {e === 'gst' && <ProfitTrend />}
         {e === 'year' && <YearlyPL />}
         {e === 'ageing' && <Ageing />}
         {e === 'stock' && <StockAgeingReport />}
         {e === 'fast' && <FastMovers />}
-        {e === 'staff' && <StaffReport />}
+        {e === 'staff' && staffReport && <StaffReport />}
       </div>
     </>
   );

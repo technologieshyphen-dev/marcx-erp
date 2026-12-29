@@ -25,7 +25,7 @@ import {
   Select,
   cx,
 } from '../components/ui.jsx';
-import { AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, teamsOf } from '../lib/access.js';
+import { ADD_AREAS, AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, roleAdds, teamsOf } from '../lib/access.js';
 import { deleteRecord, restoreRecord, saveUser, toggleUser } from '../lib/actions.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
@@ -60,7 +60,7 @@ function UserForm({ user, onClose }) {
       open
       onClose={onClose}
       title={user ? `Edit ${user.name}` : 'New user'}
-      sub="Roles decide who can open or edit a screen — never what is in the books"
+      sub="The role decides which pages this person sees"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -153,6 +153,8 @@ function UserForm({ user, onClose }) {
                 onClick={() =>
                   d({
                     role: e,
+                    adds: undefined, // the new role starts with its usual ticks
+                    ...(e === 'staff' && !a.staffId ? { staffId: 'new' } : e !== 'staff' && a.staffId === 'new' ? { staffId: '' } : {}),
                   })
                 }
                 className={cx(
@@ -187,21 +189,31 @@ function UserForm({ user, onClose }) {
             />
           </Field>
         )}
-        {a.role === 'staff' && (
-          <Field label="Linked staff record" hint="They see only their own purchases and payslip">
+        {a.role !== 'investor' && (
+          <Field label="Staff name of this login" required={a.role === 'staff'} hint={a.role === 'staff' ? '“Bought by” and “Sold by” are filled from it. They see only their own work and salary.' : '“Bought by” and “Sold by” are filled from it'}>
             <Select
-              value={a.staffId}
-              onChange={(e) =>
-                d({
-                  staffId: e.target.value,
-                })
-              }
-              options={[['new', '+ Make a new staff record with this name'], ...S.staff.filter((e) => !e.office).map((e) => [e.id, e.name])]}
+              value={a.staffId || ''}
+              onChange={(e) => d({ staffId: e.target.value })}
+              options={[...(a.role === 'staff' ? [['new', '+ New staff member with this name']] : [['', 'No staff name: chosen on each entry']]), ...S.staff.filter((e) => a.role !== 'staff' || !e.office).map((e) => [e.id, e.name])]}
             />
           </Field>
         )}
+        {!['investor', 'owner', 'admin'].includes(a.role) && (
+          <Field label="May add new entries in">
+            <div className="grid gap-x-4 sm:grid-cols-2">
+              {ADD_AREAS.filter(([k]) => PERMISSIONS[a.role]?.[k]).map(([k, label]) => {
+                let list = Array.isArray(a.adds) ? a.adds : roleAdds(a.role);
+                return (
+                  <label key={k} className="flex min-h-10 cursor-pointer items-center gap-3 text-[13.5px]">
+                    <input type="checkbox" className="h-5 w-5" checked={list.includes(k)} onChange={(e) => d({ adds: e.target.checked ? [...list, k] : list.filter((x) => x !== k) })} /> {label}
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
+        )}
         {a.role === 'investor' && (
-          <Field label="Linked investor" hint="They see only their own statement">
+          <Field label="Whose account" required hint="They see only this account, with everything that belongs to it. They cannot change anything.">
             <Select
               value={a.investorId}
               onChange={(e) =>
@@ -209,7 +221,7 @@ function UserForm({ user, onClose }) {
                   investorId: e.target.value,
                 })
               }
-              options={S.investors.map((e) => [e.id, e.name])}
+              options={S.investors.filter((e) => !e.of).map((e) => [e.id, `${e.name} (${e.kind === 'partner' ? 'partner' : 'investor'})`])}
             />
           </Field>
         )}
@@ -302,8 +314,8 @@ export function UsersPage() {
   return (
     <>
       <PageHeader
-        title="Users & roles"
-        sub="Hawas (super admin) creates the logins, gives the roles, changes, switches off or deletes them. The audit log keeps who did what."
+        title="Users"
+        sub="Every person has an own login. The role decides what they see, the ticks what they may add."
         actions={
           s && (
             <Button icon={UserPlusIcon} onClick={() => i(null)}>

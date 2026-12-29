@@ -1,14 +1,17 @@
 // Money received from dealers: typed by hand, or read from payment screenshots (one or many).
 import { AlertTriangleIcon, CheckIcon, FileSpreadsheetIcon, ImageIcon, PencilIcon, PlusIcon, SearchIcon, Share2Icon, TrashIcon, XIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { alive, allocateReceipt, docName, findUtr, isOpenDoc, needsRetype, openDoc, readingLog, recordDealerReceipt, twinReceipt } from '../lib/actions.js';
+import { alive, allocateReceipt, findUtr, isOpenDoc, needsRetype, readingLog, recordDealerReceipt, twinReceipt } from '../lib/actions.js';
 import { canAsk } from '../lib/access.js';
+import { canBackdate } from '../lib/live.js';
 import { isApprover } from '../lib/approvals.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { matchDealer } from '../lib/payread.js';
 import { useChange } from '../lib/useChange.js';
 import { api, downloadPdf, photoCanvas, prepareFile, uploadFile } from '../sync/client.js';
+import { createEngine } from '../lib/engine.js';
 import { useStore } from '../store.jsx';
+import { EntryDate, EnteredBy } from './entry.jsx';
 import { AccountField, startVia } from './money.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from './remarks.jsx';
 import { useRemove } from './remove.jsx';
@@ -163,6 +166,67 @@ function UnitPicker({ contact, value, onChange, amount }) {
   );
 }
 
+/** Ticked lines in the order they were ticked → { line key: amount }. A typed amount goes before the worked-out one. */
+export function sharesOut(lines, picks, own, amount) {
+  let left = amount;
+  const out = {};
+  for (const key of picks) {
+    const l = lines.find((x) => x.key === key);
+    if (!l) continue;
+    const v = own[key] !== undefined && own[key] !== '' ? +own[key] || 0 : Math.max(0, Math.min(left, l.due));
+    out[key] = Math.round(v * 100) / 100;
+    left -= v;
+  }
+  return { manual: out, left: Math.round(left * 100) / 100 };
+}
+/** "What is this money for?": every open bill and old-balance line of the dealer. Nothing is chosen for the user. */
+export function PickLines({ lines, picks, own, amount, onChange, all }) {
+  const { manual, left } = sharesOut(lines, picks, own, amount);
+  const tick = (l, on) => onChange({ picks: on ? [...picks, l.key] : picks.filter((k) => k !== l.key), own: Object.fromEntries(Object.entries(own).filter(([k]) => k !== l.key)) });
+  const open = lines.filter((l) => l.due > 0.5);
+  const oldest = () => {
+    let rest = amount;
+    const next = [];
+    for (const l of open) {
+      if (rest <= 0.5) break;
+      next.push(l.key);
+      rest -= l.due;
+    }
+    onChange({ picks: next, own: {} });
+  };
+  if (!lines.length) return <Hint>Nothing is open for this dealer. The whole amount is kept as his advance.</Hint>;
+  return (
+    <div className="flex flex-col gap-2">
+      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+        {lines.map((l) => {
+          const on = picks.includes(l.key);
+          const paid = l.due <= 0.5 && !on;
+          return (
+            <li key={l.key} className={cx('flex items-center gap-2 pr-3', on && 'bg-brand-soft/60')}>
+              <label className={cx('flex min-h-14 min-w-0 flex-1 items-center gap-3 py-2 pl-3.5', paid ? 'opacity-60' : 'cursor-pointer')}>
+                <input type="checkbox" className="h-5 w-5 shrink-0" checked={on} disabled={paid} onChange={(e) => tick(l, e.target.checked)} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13.5px] font-semibold">{l.what || l.bill}</span>
+                  <span className="block text-[12px] text-muted">
+                    {[l.what && l.bill, l.kind === 'old' && !l.own ? '' : fmtDate(l.date), paid ? 'paid already' : `${inr(l.due)} due`, l.hold > 0 && `${inr(l.hold)} on hold`].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
+              </label>
+              {on && <Input type="number" inputMode="decimal" aria-label={`Amount for ${l.what || l.bill}`} className="!w-28 shrink-0 text-right font-bold" value={own[l.key] ?? (manual[l.key] || '')} onChange={(e) => onChange({ picks, own: { ...own, [l.key]: e.target.value } })} />}
+            </li>
+          );
+        })}
+      </ul>
+      {!all && open.length > 1 && amount > 0 && !picks.length && (
+        <button type="button" onClick={oldest} className="min-h-10 self-start text-[13px] font-semibold text-brand underline underline-offset-4">
+          Fill it from the oldest line
+        </button>
+      )}
+      {amount > 0 && picks.length > 0 && Math.abs(left) > 0.5 && <p className={cx('text-[12.5px] font-semibold', left < 0 ? 'text-neg' : 'text-accent')}>{left < 0 ? `${inr(-left)} more than the money received` : `${inr(left)} is left over and stays as his advance`}</p>}
+    </div>
+  );
+}
+
 /** One receipt: typed, or filled from a screenshot. With `edit`, corrects an existing one (approval for staff). */
 export function DealerReceiptForm({ dealer, onClose, edit, first }) {
   const { S, c, act, user, toast } = useStore();
@@ -181,8 +245,12 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
     utr: edit?.utr || first?.utr || '',
     payer: edit?.payer || first?.payer || '',
     app: edit?.app || first?.app || '',
-    alloc: edit ? (edit.alloc === 'units' ? 'units' : 'fifo') : 'fifo',
-    manual: {},
+    alloc: edit?.alloc === 'units' ? 'units' : 'manual',
+    // the lines this money is for, in the order they were ticked, and amounts typed by hand
+    picks: edit ? S.pay.filter((p) => p.rcpt === edit.id && p.status !== 'cancelled' && p.doc).map((p) => (p.line ? `${p.doc}#${p.line}` : p.doc)) : [],
+    own: edit ? Object.fromEntries(S.pay.filter((p) => p.rcpt === edit.id && p.status !== 'cancelled' && p.doc).map((p) => [p.line ? `${p.doc}#${p.line}` : p.doc, p.amount])) : {},
+    advance: false,
+    paidOn: edit?.paidOn || '',
     units: edit ? S.pay.filter((p) => p.rcpt === edit.id && p.status !== 'cancelled').flatMap((p) => p.units || []) : [],
     note: edit?.note || '',
     payers: [],
@@ -204,28 +272,36 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
   const twin = findUtr(S, o.utr, edit?.id);
   const same = !twin && amount > 0 && o.contact ? twinReceipt(S, { contact: o.contact, amount, date: o.date }, edit?.id) : null;
 
+  // Correcting: the book without this receipt, so that every bill of the dealer can be chosen again.
+  const base = useMemo(() => {
+    if (!edit) return S;
+    const copy = structuredClone(S);
+    copy.pay.filter((p) => p.rcpt === edit.id).forEach((p) => (p.status = 'cancelled'));
+    return copy;
+  }, [S, edit]);
+  const lines = useMemo(() => (o.contact ? (edit ? createEngine(base) : c).dealerLines(o.contact, { all: !!edit }) : []), [base, c, edit, o.contact]);
+  const given = sharesOut(lines, o.picks, o.own, amount);
+  const manual = Object.fromEntries(Object.entries(given.manual).filter(([, v]) => v > 0));
   // The split shown before saving is worked out by the same code that saves it.
   const plan = useMemo(() => {
-    if (!o.contact || !amount) return { rows: [], advance: 0, due: [] };
+    if (!o.contact || !amount) return { rows: [], advance: 0 };
     try {
-      let base = S;
-      if (edit) {
-        base = structuredClone(S);
-        base.pay.filter((p) => p.rcpt === edit.id).forEach((p) => (p.status = 'cancelled'));
-      }
-      return allocateReceipt(base, { ...o, amount });
+      return allocateReceipt(base, { ...o, manual, amount });
     } catch (e) {
-      return { rows: [], advance: 0, due: [], error: e.message };
+      return { rows: [], advance: 0, error: e.message };
     }
-  }, [S, o, amount, edit]);
-  const oldDue = o.contact ? c.openDue(o.contact) : 0;
-  const dueList = c.sales().filter((s) => s.contact === o.contact && c.saleDue(s) > 0).sort((a, b) => a.date.localeCompare(b.date));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, o, amount]);
+  const openLines = lines.filter((l) => l.due > 0.5);
+  const mustPick = o.alloc === 'manual' && openLines.length > 0 && !Object.keys(manual).length && !o.advance;
+  const freeDate = !!edit || canBackdate(S.settings, user);
 
   const fill = (x) => {
     const free = (k) => !touched.current.has(k);
     const put = {};
     if (free('amount')) put.amount = x.amount ? String(x.amount) : '';
-    if (free('date') && x.date) put.date = x.date;
+    if (free('date') && x.date && freeDate) put.date = x.date;
+    put.paidOn = x.date || '';
     for (const k of ['time', 'utr', 'payer', 'app']) if (free(k)) put[k] = x[k];
     if (free('acct')) Object.assign(put, startVia(S, user, 'in', x.mode));
     if (!dealer && free('contact')) {
@@ -261,15 +337,17 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
     if (!o.contact) return toast('Choose the dealer', 'neg');
     if (!(amount > 0)) return toast('Enter the amount received', 'neg');
     if (twin) return toast(`This payment is already entered on ${twin.rcpt || twin.id}`, 'neg');
+    if (mustPick) return toast('Tick what this money is for, or “Keep it as advance”', 'neg');
+    if (plan.error) return toast(plan.error, 'neg');
     if (!checked) return toast(big && +o.amountAgain !== amount ? 'Type the amount again to confirm it' : 'Look at the screenshot and tick “Amount checked”', 'neg');
     if (edit) {
-      if (change('editReceipt', { id: edit.id, ...o, amount, manual: o.alloc === 'manual' ? o.manual : undefined, units: o.alloc === 'units' ? o.units : undefined, reason }, { ref: edit.id, summary: `${inr(edit.amount)} → ${inr(amount)}`, okMessage: 'Receipt corrected' })) onClose();
+      if (change('editReceipt', { id: edit.id, contact: o.contact, date: o.date, time: o.time, acct: o.acct, mode: o.mode, utr: o.utr, payer: o.payer, app: o.app, note: o.note, remark: o.remark, remarkPrint: o.remarkPrint, alloc: o.alloc, amount, manual: o.alloc === 'manual' ? manual : undefined, units: o.alloc === 'units' ? o.units : undefined, reason }, { ref: edit.id, summary: `${inr(edit.amount)} → ${inr(amount)}`, okMessage: 'Receipt corrected' })) onClose();
       return;
     }
     setBusy('Saving…');
     try {
       const saved = await keepShot(shot, o.date);
-      const ok = act((s) => recordDealerReceipt(s, { ...o, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [] }), { action: 'Dealer receipt', detail: [`${c.C(o.contact).name} · ${inr(amount)}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') }, `Received ${inr(amount)} · balance updated`);
+      const ok = act((s) => recordDealerReceipt(s, { ...o, paidOn: o.paidOn && o.paidOn !== o.date ? o.paidOn : '', manual, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [] }), { action: 'Dealer receipt', detail: [`${c.C(o.contact).name} · ${inr(amount)}`, `for ${Object.keys(manual).map((k) => lines.find((l) => l.key === k)?.bill).join(', ') || (o.alloc === 'units' ? 'chosen items' : 'advance')}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') }, `Received ${inr(amount)} · balance updated`);
       if (ok) onClose();
     } catch (e) {
       toast(e.message, 'neg');
@@ -285,7 +363,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
       wide
       onClose={onClose}
       title={edit ? `Correct ${edit.id}` : 'Receive payment'}
-      sub={edit ? 'The old split is cancelled and made again. Staff changes wait for approval.' : 'Type it, or upload the payment screenshot — then check and confirm'}
+      sub={edit ? 'Every bill and old-balance line of the dealer can be chosen again' : 'Type it or upload the payment screenshot, then tick what the money is for'}
       footer={
         <>
           <div className="mr-auto text-[13px]">
@@ -363,12 +441,19 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
             {shot && !edit && amount > 0 && <AmountCheck amount={amount} checked={o.amountChecked} again={o.amountAgain} big={big} onChange={(x) => set(x, 'check')} />}
           </div>
           <Field label="Dealer" required className="col-span-2" hint={guessed ? `Chosen from the payer name “${o.payer}” — check it` : ''}>
-            <Select value={o.contact} className={need((!o.contact || guessed) && read)} onChange={(e) => (setGuessed(false), set({ contact: e.target.value, manual: {}, units: [] }))} options={[['', 'Choose…'], ...list.map((k) => [k.id, `${k.name} · due ${inr(c.ledger(k.id).balance)}`])]} />
+            <Select value={o.contact} className={need((!o.contact || guessed) && read)} onChange={(e) => (setGuessed(false), set({ contact: e.target.value, picks: [], own: {}, units: [], advance: false }))} options={[['', 'Choose…'], ...list.map((k) => [k.id, `${k.name} · due ${inr(c.ledger(k.id).balance)}`])]} />
           </Field>
-          <Field label="Date" required className="col-span-2">
-            <Input type="date" max={TODAY} value={o.date} className={doubtful(read, 'date', o.date) || need(read && !read.date)} onChange={(e) => set({ date: e.target.value })} />
-            <Conf read={read} field="date" value={o.date} original={read?.date || ''} />
-          </Field>
+          {freeDate ? (
+            <Field label="Date" required className="col-span-2">
+              <Input type="date" max={TODAY} value={o.date} className={doubtful(read, 'date', o.date) || need(read && !read.date)} onChange={(e) => set({ date: e.target.value })} />
+              <Conf read={read} field="date" value={o.date} original={read?.date || ''} />
+            </Field>
+          ) : (
+            <div className="col-span-2">
+              <EntryDate value={o.date} onChange={(date) => set({ date })} />
+              {o.paidOn && o.paidOn !== TODAY && <Hint className="mt-1">The dealer paid on {fmtDate(o.paidOn)}; it is noted on the receipt.</Hint>}
+            </div>
+          )}
           <AccountField className="col-span-2" label="Received in" use="in" acct={o.acct} mode={o.mode} onChange={set} />
           <Field label="App / bank" className="col-span-2">
             <Input value={o.app} onChange={(e) => set({ app: e.target.value })} placeholder="GPay" />
@@ -415,42 +500,23 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
         )}
         <div>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <b className="text-[13.5px]">Set against</b>
-            <Segmented
-              value={o.alloc}
-              onChange={(alloc) => set({ alloc })}
-              options={[
-                ['fifo', 'Oldest first'],
-                ['manual', 'Invoices'],
-                ['units', 'Units'],
-              ]}
-              className="w-full sm:w-80"
-            />
+            <b className="text-[14px]">What is this money for?</b>
+            <Segmented value={o.alloc} onChange={(alloc) => set({ alloc })} options={[['manual', 'Bills'], ['units', 'Single items']]} className="w-full sm:w-64" />
           </div>
           {o.alloc === 'units' ? (
             <UnitPicker contact={o.contact} value={o.units} onChange={(units) => set({ units })} amount={amount} />
+          ) : o.contact ? (
+            <PickLines lines={lines} picks={o.picks} own={o.own} amount={amount} all={!!edit} onChange={(x) => set({ ...x, advance: false })} />
           ) : (
-            <DataTable
-              dense
-              rows={[...(oldDue ? [{ id: openDoc(o.contact), date: S.settings.openingDate, old: oldDue }] : []), ...dueList]}
-              empty={o.contact ? 'Nothing due — the whole amount is kept as advance' : 'Choose the dealer first'}
-              columns={[
-                { key: 'id', label: 'Invoice', mobile: 'title', render: (s) => <b>{docName(s.id)}</b> },
-                { key: 'd', label: 'Date', mobile: 'sub', render: (s) => (s.old ? `before ${fmtDate(s.date)}` : fmtDate(s.date)) },
-                { key: 'due', label: 'Due', num: true, mobile: 'sub', render: (s) => inr(s.old || c.saleDue(s)) },
-                { key: 'h', label: 'On hold', num: true, render: (s) => (!s.old && c.holdOf(s) ? <span className="text-warn">{inr(c.holdOf(s))}</span> : '—') },
-                {
-                  key: 'a',
-                  label: 'This receipt',
-                  num: true,
-                  mobile: 'amount',
-                  render: (s) => (o.alloc === 'manual' ? <Input type="number" className="h-9 w-28 !py-0 text-right" value={o.manual[s.id] || ''} onChange={(e) => set({ manual: { ...o.manual, [s.id]: e.target.value } })} /> : <b className="text-pos">{inr(plan.rows.find((r) => r.doc === s.id)?.amount || 0)}</b>),
-                },
-              ]}
-            />
+            <Hint>Choose the dealer first.</Hint>
           )}
-          {plan.error && amount > 0 && <p className="mt-2 text-[12.5px] font-semibold text-warn">{plan.error}</p>}
-          {plan.advance > 0 && <p className="mt-2 text-[12.5px] font-semibold text-accent">+ {inr(plan.advance)} is kept as advance</p>}
+          {o.alloc === 'manual' && openLines.length > 0 && !o.picks.length && (
+            <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-3 rounded-xl bg-surface2 px-3.5 text-[13.5px]">
+              <input type="checkbox" className="h-5 w-5" checked={o.advance} onChange={(e) => set({ advance: e.target.checked })} /> Not for one of these. Keep it as his advance
+            </label>
+          )}
+          {plan.error && amount > 0 && <p className="mt-2 text-[12.5px] font-semibold text-neg">{plan.error}</p>}
+          {o.alloc === 'units' && plan.advance > 0 && <p className="mt-2 text-[12.5px] font-semibold text-accent">{inr(plan.advance)} stays as his advance</p>}
         </div>
         {edit && (
           <Field label="Reason for the change" required hint="Kept in the audit log">
@@ -491,6 +557,7 @@ export function ManyScreenshots({ onClose, dealer }) {
     if (r.state !== 'ready') return r.error || 'Reading…';
     if (!r.contact) return 'Choose the dealer';
     if (!(+r.amount > 0)) return r.read?.amountClash ? 'The amount was not clear — press Fix and type it' : 'Amount missing — press Fix and type it';
+    if (c.dealerLines(r.contact).length > 1 && !r.picks?.length && !r.advance) return 'Press Fix and tick what it is for';
     if (needsRetype(S, +r.amount) && +r.amountAgain !== +r.amount) return `${inr(+r.amount)} — press Fix and type the amount again`;
     const t = findUtr(S, r.utr);
     if (t) return `Already entered on ${t.rcpt || t.id}`;
@@ -505,7 +572,9 @@ export function ManyScreenshots({ onClose, dealer }) {
       setBusy(`Saving ${n + 1} of ${ticked.length}…`);
       try {
         const shot = await keepShot(r.file, r.date);
-        const ok = act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: r.date, time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'fifo' }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') });
+        const lines = c.dealerLines(r.contact);
+        const { manual } = sharesOut(lines, r.picks?.length ? r.picks : r.advance ? [] : lines.map((l) => l.key), r.own || {}, +r.amount);
+        const ok = act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: canBackdate(S.settings, user) ? r.date : TODAY, paidOn: r.date !== TODAY ? r.date : '', time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'manual', manual }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') });
         if (ok) patch(r.key, { state: 'done', on: false }), n++;
       } catch (e) {
         patch(r.key, { state: 'error', error: e.message, on: false });
@@ -556,10 +625,10 @@ export function ManyScreenshots({ onClose, dealer }) {
                   <div className="truncate text-muted">
                     {r.payer || 'Payer not read'} · <span className="font-mono">{r.utr || 'no UTR'}</span>
                   </div>
-                  <div>{r.state === 'done' ? <b className="text-ok">Saved</b> : bad ? <b className="text-warn">{bad}</b> : <span>→ {c.C(r.contact).name} {r.dealerSure === false && <Badge tone="warn">Check the dealer</Badge>}</span>}</div>
+                  <div>{r.state === 'done' ? <b className="text-ok">Saved</b> : bad ? <b className="text-warn">{bad}</b> : <span>→ {c.C(r.contact).name} {r.dealerSure === false && <Badge tone="warn">Check the dealer</Badge>} <span className="text-muted">for {lineNames(c, r)}</span></span>}</div>
                 </div>
                 {r.state === 'ready' && (
-                  <Select value={r.contact} className="h-10 w-full !py-0 sm:w-48" aria-label="Dealer" onChange={(e) => patch(r.key, { contact: e.target.value, dealerSure: true })} options={[['', 'Dealer…'], ...buyers(S).map((k) => [k.id, k.name])]} />
+                  <Select value={r.contact} className="h-10 w-full !py-0 sm:w-48" aria-label="Dealer" onChange={(e) => patch(r.key, { contact: e.target.value, dealerSure: true, picks: [], own: {}, advance: false, on: false })} options={[['', 'Dealer…'], ...buyers(S).map((k) => [k.id, k.name])]} />
                 )}
                 {r.state === 'ready' && <Button size="sm" variant="secondary" icon={PencilIcon} onClick={() => setOpen(r)}>Fix</Button>}
                 {r.state !== 'done' && <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Remove" onClick={() => setRows(rows.filter((x) => x.key !== r.key))} />}
@@ -579,9 +648,15 @@ export function ManyScreenshots({ onClose, dealer }) {
     </Modal>
   );
 }
+const lineNames = (c, r) => {
+  const lines = c.dealerLines(r.contact);
+  const mine = r.picks?.length ? lines.filter((l) => r.picks.includes(l.key)) : r.advance ? [] : lines;
+  return mine.map((l) => l.what || l.bill).join(', ') || 'advance';
+};
 function FixRow({ row, onClose, onSave }) {
-  const { S } = useStore();
-  const [f, setF] = useState({ amount: String(row.amount || ''), amountAgain: '', date: row.date, utr: row.utr, payer: row.payer, app: row.app, acct: row.acct, mode: row.mode });
+  const { S, c } = useStore();
+  const lines = row.contact ? c.dealerLines(row.contact) : [];
+  const [f, setF] = useState({ picks: row.picks || [], own: row.own || {}, advance: !!row.advance, amount: String(row.amount || ''), amountAgain: '', date: row.date, utr: row.utr, payer: row.payer, app: row.app, acct: row.acct, mode: row.mode });
   const big = needsRetype(S, +f.amount);
   const inp = (k, label, extra = {}) => (
     <Field label={label}>
@@ -620,6 +695,17 @@ function FixRow({ row, onClose, onSave }) {
           <div className="col-span-2">{inp('utr', 'UTR / transaction ID', { className: 'font-mono' })}</div>
           <div className="col-span-2">{inp('payer', 'Paid by')}</div>
           <AccountField className="col-span-2" label="Received in" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          {row.contact && (
+            <div className="col-span-2">
+              <b className="mb-2 block text-[13.5px]">What is it for? · {c.C(row.contact).name}</b>
+              <PickLines lines={lines} picks={f.picks} own={f.own} amount={+f.amount || 0} onChange={(x) => setF({ ...f, ...x, advance: false })} />
+              {lines.length > 0 && !f.picks.length && (
+                <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-3 rounded-xl bg-surface2 px-3.5 text-[13.5px]">
+                  <input type="checkbox" className="h-5 w-5" checked={f.advance} onChange={(e) => setF({ ...f, advance: e.target.checked })} /> Keep it as his advance
+                </label>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </Modal>
@@ -709,6 +795,7 @@ export function ReceiptDetail({ id, onClose }) {
         <DefList
           rows={[
             ['Amount', inr(r.amount), true],
+            ...(r.paidOn ? [['Dealer paid on', fmtDate(r.paidOn)]] : []),
             ['Received in', `${c.acctOf(r)} · ${r.mode}${r.app ? ` · ${r.app}` : ''}`],
             ...(r.read ? [['Read from the screenshot', `${r.read.amount ? inr(r.read.amount) : 'amount not read'} (${r.read.conf?.amount || 0}% sure)${r.checkedBy ? ` · checked by ${r.checkedBy}` : ''}`]] : []),
             ['UTR / transaction ID', <span className="font-mono">{r.utr || '—'}</span>],
@@ -723,12 +810,13 @@ export function ReceiptDetail({ id, onClose }) {
           rows={rows}
           onRow={(p) => p.doc && !isOpenDoc(p.doc) && (onClose(), openRef(p.doc))}
           columns={[
-            { key: 'doc', label: 'Set against', mobile: 'title', render: (p) => <b>{docName(p.doc) || 'Advance'}</b> },
+            { key: 'doc', label: 'Set against', mobile: 'title', render: (p) => <b>{c.paidFor(p)}</b> },
             { key: 'u', label: 'Units', mobile: 'sub', render: (p) => (p.units || []).map((u) => c.U(u)?.serial).join(', ') },
             { key: 'due', label: 'Still due', num: true, render: (p) => (p.doc && c.SL(p.doc) ? inr(c.saleDue(c.SL(p.doc))) : '') },
             { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (p) => inr(p.amount) },
           ]}
         />
+        <EnteredBy rec={r} />
         <RemarkLine rec={r} onEdit={full ? () => setRemarking(true) : null} />
         <FilesPanel rcpt={r.id} empty="No other files." />
         {r.history?.length > 0 && (

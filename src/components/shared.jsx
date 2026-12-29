@@ -1,3 +1,4 @@
+import { EntryDate } from './entry.jsx';
 import { UserCheckIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { startVia, AccountField } from './money.jsx';
@@ -5,41 +6,12 @@ import { GSTIN_RE, MOBILE_RE, STATE_CODES, TODAY, inr, stateFromGstin } from '..
 import { maskId } from '../lib/kyc.js';
 import { KycBadge } from './documents.jsx';
 import { useStore } from '../store.jsx';
-import { Button, DefList, Field, Input, Select, Sheet, cx } from './ui.jsx';
-/** Balance check summary: what the business has − what it owes = capital + retained profit. */
-export function PositionCard({ compact }) {
-  let { c } = useStore();
-  let b = c.balanceCheck();
-  let ok = Math.abs(b.difference) <= 1;
-  return (
-    <div className="flex flex-col gap-3">
-      <div className={cx('rounded-2xl p-4 text-white', ok ? 'bg-gradient-to-br from-brand to-[rgb(var(--nav))]' : 'bg-gradient-to-br from-neg to-[#7a0f1c]')}>
-        <div className="text-[11px] font-bold uppercase tracking-[0.12em] opacity-80">Net worth of the business</div>
-        <div className="num mt-1 font-display text-[28px] font-extrabold leading-none">{inr(b.netAssets)}</div>
-        <div className="mt-2 text-[12px] opacity-85">{ok ? 'Books tally: assets − liabilities = capital + retained profit' : `Books do not tally · difference ${inr(b.difference)}`}</div>
-      </div>
-      {!compact && (
-        <DefList
-          rows={[
-            ['Cash + bank', inr(b.cash)],
-            ['Stock at cost', inr(b.stock)],
-            ['To receive from buyers', inr(b.receivables)],
-            ['Credit given (to come back)', inr(b.credit)],
-            ["Partners' capital", inr(b.partnersCap)],
-            ["Investors' capital", inr(b.investorsCap)],
-            ['Retained profit', inr(b.retained), true],
-          ]}
-        />
-      )}
-      <div className="flex items-center justify-between rounded-xl bg-warn-soft px-3.5 py-2.5 text-[12.5px]">
-        <span className="font-semibold text-warn">Owed to sellers (pending, not a loss)</span>
-        <b className="num">{inr(b.payables)}</b>
-      </div>
-    </div>
-  );
-}
-export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
+import { Button, Field, Input, Select, Sheet, cx } from './ui.jsx';
+export function ContactPicker({ value, onChange, kind, showGstin, showType, noPhone }) {
   let { S } = useStore();
+  // "No mobile – old record": the name alone, for the bills of December without a number
+  let without = !!noPhone && !!value.noPhone;
+  let same = without && String(value.name || '').trim().length > 2 ? S.contacts.filter((k) => !k.deleted && k.name.toLowerCase().includes(value.name.trim().toLowerCase())).slice(0, 4) : [];
   let o = (n, r) =>
     onChange({
       ...value,
@@ -79,7 +51,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
     <div className="grid gap-3 sm:grid-cols-2">
       <Field
         label="Mobile number"
-        required
+        required={!without}
         error={l ? '10 digits starting 6–9' : ''}
         hint={c ? '' : 'Typing a known number fills the details'}
       >
@@ -91,6 +63,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
             inputMode="numeric"
             maxLength={10}
             value={s}
+            disabled={without}
             onChange={(e) => o('phone', e.target.value.replace(/\D/g, '').slice(0, 10))}
             className="pl-11"
             placeholder="10-digit mobile"
@@ -104,6 +77,12 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
             {kind === 'seller' && <KycBadge contact={c.id} />}
           </span>
         )}
+        {noPhone && (
+          <label className="mt-1 flex min-h-9 cursor-pointer items-center gap-2.5 text-[13px] font-semibold">
+            <input type="checkbox" className="h-5 w-5" checked={without} onChange={(e) => onChange({ ...value, noPhone: e.target.checked, phone: '', use: '' })} />
+            No mobile, old record
+          </label>
+        )}
       </Field>
       <Field label="Name" required>
         <Input
@@ -111,6 +90,16 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
           onChange={(e) => o('name', e.target.value)}
           placeholder={kind === 'seller' ? 'Seller name' : 'Buyer / dealer name'}
         />
+        {same.length > 0 && (
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted">
+            In the list already:
+            {same.map((k) => (
+              <button key={k.id} type="button" className="min-h-8 rounded-full border border-line px-3 font-semibold text-brand" onClick={() => onChange(k.phone ? { phone: k.phone, type: value.type } : { ...value, name: k.name, place: k.place || '' })}>
+                {k.name}{k.phone ? ` · ${k.phone}` : ''}
+              </button>
+            ))}
+          </span>
+        )}
       </Field>
       <Field label="Place">
         <Input
@@ -124,7 +113,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
           <Input value={c && value.idno === c.idno ? maskId(value.idno || value.pan) : value.idno || ''} onChange={(e) => onChange({ ...value, idno: e.target.value, pan: '' })} placeholder="1234" autoComplete="off" />
         </Field>
       ) : (
-        <Field label="State" hint={GSTIN_RE.test(value.gstin || '') ? 'From the GSTIN' : 'Place of supply · another state → IGST'}>
+        <Field label="State" hint={GSTIN_RE.test(value.gstin || '') ? 'From the GST number' : 'Decides which GST is printed'}>
           <Select
             disabled={GSTIN_RE.test(value.gstin || '')}
             value={(GSTIN_RE.test(value.gstin || '') && stateFromGstin(value.gstin)) || value.state || S.settings.state}
@@ -146,7 +135,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType }) {
         </Field>
       )}
       {showGstin && (
-        <Field label="Buyer GSTIN (GST dealers)" hint="Entered once — prints on their GST bills (B2B)" error={(value.gstin || '').length === 15 && !GSTIN_RE.test(value.gstin) ? 'GSTIN format looks wrong' : ''}>
+        <Field label="GST number of the buyer" hint="Only for a dealer with GST. Entered once" error={(value.gstin || '').length === 15 && !GSTIN_RE.test(value.gstin) ? 'This GST number looks wrong' : ''}>
           <Input
             value={value.gstin || ''}
             onChange={(e) => o('gstin', e.target.value.toUpperCase().slice(0, 15))}
@@ -271,19 +260,7 @@ export function PaymentDialog({ open, onClose, title, max, onSave, from = 'out' 
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <AccountField className="col-span-2" label={from === 'in' ? 'Received in' : 'Paid from'} use={from} acct={a.acct} mode={a.mode} onChange={(v) => o({ ...a, ...v })} />
-          <Field label="Date">
-            <Input
-              type="date"
-              value={a.date}
-              max={TODAY}
-              onChange={(e) =>
-                o({
-                  ...a,
-                  date: e.target.value,
-                })
-              }
-            />
-          </Field>
+          <EntryDate value={a.date} onChange={(date) => o({ ...a, date })} />
         </div>
         <Field label="Reference (optional)">
           <Input

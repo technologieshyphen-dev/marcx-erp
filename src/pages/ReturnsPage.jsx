@@ -1,3 +1,4 @@
+import { EntryDate } from '../components/entry.jsx';
 import { BanIcon, FileTextIcon, PlusIcon, Share2Icon, Undo2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -90,9 +91,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
         <Field label="Reason">
           <Input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="Board fault found on testing" />
         </Field>
-        <Field label="Date">
-          <Input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
-        </Field>
+        <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
       </div>
     </Sheet>
   );
@@ -139,13 +138,13 @@ export function ReturnsPage() {
   const salesRet = (S.notes || []).filter((n) => n.kind === 'credit' && n.units?.length);
   const purRet = S.purchaseReturns || [];
   const inPeriod = (r) => periodMatch(c, month, per, r);
-  const sr = salesRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.invoice, c.C(c.SL(r.invoice)?.contact).name, r.reason]));
+  const sr = salesRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.invoice, c.billNo(r.invoice), c.C(c.SL(r.invoice)?.contact).name, r.reason]));
   const pr = purRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.pb, c.C(r.contact).name, r.reason]));
   const live = (r) => r.status !== 'cancelled';
   const share = (r, kind) => {
     const party = kind === 'sale' ? c.C(c.SL(r.invoice)?.contact) : c.C(r.contact);
     const units = r.units.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join('\n');
-    return waLink(party.phone, `${S.settings.brand} — ${kind === 'sale' ? 'Sales return' : 'Purchase return'} ${r.id}\nDate ${fmtDate(r.date)}\nAgainst ${kind === 'sale' ? r.invoice : r.pb}\n${units}\nValue ${inr(r.amount)}\nReason: ${r.reason}`);
+    return waLink(party.phone, `${S.settings.brand} — ${kind === 'sale' ? 'Sales return' : 'Purchase return'} ${r.id}\nDate ${fmtDate(r.date)}\nFor bill ${kind === 'sale' ? c.billNo(r.invoice) : r.pb}\n${units}\nValue ${inr(r.amount)}\nReason: ${r.reason}`);
   };
   const actions = (r, kind) => (
     <span className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
@@ -160,7 +159,7 @@ export function ReturnsPage() {
     <>
       <PageHeader
         title="Returns"
-        sub="Sales returns (SR/) bring units back to stock; purchase returns (PRN/) send units back to the seller. Both show in the party ledger and reports."
+        sub="Goods that a buyer brought back, and goods we gave back to a seller"
         actions={
           canEdit && (
             <>
@@ -177,9 +176,9 @@ export function ReturnsPage() {
         }
       />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Sales returns (period)" value={sr.filter(live).length} sub={inr(sr.filter(live).reduce((a, r) => a + r.amount, 0))} />
-        <Stat label="Purchase returns (period)" value={pr.filter(live).length} sub={inr(pr.filter(live).reduce((a, r) => a + r.amount, 0))} tone="warn" />
-        <Stat label="Damaged units in stock" value={S.units.filter((u) => u.status === 'damaged').length} onClick={() => nav('/stock?f=damaged')} tone="neg" />
+        <Stat label="Came back from buyers" value={sr.filter(live).length} sub={inr(sr.filter(live).reduce((a, r) => a + r.amount, 0))} />
+        <Stat label="Given back to sellers" value={pr.filter(live).length} sub={inr(pr.filter(live).reduce((a, r) => a + r.amount, 0))} tone="warn" />
+        <Stat label="Damaged items in stock" value={S.units.filter((u) => u.status === 'damaged').length} onClick={() => nav('/stock?f=damaged')} tone="neg" />
       </div>
       <Card>
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -203,13 +202,13 @@ export function ReturnsPage() {
             columns={[
               { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <b className="text-brand">{r.id}</b> },
               { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
-              { key: 'inv', label: 'Invoice', render: (r) => r.invoice },
+              { key: 'inv', label: 'Bill', render: (r) => c.billNo(r.invoice) },
               { key: 'party', label: 'Buyer', mobile: 'title', render: (r) => c.C(c.SL(r.invoice)?.contact).name },
-              { key: 'units', label: 'Units', render: (r) => r.units.map((u) => `${c.U(u)?.serial}${r.conds?.[u] === 'damaged' ? ' (damaged)' : ''}`).join(', ') },
+              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => `${c.U(u)?.serial}${r.conds?.[u] === 'damaged' ? ' (damaged)' : ''}`).join(', ') },
               { key: 'refund', label: 'Refund', render: (r) => (r.refundMode === 'adjust' ? 'Adjusted' : r.refundMode || 'Adjusted') },
               { key: 'reason', label: 'Reason', render: (r) => <span className="text-muted">{r.reason}</span> },
               { key: 'amt', label: 'Value', num: true, mobile: 'amount', render: (r) => <span className={live(r) ? '' : 'line-through'}>{inr(r.amount)}</span> },
-              { key: 'st', label: '', mobile: 'badge', render: (r) => (live(r) ? <Badge tone="ok">Done</Badge> : <Badge tone="muted">Void</Badge>) },
+              { key: 'st', label: '', mobile: 'badge', render: (r) => (live(r) ? <Badge tone="ok">Done</Badge> : <Badge tone="muted">Cancelled</Badge>) },
               { key: 'act', label: '', render: (r) => actions(r, 'sale') },
             ]}
           />
@@ -224,11 +223,11 @@ export function ReturnsPage() {
               { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
               { key: 'pb', label: 'Bill', render: (r) => r.pb },
               { key: 'party', label: 'Seller / dealer', mobile: 'title', render: (r) => c.C(r.contact).name },
-              { key: 'units', label: 'Units', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
+              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
               { key: 'refund', label: 'Money', render: (r) => (r.refundMode === 'adjust' ? 'Adjusted' : `${r.refundMode} back`) },
               { key: 'reason', label: 'Reason', render: (r) => <span className="text-muted">{r.reason}</span> },
               { key: 'amt', label: 'Value', num: true, mobile: 'amount', render: (r) => <span className={live(r) ? '' : 'line-through'}>{inr(r.amount)}</span> },
-              { key: 'st', label: '', mobile: 'badge', render: (r) => (live(r) ? <Badge tone="ok">Done</Badge> : <Badge tone="muted">Void</Badge>) },
+              { key: 'st', label: '', mobile: 'badge', render: (r) => (live(r) ? <Badge tone="ok">Done</Badge> : <Badge tone="muted">Cancelled</Badge>) },
               { key: 'act', label: '', render: (r) => actions(r, 'purchase') },
             ]}
           />

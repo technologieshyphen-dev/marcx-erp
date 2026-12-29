@@ -1,6 +1,7 @@
 import { ArrowDownLeftIcon, ArrowLeftRightIcon, ArrowUpRightIcon, FileTextIcon, LandmarkIcon, ScaleIcon, Undo2Icon, WalletIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { MoneyTabs } from '../components/moneyTabs.jsx';
 import { AccountField, TransferSheet } from '../components/money.jsx';
 import { BankCheckPanel, entryPath } from '../components/bankcheck.jsx';
 import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, SearchInput, Segmented, Select, Sheet, Stat, cx } from '../components/ui.jsx';
@@ -61,6 +62,7 @@ function EntrySheet({ row, onClose }) {
   );
 }
 
+const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 864e5).toISOString().slice(0, 10);
 export function BankingPage() {
   const { c, month, user, toast } = useStore();
   const nav = useNavigate();
@@ -82,6 +84,7 @@ export function BankingPage() {
   const picked = m.accounts.find((a) => a.id === acct);
   const mayFix = can(user, 'banking', 'full') || canAsk(user, 'payments');
   const sources = [...new Set(c.cashEntries().map((r) => r.src))];
+  const list = (type) => nav(`/today?${new URLSearchParams({ v: 'all', type, ...(acct ? { acct } : {}), ...(from ? { from } : {}), ...(to < TODAY ? { to } : {}) })}`);
   const canFix = (r) => mayFix && r.k && (r.k[0] === 'transfer' || MONEY_RECORDS[r.k[0]]);
   return (
     <>
@@ -101,6 +104,7 @@ export function BankingPage() {
           </>
         }
       />
+      <MoneyTabs value="bank" />
       <div className={cx('gap-3 sm:grid-cols-2 xl:grid-cols-4', view === 'check' ? 'hidden' : 'grid')} role="group" aria-label="Accounts">
         {[{ id: '', label: 'All accounts', kind: 'all', balance: m.total }, ...m.accounts].map((a) => {
           const bad = a.balance < -0.5;
@@ -141,10 +145,10 @@ export function BankingPage() {
               </Button>
             </div>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <Stat label={from ? `Opening · ${fmtDate(from)}` : 'Opening'} value={inr(st.opening)} icon={WalletIcon} tone="muted" />
-              <Stat label="Money in" value={inr(st.inn)} icon={ArrowDownLeftIcon} tone="ok" valueTone="text-pos" />
-              <Stat label="Money out" value={inr(st.out)} icon={ArrowUpRightIcon} tone="warn" valueTone="text-neg" />
-              <Stat label="Closing" value={inr(st.closing)} icon={LandmarkIcon} valueTone={st.closing < -0.5 ? 'text-neg' : ''} />
+              <Stat label={from ? `Opening · ${fmtDate(from)}` : 'Opening'} value={inr(st.opening)} icon={WalletIcon} tone="muted" onClick={() => nav(from ? `/today?${new URLSearchParams({ v: 'all', to: dayBefore(from), ...(acct ? { acct } : {}) })}` : '/sheet?t=opening')} />
+              <Stat label="Money in" value={inr(st.inn)} icon={ArrowDownLeftIcon} tone="ok" valueTone="text-pos" onClick={() => list('in')} />
+              <Stat label="Money out" value={inr(st.out)} icon={ArrowUpRightIcon} tone="warn" valueTone="text-neg" onClick={() => list('out')} />
+              <Stat label="Closing" value={inr(st.closing)} icon={LandmarkIcon} valueTone={st.closing < -0.5 ? 'text-neg' : ''} onClick={() => nav('/profit?t=total')} />
             </div>
             <div className="grid gap-2 sm:grid-cols-[1fr_200px]">
               <SearchInput value={q} onChange={setQ} placeholder="Search name, bill, UTR or amount" />

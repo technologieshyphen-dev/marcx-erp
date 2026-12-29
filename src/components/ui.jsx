@@ -158,7 +158,7 @@ export function PageHeader({ title, sub, actions, children, main = true, ml }) {
       <div className="mr-auto min-w-0 animate-fade-up">
         <h1 className="text-[22px] font-bold sm:text-[26px]">
           {title}
-          {hint && <span className="ml-2.5 whitespace-nowrap align-middle font-sans text-[13px] font-semibold text-muted">{hint}</span>}
+          {hint && <span className="ml-2.5 whitespace-nowrap tracking-normal align-middle font-sans text-[13px] font-semibold text-muted">{hint}</span>}
         </h1>
         {sub && <p className="mt-1 max-w-2xl text-[13px] text-muted">{sub}</p>}
       </div>
@@ -366,6 +366,7 @@ export function DataTable({
     return <Empty text={empty} />;
   }
   let c = (e, t) => (e.render ? e.render(t) : t[e.key]);
+  let blank = (v) => v === '' || v == null || v === false || v === '—';
   let l = columns.find((e) => e.mobile === 'title') || columns[0];
   let u = columns.filter((e) => e.mobile === 'sub');
   let d = columns.find((e) => e.mobile === 'amount');
@@ -424,6 +425,7 @@ export function DataTable({
                       'px-3 align-middle',
                       dense ? 'py-2' : 'py-3',
                       e.num && 'num whitespace-nowrap text-right',
+                      /^(d|date|at)$/.test(e.key) && 'whitespace-nowrap',
                       e.className
                     )}
                   >
@@ -487,25 +489,31 @@ export function DataTable({
               </div>
               {(u.length > 0 || f) && (
                 <div className="mt-1 flex items-center justify-between gap-2 text-[12.5px] text-muted">
-                  <div className="min-w-0 truncate">
-                    {u.map((t, n) => (
-                      <span key={t.key}>
-                        {n > 0 && ' · '}
-                        {c(t, e)}
-                      </span>
-                    ))}
+                  <div className="min-w-0">
+                    {u
+                      .map((t) => [t.key, c(t, e)])
+                      .filter(([, v]) => !blank(v))
+                      .map(([k, v], n) => (
+                        <span key={k}>
+                          {n > 0 && ' · '}
+                          {v}
+                        </span>
+                      ))}
                   </div>
                   {f && <div className="shrink-0">{c(f, e)}</div>}
                 </div>
               )}
-              {p.length > 0 && (
+              {p.some((t) => !blank(c(t, e))) && (
                 <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-dashed border-line pt-2.5 text-[12px]">
-                  {p.map((t) => (
-                    <div key={t.key} className="flex min-w-0 items-center justify-between gap-2">
-                      <dt className="truncate text-muted">{t.label}</dt>
-                      <dd className={cx('num text-right font-semibold', t.num ? 'shrink-0 whitespace-nowrap' : 'truncate')}>{c(t, e)}</dd>
-                    </div>
-                  ))}
+                  {p
+                    .map((t) => [t, c(t, e)])
+                    .filter(([, v]) => !blank(v))
+                    .map(([t, v]) => (
+                      <div key={t.key} className="flex min-w-0 items-baseline justify-between gap-2">
+                        <dt className={cx('text-muted', t.num ? 'min-w-0' : 'shrink-0')}>{t.label}</dt>
+                        <dd className={cx('num text-right font-semibold', t.num ? 'shrink-0 whitespace-nowrap' : 'min-w-0 break-words')}>{v}</dd>
+                      </div>
+                    ))}
                 </dl>
               )}
             </button>
@@ -821,9 +829,9 @@ export function Segmented({ value, onChange, options, className }) {
     </div>
   );
 }
-export function Toggle({ checked, onChange, label, hint }) {
+export function Toggle({ checked, onChange, label, hint, disabled }) {
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border border-line bg-surface px-3.5 py-3">
+    <label className={cx('flex items-start justify-between gap-4 rounded-xl border border-line bg-surface px-3.5 py-3', disabled ? 'opacity-60' : 'cursor-pointer')}>
       <span>
         <span className="block text-[13px] font-semibold">{label}</span>
         {hint && <span className="block text-[12px] text-muted">{hint}</span>}
@@ -833,6 +841,7 @@ export function Toggle({ checked, onChange, label, hint }) {
           type="checkbox"
           className="peer sr-only"
           checked={checked}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span className="block h-6 w-11 rounded-full bg-line transition peer-checked:bg-brand" />
@@ -884,7 +893,7 @@ export function PeriodPicker({ className, compact }) {
   }
   return (
     <label className={cx('relative block', className)}>
-      <span className="sr-only">Accounting period</span>
+      <span className="sr-only">Month</span>
       <CalendarRangeIcon className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-brand" />
       <select
         value={month}
@@ -937,7 +946,7 @@ export function PeriodChip({ className }) {
           day: 'numeric',
           month: 'short',
         })}
-        {' (period closes)'}
+        {', the month ends'}
       </span>
     </div>
   );
@@ -953,7 +962,7 @@ export function PeriodTag({ rec, field = 'date' }) {
           ? 'bg-accent/15 text-[rgb(var(--accent-ink,180_110_0))]'
           : 'bg-surface2 text-muted ring-1 ring-line'
       )}
-      title={rec?.periodOverride ? 'Period set by hand (override)' : 'Period from the date'}
+      title={rec?.periodOverride ? 'Month chosen by hand' : 'Month from the date'}
     >
       {periodShort(r)}
       {rec?.periodOverride ? ' ✎' : ''}
@@ -998,7 +1007,7 @@ export function TaxViewBanner() {
       {taxView === 'tax' ? 'GST bills only' : 'Normal bills only'}.
       <span className="font-normal text-muted">
         {i.length}
-        {' other sale(s) this period are still in the same book and in all totals marked “All”.'}
+        {' other bills of this month are hidden, but they count in every total marked “All”.'}
       </span>
       <button
         onClick={() => setTaxView('all')}
@@ -1017,9 +1026,9 @@ export function PeriodFilter({ value, onChange, className }) {
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className={className}
-      aria-label="Period"
+      aria-label="Month"
       options={[
-        ['all', 'All periods'],
+        ['all', 'All months'],
         ['sel', `${periodShort(month)} · ${periodSpan(month, c.RULES)}`],
         ...c
           .months()

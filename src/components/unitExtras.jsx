@@ -1,4 +1,5 @@
 // v3 · M1 checklist, M3 locations, M4 repair job cards, M7 labels — pieces used on the unit page.
+import { EntryDate } from './entry.jsx';
 import { BanIcon, MapPinIcon, PrinterIcon, WrenchIcon } from 'lucide-react';
 import { useState } from 'react';
 import { JOB_STATUS, QC_ITEMS, addSerial, locationOf, locationsOf, moveUnits, needsEway, saveChecklist, saveJob } from '../lib/actions.js';
@@ -157,9 +158,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
         <Field label="To">
           <Select value={to} onChange={(e) => setTo(e.target.value)} options={locs} />
         </Field>
-        <Field label="Date">
-          <Input type="date" value={date} max={TODAY} onChange={(e) => setDate(e.target.value)} />
-        </Field>
+        <EntryDate value={date} onChange={setDate} />
         <Field label="Note">
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Lorry number / who takes it" />
         </Field>

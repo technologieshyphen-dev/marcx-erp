@@ -2,6 +2,7 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { can } from './access.js';
+import { billName } from './series.js';
 import { useStore } from '../store.jsx';
 
 export function refPath(S, user, ref) {
@@ -23,14 +24,23 @@ export function refPath(S, user, ref) {
   if (has(S.transfers)) return go('banking', '/banking');
   if (has(S.changes)) return go('approvals', '/approvals');
   if (has(S.jobs)) return go('stock', '/stock?f=repair');
+  // the sheet's number of a December bill, e.g. MRC-386
+  const bill = /^[A-Z]{2,5}-\d+$/i.test(id) && (S.sales || []).find((s) => billName(s) === id.toUpperCase());
+  if (bill) return go('sales', `/sales?open=${encodeURIComponent(bill.id)}`);
   const unit = (S.units || []).find((u) => u.id === id || (u.serial && u.serial === id));
   if (unit) return go('stock', `/stock?unit=${encodeURIComponent(unit.id)}`);
   const pay = (S.pay || []).find((p) => p.id === id);
   if (pay) return refPath(S, user, pay.rcpt || pay.doc);
+  const adv = [...(S.advances || []), ...(S.salPay || [])].find((x) => x.id === id);
+  if (adv) return go('payroll', `/payroll?staff=${encodeURIComponent(adv.staff)}`);
+  const cap = (S.capital || []).find((x) => x.id === id);
+  if (cap?.who) return go('investors', `/investors?open=${encodeURIComponent(cap.who)}`);
   const kind = [['salPay', 'payroll', '/payroll'], ['advances', 'payroll', '/payroll'], ['capital', 'investors', '/investors'], ['leaves', 'hr', '/hr']].find(([c]) => has(S[c]));
   if (kind) return go(kind[1], kind[2]);
   const who = (S.contacts || []).find((k) => k.name === id);
-  return who ? go('contacts', `/party/${encodeURIComponent(who.id)}`) : '';
+  if (who) return go('contacts', `/party/${encodeURIComponent(who.id)}`);
+  const st = (S.staff || []).find((k) => k.name === id);
+  return st ? go('payroll', `/payroll?staff=${encodeURIComponent(st.id)}`) : '';
 }
 
 /** → open(ref, …other refs): opens the first one that has a screen. */

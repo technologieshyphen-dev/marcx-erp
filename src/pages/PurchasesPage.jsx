@@ -34,12 +34,15 @@ import {
   SearchInput,
   Segmented,
   Select,
+  Sheet,
   Steps,
   Tabs,
   cx,
   periodMatch,
 } from '../components/ui.jsx';
-import { can, isOwnOnly } from '../lib/access.js';
+import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
+import { billName } from '../lib/series.js';
+import { can, canAdd, canAsk, isOwnOnly, seesCost } from '../lib/access.js';
 import { alive, createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { maskId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
@@ -108,7 +111,7 @@ function PriceHistory({ itemId }) {
       </div>
     </div>
   ) : (
-    <Hint>No earlier purchase of this SKU.</Hint>
+    <Hint>This model was not bought before.</Hint>
   );
 }
 function PriceLookup() {
@@ -130,7 +133,7 @@ function PriceLookup() {
         <SearchIcon className="pointer-events-none absolute left-3 h-4 w-4 text-muted" />
         <input
           className="field h-10 !py-0 pl-9"
-          placeholder="Type SKU, brand or model e.g. AcDAI, iPhone 15"
+          placeholder="Brand or model, e.g. Daikin 1.5, iPhone 15"
           value={t}
           onChange={(e) => n(e.target.value)}
         />
@@ -200,7 +203,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
   let [kycReason, setKycReason] = useState('');
   let [busy, setBusy] = useState('');
   let [left, setLeft] = useState(null); // files that could not be uploaded: { pb, files }
-  let s = user.role === 'staff' ? user.staffId : '';
+  let s = user.staffId || '';
   let [c, l] = useState(() => ({
     date: TODAY,
     seller: {
@@ -216,6 +219,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
     notes: '',
     remark: '',
     remarkPrint: true,
+    fund: [],
   }));
   let u = (e) =>
     l((t) => ({
@@ -262,7 +266,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
     let e = '';
     let ok = act(
       (t) => {
-        e = createPurchase(t, { ...c, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
+        e = createPurchase(t, { ...c, noPhone: !!c.seller.noPhone, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
         let pb = t.purchases.find((x) => x.id === e);
         if (pb.range?.status === 'pending') {
           requestChange(
@@ -334,6 +338,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
         <section>
           <StepRow n={1}>Seller</StepRow>
           <ContactPicker
+            noPhone
             kind="seller"
             value={c.seller}
             onChange={(e) =>
@@ -346,30 +351,8 @@ function PurchaseForm({ open, onClose, onSaved }) {
         <section>
           <StepRow n={2}>Bill details</StepRow>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Date" required>
-              <Input
-                type="date"
-                value={c.date}
-                max={TODAY}
-                onChange={(e) =>
-                  u({
-                    date: e.target.value,
-                  })
-                }
-              />
-            </Field>
-            <Field label="Bought by (staff)" required hint="Counts in their target">
-              <Select
-                value={c.staff}
-                disabled={!!s}
-                onChange={(e) =>
-                  u({
-                    staff: e.target.value,
-                  })
-                }
-                options={[['', 'Choose staff…'], ...S.staff.filter((e) => !e.left).map((e) => [e.id, e.name])]}
-              />
-            </Field>
+            <EntryDate value={c.date} onChange={(date) => u({ date })} />
+            <WhoField label="Bought by" required hint="Counts in their target" value={c.staff} onChange={(staff) => u({ staff })} />
             <Field label="Team" hint="Its price list is checked below">
               <Input readOnly value={teamsOf(S.settings).find((t) => t.id === team)?.name || 'No team — no price check'} />
             </Field>
@@ -411,9 +394,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                       {t + 1}
                       {' · '}
                       {a.label}
-                      {' · HSN '}
-                      {a.hsn}
-                    </span>
+                                          </span>
                     {c.lines.length > 1 && (
                       <Button
                         variant="ghost"
@@ -429,7 +410,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     )}
                   </div>
                   <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
-                    <Field label="Item (SKU)" className="col-span-2 md:col-span-4">
+                    <Field label="Item" className="col-span-2 md:col-span-4">
                       <Select
                         value={e.item}
                         onChange={(n) => {
@@ -452,7 +433,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                           );
                         }}
                         options={[
-                          ['', '+ New model (adds to SKU master)'],
+                          ['', '+ New model'],
                           ...CATEGORIES.flatMap((e) =>
                             alive(S.items)
                               .filter((t) => t.cat === e.key)
@@ -498,7 +479,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                           />
                         </Field>
                         <Field
-                          label="SKU (auto, editable)"
+                          label="Short code (fills by itself)"
                           className="col-span-2 md:col-span-2"
                           error={s ? `Already exists: ${s.brand} ${s.model} — pick it above` : ''}
                         >
@@ -619,6 +600,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                 })
               }
             />
+            {f > 0 && seesCost(user) && <FundField value={c.fund} onChange={(fund) => u({ fund })} total={f} />}
             <RemarksField remark={c.remark} remarkPrint={c.remarkPrint} onChange={u} />
             {overAny && (
               <Field label="Why above the price range?" required className="sm:col-span-2" hint="Hawas or Rifan approves it; it shows in the bought-above-range report">
@@ -650,6 +632,7 @@ function PurchaseDetail({ id, onClose }) {
   let [remarking, setRemarking] = useState(false);
   let [qcUnit, setQcUnit] = useState(null);
   let [editing, setEditing] = useState(false);
+  let [funding, setFunding] = useState(false);
   let o = useNavigate();
   let [s, c] = useState(false);
   let d = n.P(id);
@@ -667,7 +650,7 @@ function PurchaseDetail({ id, onClose }) {
       open
       onClose={onClose}
       title={d.id}
-      sub={`${fmtDate(d.date)} · ${m.name} · ${m.phone}`}
+      sub={[fmtDate(d.date), m.name, m.phone || 'no mobile', billName(d) !== d.id && `sheet ${billName(d)}`].filter(Boolean).join(' · ')}
       badge={
         <>
           <PurchaseStatus pb={d} />
@@ -742,11 +725,9 @@ function PurchaseDetail({ id, onClose }) {
             ['Paid', inr(n.pbPaid(d))],
             ['Balance to pay seller', <span className={p ? 'text-neg' : ''}>{inr(p)}</span>],
             ['Bought by', n.staffName(d.staff)],
-            [
-              'Accounting period',
-              `${n.pName(n.pOf(d))} (${fmtDate(n.pRange(n.pOf(d)).start)} – ${fmtDate(n.pRange(n.pOf(d)).end)})`,
-            ],
-            ['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—'],
+            ['Counts in', n.pName(n.pOf(d))],
+            ...(d.team ? [['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—']] : []),
+            ...(seesCost(user) ? [['Money of', <span className="inline-flex flex-wrap items-center justify-end gap-2">{d.fund?.length ? d.fund.map((x) => `${n.person(x.who).name} ${inr(x.amount)}`).join(', ') : 'Company'}{d.status !== 'cancelled' && canAsk(user, 'purchases') && <Button size="sm" variant="ghost" onClick={() => setFunding(true)}>Change</Button>}</span>]] : []),
             ...(d.range?.over?.length
               ? [
                   [
@@ -771,6 +752,7 @@ function PurchaseDetail({ id, onClose }) {
             ...(d.kycSkip && !d.kycSkip.addedLater ? [['No ID photo', d.kycSkip.reason]] : []),
           ]}
         />
+        <EnteredBy rec={d} />
         <RemarkLine rec={d} onEdit={d.status !== 'cancelled' && g ? () => setRemarking(true) : null} />
         <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Items</h3>
@@ -891,15 +873,48 @@ function PurchaseDetail({ id, onClose }) {
         }
       />
       {editing && <EditPurchase pb={d} onClose={() => setEditing(false)} />}
+      {funding && <FundSheet pb={d} onClose={() => setFunding(false)} />}
       {serialFor && <AddSerialSheet unit={serialFor} onClose={() => setSerialFor(null)} />}
       {remarking && <RemarkSheet collection="purchases" rec={d} onClose={() => setRemarking(false)} />}
       {del.ui}
     </Modal>
   );
 }
+/** Investor money on a saved bill. */
+function FundSheet({ pb, onClose }) {
+  const { c } = useStore();
+  const change = useChange();
+  const [fund, setFund] = useState((pb.fund || []).map((x) => ({ who: x.who, amount: String(x.amount) })));
+  const [reason, setReason] = useState('');
+  const words = (l) => (l?.length ? l.map((x) => `${c.person(x.who).name} ${inr(+x.amount)}`).join(', ') : 'company money');
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Whose money paid ${pb.id}?`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={reason.trim().length < 4} onClick={() => change('setFund', { id: pb.id, fund, reason }, { ref: pb.id, summary: `${words(pb.fund)} → ${words(fund)}`, okMessage: 'Saved' }) && onClose()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <FundField value={fund} onChange={setFund} total={pb.total} />
+        <Field label="Reason" required hint="Kept in the log">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      </div>
+    </Sheet>
+  );
+}
 /** Correct a bill: date, staff, serial, condition, price, notes. Staff corrections wait for approval. */
 function EditPurchase({ pb, onClose }) {
-  let { c, S } = useStore();
+  let { c, S, user } = useStore();
   let change = useChange();
   let [f, setF] = useState(() => ({ date: pb.date, staff: pb.staff, notes: pb.notes || '', reason: '', lines: pb.lines.map((id) => ({ unit: id, price: String(c.U(id).price ?? ''), serial: c.U(id).serial, cond: c.U(id).cond })) }));
   let line = (i, x) => setF({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...x } : l)) });
@@ -927,8 +942,8 @@ function EditPurchase({ pb, onClose }) {
           <Field label="Date">
             <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
           </Field>
-          <Field label="Bought by">
-            <Select value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} options={S.staff.map((x) => [x.id, x.name])} />
+          <Field label="Bought by" hint={user.role === 'owner' ? '' : 'Only Hawas can change it'}>
+            <Select disabled={user.role !== 'owner'} value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} options={S.staff.map((x) => [x.id, x.name])} />
           </Field>
         </div>
         {f.lines.map((l, i) => (
@@ -964,13 +979,14 @@ export function PurchasesPage() {
   let [o, s] = useState('');
   let [c, l] = useState('');
   let [u, d] = useState('all');
+  let [by, setBy] = useState('');
   let { isNew, setNew, openId, setOpenId } = useOpenParams();
   let del = useRemove('purchases');
   let g = isOwnOnly(user, 'purchases') ? user.staffId : '';
   let _ = e
     .purchases()
     .concat(t.purchases.filter((e) => e.status === 'cancelled'))
-    .filter((t) => (!g || t.staff === g) && (!c || t.staff === c) && periodMatch(e, month, u, t))
+    .filter((t) => (!g || t.staff === g) && (!c || t.staff === c) && (!by || e.enteredBy(t) === by) && periodMatch(e, month, u, t))
     .sort((e, t) => t.date.localeCompare(e.date));
   let y = _.filter((e) => e.status !== 'cancelled');
   let b = {
@@ -983,9 +999,11 @@ export function PurchasesPage() {
   let x = (b[i] || b.all).filter((t) =>
     textMatch(o, [
       t.id,
+      billName(t),
       e.C(t.contact).name,
       e.C(t.contact).phone,
       e.staffName(t.staff),
+      e.enteredBy(t),
       t.remark,
       ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.U(t)?.sku}`),
     ])
@@ -995,7 +1013,7 @@ export function PurchasesPage() {
     <>
       <PageHeader
         title="Purchases"
-        sub="Buy from sellers. Stock first: items enter the Stock room when the goods are received."
+        sub="What we bought. Items go into the Stock room when they are received."
         actions={
           <>
             <Button
@@ -1092,7 +1110,7 @@ export function PurchasesPage() {
             >
               Excel, all details
             </Button>
-            {can(user, 'purchases', 'own') && (
+            {canAdd(user, 'purchases') && (
               <Button icon={PlusIcon} onClick={() => setNew(true)}>
                 New purchase
               </Button>
@@ -1118,13 +1136,14 @@ export function PurchasesPage() {
                 className="sm:w-44"
               />
             )}
+            {!g && <ByFilter rows={t.purchases} value={by} onChange={setBy} className="sm:w-48" />}
           </div>
           <Tabs
             value={i}
             onChange={a}
             items={[
               ['all', 'All', b.all.length],
-              ['incoming', 'Incoming · not received', b.incoming.length],
+              ['incoming', 'Not received yet', b.incoming.length],
               ['received', 'Received', b.received.length],
               ['due', 'Payment due', b.due.length, 'neg'],
               ['cancelled', 'Cancelled', b.cancelled.length],
@@ -1141,14 +1160,14 @@ export function PurchasesPage() {
                 key: 'id',
                 label: 'Bill no',
                 mobile: 'sub',
-                render: (e) => <span className="font-semibold text-brand">{e.id}</span>,
+                render: (t) => <span className="font-semibold text-brand">{t.id}{billName(t) !== t.id && <span className="block text-[12px] font-normal text-muted">{billName(t)}</span>}</span>,
               },
               {
                 key: 'date',
                 label: 'Date',
                 mobile: 'sub',
                 render: (e) => (
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap md:flex-col md:items-start md:gap-1">
                     {fmtDate(e.date)} <PeriodTag rec={e} />
                   </span>
                 ),
@@ -1169,8 +1188,8 @@ export function PurchasesPage() {
                 label: 'Items',
                 mobile: 'title',
                 render: (t) => (
-                  <div className="max-w-[240px]">
-                    <span className="line-clamp-1">{t.lines.map((t) => e.uname(e.U(t))).join(', ')}</span>
+                  <div className="max-w-[260px] md:min-w-[140px]">
+                    <span className="line-clamp-1 md:line-clamp-2">{t.lines.map((t) => e.uname(e.U(t))).join(', ')}</span>
                     <span className="text-[11.5px] text-muted md:hidden">{e.C(t.contact).name}</span>
                   </div>
                 ),
@@ -1178,19 +1197,12 @@ export function PurchasesPage() {
               {
                 key: 'staff',
                 label: 'Bought by',
-                render: (t) => e.staffName(t.staff),
-              },
-              {
-                key: 'team',
-                label: 'Team',
                 render: (t) => (
-                  <span className="text-[12px]">
-                    {teamName(t.team) || '—'}
-                    {t.range?.over?.length > 0 && (
-                      <Badge tone={t.range.status === 'approved' ? 'muted' : 'warn'} className="ml-1">
-                        Above range
-                      </Badge>
-                    )}
+                  <span className="block md:min-w-[120px]">
+                    {e.staffName(t.staff)}
+                    {teamName(t.team) && <span className="block text-[12px] text-muted">{teamName(t.team)}</span>}
+                    {e.enteredBy(t) && e.enteredBy(t) !== e.staffName(t.staff) && <span className="block text-[12px] text-muted">Entered by {e.enteredBy(t)}</span>}
+                    {t.range?.over?.length > 0 && <Badge tone={t.range.status === 'approved' ? 'muted' : 'warn'}>Above range</Badge>}
                   </span>
                 ),
               },
@@ -1234,7 +1246,6 @@ export function PurchasesPage() {
             ]}
             foot={[
               `${x.length} bills`,
-              '',
               '',
               '',
               '',

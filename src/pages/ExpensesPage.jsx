@@ -1,9 +1,10 @@
 import { PlusIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Badge,
   Button,
+  Callout,
   Card,
   DataTable,
   DefList,
@@ -21,8 +22,11 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { can, canAsk } from '../lib/access.js';
-import { addExpense } from '../lib/actions.js';
+import { can, canAdd, canAsk, isAdmin } from '../lib/access.js';
+import { addCapitalEntry, addExpense } from '../lib/actions.js';
+import { advanceCandidates } from '../lib/salary.js';
+import { EnteredBy, EntryDate } from '../components/entry.jsx';
+import { MoveAdvances, ToDrawing } from '../components/expenses.jsx';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
 import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
@@ -41,6 +45,12 @@ function ExpenseForm({ onClose, edit }) {
   let { act, c, S, user, toast } = useStore();
   let [uploading, setUploading] = useState(false);
   let limit = +S.settings.expenseLimit || 0;
+  // Money that goes out is a cost of the business, or it is for a partner himself.
+  let [kind, setKind] = useState('expense');
+  let [who, setWho] = useState('');
+  let nav = useNavigate();
+  let partners = c.partners();
+  let drawing = !edit && kind === 'drawing';
   let [r, i] = useState({
     spentBy: user.staffId || '',
     bill: null,
@@ -71,16 +81,20 @@ function ExpenseForm({ onClose, edit }) {
     <Modal
       open
       onClose={onClose}
-      title={edit ? 'Edit expense' : 'New expense'}
-      sub="Posts to Cash & Bank and the accounting-period P&L"
+      title={edit ? 'Edit expense' : drawing ? 'New partner drawing' : 'New expense'}
+      sub={drawing ? 'Goes off the partner’s own account. The profit does not change.' : 'Goes off the profit of its month.'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
           <Button
-            disabled={uploading}
+            disabled={uploading || (drawing && !who)}
             onClick={() => {
+              if (drawing) {
+                act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved') && onClose();
+                return;
+              }
               if (edit) {
                 if (change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
                 return;
@@ -103,13 +117,23 @@ function ExpenseForm({ onClose, edit }) {
               ) && onClose();
             }}
           >
-            {uploading ? 'Uploading bill…' : edit ? 'Save change' : 'Save expense'}
+            {uploading ? 'Uploading bill…' : edit ? 'Save change' : drawing ? 'Save drawing' : 'Save expense'}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label="Category">
+        {!edit && partners.length > 0 && canAdd(user, 'investors') && (
+          <Field label="The money is for">
+            <Segmented value={kind} onChange={setKind} options={[['expense', 'The business (expense)'], ['drawing', 'A partner (drawing)']]} />
+          </Field>
+        )}
+        {drawing && (
+          <Field label="Partner" required>
+            <Segmented value={who} onChange={setWho} options={partners.map((p) => [p.id, p.name])} />
+          </Field>
+        )}
+        <Field label="Category" className={cx(drawing && 'hidden')}>
           <div className="flex flex-wrap gap-1.5">
             {EXPENSE_CATS.map((e) => (
               <button
@@ -145,18 +169,7 @@ function ExpenseForm({ onClose, edit }) {
               autoFocus
             />
           </Field>
-          <Field label="Date">
-            <Input
-              type="date"
-              value={r.date}
-              max={TODAY}
-              onChange={(e) =>
-                s({
-                  date: e.target.value,
-                })
-              }
-            />
-          </Field>
+          <EntryDate value={r.date} onChange={(date) => s({ date })} edit={!!edit} />
           <Field label="Description" className="sm:col-span-2">
             <Input
               value={r.desc}
@@ -165,12 +178,20 @@ function ExpenseForm({ onClose, edit }) {
                   desc: e.target.value,
                 })
               }
-              placeholder="e.g. Office rent November"
+              placeholder={drawing ? 'e.g. Personal, house rent' : 'e.g. Office rent November'}
             />
           </Field>
           <AccountField label="Paid from" use="expense" acct={r.acct} mode={r.mode} onChange={s} />
+          {/advance|salary/i.test(`${r.desc} ${r.remarks}`) && !drawing && (
+            <div className="sm:col-span-2">
+              <Callout tone="warn" title="Is it a salary advance?" action={<Button size="sm" onClick={() => (onClose(), nav('/payroll?new=1'))}>Open Payroll</Button>}>
+                Advances are entered in Payroll, so that they are taken off the salary.
+              </Callout>
+            </div>
+          )}
           <Field
-            label="Accounting period"
+            className={cx(drawing && 'hidden')}
+            label="Counts in month"
             hint={`From the date: ${periodName(a)}. Change only if this cost belongs to another month.`}
           >
             <Select
@@ -197,10 +218,10 @@ function ExpenseForm({ onClose, edit }) {
               placeholder="Optional note"
             />
           </Field>
-          <Field label="Spent by (staff)">
+          <Field label="Spent by (staff)" className={cx(drawing && 'hidden')}>
             <Select value={r.spentBy} onChange={(e) => s({ spentBy: e.target.value })} options={[['', '—'], ...S.staff.map((x) => [x.id, x.name])]} />
           </Field>
-          {!edit && (
+          {!edit && !drawing && (
             <Field label="Bill / photo" hint={r.bill ? `Attached · ${r.bill.name}` : 'Photo or PDF — saved in this month’s Expenses folder in Google Drive'}>
               <div>
                 <FileButtons
@@ -222,9 +243,9 @@ function ExpenseForm({ onClose, edit }) {
               </div>
             </Field>
           )}
-          {r.cat === 'GST payment' && (
+          {r.cat === 'GST payment' && !drawing && (
             <div className="rounded-xl bg-brand-soft px-3 py-2 text-[12.5px] sm:col-span-2">
-              GST paid to the government. It first settles the tax collected on full-price GST bills (now {inr(c.gstCollectedDue())}); only the rest, GST on the margin, counts as a cost.
+              GST paid to the government. {inr(c.gstCollectedDue())} of what is due was collected from buyers and is only passed on. The rest, the GST on your profit, counts as a cost.
             </div>
           )}
           {edit && (
@@ -232,22 +253,22 @@ function ExpenseForm({ onClose, edit }) {
               <Input value={reason} onChange={(e) => setReason(e.target.value)} />
             </Field>
           )}
-          {limit > 0 && +r.amount > limit && !isApprover(user) && (
+          {limit > 0 && +r.amount > limit && !isApprover(user) && !drawing && (
             <div className="sm:col-span-2 rounded-xl bg-warn-soft px-3 py-2 text-[12.5px] font-semibold text-warn">
               Above the {inr(limit)} limit — it counts in the books after Hawas or Rifan approves it.
             </div>
           )}
         </div>
-        <Toggle
+        {!drawing && <Toggle
           checked={r.exclude}
           onChange={(e) =>
             s({
               exclude: e,
             })
           }
-          label="Exclude from dashboard profit"
-          hint="For non-business items like Kuri. Still in the Cash & Bank book."
-        />
+          label="Do not count it in the profit"
+          hint="For things that are not of the business, like Kuri. It still goes out of the cash or bank."
+        />}
       </div>
     </Modal>
   );
@@ -263,7 +284,10 @@ export function ExpensesPage() {
   let [c, l] = useState('');
   let del = useRemove('expenses');
   let nav = useNavigate();
-  let wages = can(user, 'payroll') ? (S.advances || []).filter((e) => t.pOf(e) === month).reduce((e, t) => e + t.amount, 0) : 0;
+  let salaries = can(user, 'payroll') ? t.monthPL(month).sal : 0;
+  let [toDrawing, setToDrawing] = useState(null);
+  let [moving, setMoving] = useState(false);
+  let maybe = useMemo(() => (isAdmin(user) && !S.settings.advancesMoved ? advanceCandidates(S).filter((x) => x.staff) : []), [S, user]);
   let [editing, setEditing] = useState(null);
   let all = S.expenses.filter((e) => t.pOf(e) === month);
   let u = all.filter((e) => !e.status || e.status === 'ok');
@@ -281,15 +305,15 @@ export function ExpensesPage() {
     .filter((e) => e[1] > 0)
     .sort((e, t) => t[1] - e[1]);
   let p = u.filter((e) => !e.exclude).reduce((e, t) => e + t.amount, 0);
-  let m = Math.max(1, ...f.map((e) => e[1]));
+  let m = Math.max(1, salaries, ...f.map((e) => e[1]));
   return (
     <>
       <PageHeader
         title={income ? 'Other income' : 'Expenses'}
         ml={income ? 'Mattu varavu' : 'Chilavu'}
-        sub={`${income ? 'Bank interest, cashback and other money that is not a sale' : 'Office and running costs'} · ${periodName(month)} accounting period (change it at the top)`}
+        sub={`${income ? 'Bank interest, cashback and other money that is not a sale' : 'What the business spent'}, ${periodName(month)}`}
         actions={
-          can(user, 'expenses', 'full') &&
+          canAdd(user, 'expenses') &&
           (income ? (
             <IncomeButton onClick={() => setNew(true)} />
           ) : (
@@ -303,8 +327,22 @@ export function ExpensesPage() {
       <Segmented value={income ? 'income' : 'expenses'} onChange={setView} options={[['expenses', 'Expenses'], ['income', 'Other income']]} className="w-full sm:w-80" />
       {income && <IncomeCard openId={openId} onOpen={setOpenId} />}
       <div className={cx('gap-5 lg:grid-cols-[340px_1fr]', income ? 'hidden' : 'grid')}>
-        <Card title="By category" sub={`Total ${inr(p)} (business)`}>
+        <Card title="By category" sub={`Total ${inr(p + salaries)}`}>
           <ul className="flex flex-col gap-3">
+            {salaries > 0 && (
+              <li>
+                <button type="button" onClick={() => nav('/payroll')} className="w-full rounded-xl p-2 text-left transition hover:bg-surface2">
+                  <span className="flex justify-between text-[13px]">
+                    <b>Salaries</b>
+                    <span className="num font-semibold">{inr(salaries)}</span>
+                  </span>
+                  <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-surface2 ring-1 ring-line">
+                    <span className="block h-full rounded-full bg-gradient-to-r from-accent to-neg/80" style={{ width: `${(salaries / m) * 100}%` }} />
+                  </span>
+                  <span className="mt-1 block text-[12px] text-muted">From Payroll, advances included</span>
+                </button>
+              </li>
+            )}
             {f.map(([e, t]) => (
               <li key={e}>
                 <button
@@ -329,15 +367,15 @@ export function ExpensesPage() {
                 </button>
               </li>
             ))}
-            {!f.length && <li className="text-[13px] text-muted">No expenses in this period.</li>}
+            {!f.length && <li className="text-[13px] text-muted">No expenses in this month.</li>}
           </ul>
         </Card>
         <Card>
           <div className="flex flex-col gap-3">
-            {wages > 0 && (
-              <Hint>
-                Salary advances of this period ({inr(wages)}) are under <button type="button" className="font-semibold text-brand underline" onClick={() => nav('/payroll')}>Payroll</button>, because they are taken off the salary.
-              </Hint>
+            {maybe.length > 0 && (
+              <Callout tone="warn" title={`${maybe.length} salary advance${maybe.length === 1 ? ' is' : 's are'} in Expenses`} action={<Button size="sm" onClick={() => setMoving(true)}>Move into Payroll</Button>}>
+                In Payroll they are taken off the salary, and nothing is counted twice.
+              </Callout>
             )}
             <SearchInput value={o} onChange={s} placeholder="Search category, description…" />
             <DataTable
@@ -379,7 +417,7 @@ export function ExpensesPage() {
                 },
                 {
                   key: 'mode',
-                  label: 'Mode',
+                  label: 'Paid from',
                   render: (e) => <span className="text-[12.5px]">{acctName(e)}</span>,
                 },
                 {
@@ -391,7 +429,7 @@ export function ExpensesPage() {
                   key: 'st',
                   label: 'Status',
                   render: (e) =>
-                    e.status === 'pending' ? <Badge tone="warn">Waiting approval</Badge> : e.status === 'cancelled' ? <Badge tone="muted">Void</Badge> : e.bill ? <Badge tone="ok">Bill</Badge> : '',
+                    e.status === 'pending' ? <Badge tone="warn">Waiting approval</Badge> : e.status === 'cancelled' ? <Badge tone="muted">{e.movedTo ? 'Moved' : 'Cancelled'}</Badge> : e.bill ? <Badge tone="ok">Bill</Badge> : '',
                 },
                 {
                   key: 'amt',
@@ -429,7 +467,7 @@ export function ExpensesPage() {
               footMobile={`${d.length} entries · ${inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0))}`}
             />
             <Hint>
-              Credit given (loans to partners, room advance) is not an expense — record it under Credit.
+              Money lent to somebody or a room advance is not an expense: enter it under Credit. Money for a partner himself is a drawing.
             </Hint>
           </div>
         </Card>
@@ -451,6 +489,11 @@ export function ExpensesPage() {
                   View bill
                 </Button>
               )}
+              {canAsk(user, 'expenses') && (!shown.status || shown.status === 'ok') && t.partners().length > 0 && (
+                <Button variant="secondary" onClick={() => (setOpenId(''), setToDrawing(shown))}>
+                  Change to partner drawing
+                </Button>
+              )}
               {canAsk(user, 'expenses') && shown.status !== 'cancelled' && <Button onClick={() => (setOpenId(''), setEditing(shown))}>Edit</Button>}
             </>
           }
@@ -463,13 +506,16 @@ export function ExpensesPage() {
               ['Paid from', acctName(shown)],
               ...(shown.spentBy ? [['Spent by', t.staffName(shown.spentBy)]] : []),
               ...(shown.remarks ? [['Remark', shown.remarks]] : []),
-              ...(shown.status && shown.status !== 'ok' ? [['Status', shown.status === 'pending' ? 'Waiting for approval' : 'Cancelled']] : []),
+              ...(shown.status && shown.status !== 'ok' ? [['Status', shown.status === 'pending' ? 'Waiting for approval' : shown.cancelReason || 'Cancelled']] : []),
             ]}
           />
+          <EnteredBy rec={shown} className="mt-3 block" />
         </Sheet>
       )}
       {isNew && (income ? <IncomeForm onClose={() => setNew(false)} /> : <ExpenseForm onClose={() => setNew(false)} />)}
       {editing && <ExpenseForm edit={editing} onClose={() => setEditing(null)} />}
+      {toDrawing && <ToDrawing x={toDrawing} onClose={() => setToDrawing(null)} />}
+      {moving && <MoveAdvances onClose={() => setMoving(false)} />}
       {del.ui}
     </>
   );

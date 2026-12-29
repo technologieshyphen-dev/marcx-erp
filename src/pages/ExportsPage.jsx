@@ -35,7 +35,7 @@ export function ExportsPage() {
   };
   return (
     <>
-      <PageHeader title="Bulk export" sub="One Excel file with a sheet per module, for a 6th → 5th period or any dates. Every list also has its own Excel / CSV button." />
+      <PageHeader title="Export" sub="One Excel file with everything of a month or of any dates. Every list also has its own Excel button." />
       <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
         <Card title="What to export">
           <div className="grid gap-3">
@@ -43,12 +43,12 @@ export function ExportsPage() {
               value={mode}
               onChange={setMode}
               options={[
-                ['period', 'Accounting period'],
-                ['dates', 'Custom dates'],
+                ['period', 'A month'],
+                ['dates', 'From … to …'],
               ]}
             />
             {mode === 'period' ? (
-              <Field label="Period">
+              <Field label="Month">
                 <Select value={period} onChange={(e) => setPeriod(e.target.value)} options={periods.map((p) => [p, `${periodShort(p)} · ${periodSpan(p, c.RULES)}`])} />
               </Field>
             ) : (
@@ -101,7 +101,7 @@ export function ExportsPage() {
         </Card>
       </div>
       <div className="mt-4">
-        <Callout>Good habit: export the closed period every month and keep the file as a backup. The Drive folder also keeps an always-up-to-date Excel copy of the whole book.</Callout>
+        <Callout>Good habit: export every closed month and keep the file as a backup. The Drive folder also keeps an always-up-to-date Excel copy of the whole book.</Callout>
       </div>
     </>
   );

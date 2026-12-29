@@ -85,7 +85,7 @@ export function PurchaseStatus({ pb }) {
   );
 }
 export const TAX_LABELS = {
-  margin: 'GST bill · margin scheme',
-  full: 'GST bill · full price + 18%',
+  margin: 'GST bill, GST on our profit',
+  full: 'GST bill, 18% on the full price',
   bos: 'Normal bill',
 };

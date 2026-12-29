@@ -4,6 +4,7 @@ import { UnitStatus } from '../components/status.jsx';
 import { Card, Empty, PageHeader } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { alive } from '../lib/actions.js';
+import { billName } from '../lib/series.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -15,7 +16,7 @@ export function SearchPage() {
   let rem = (e) => (e.remark ? ` · ${e.remark.split('\n').join(', ').slice(0, 60)}` : '');
   let o = [
     can(user, 'stock') && [
-      'Stock units',
+      'Items',
       BoxesIcon,
       S.units
         .filter((e) => textMatch(t, [e.id, e.serial, e.tempId, c.uname(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
@@ -47,22 +48,23 @@ export function SearchPage() {
       'Purchase bills',
       ShoppingCartIcon,
       S.purchases
-        .filter((e) => textMatch(t, [e.id, c.C(e.contact).name, c.C(e.contact).phone, e.remark, e.notes]))
+        .filter((e) => textMatch(t, [e.id, billName(e), c.C(e.contact).name, c.C(e.contact).phone, e.remark, e.notes, ...e.lines.map((u) => c.U(u)?.serial)]))
         .map((e) => ({
           k: e.id,
-          t: e.id,
-          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}${rem(e)}`,
+          t: billName(e) === e.id ? e.id : `${e.id} (${billName(e)})`,
+          s: [fmtDate(e.date), c.C(e.contact).name, e.lines.map((u) => c.uname(c.U(u))).join(', ')].filter(Boolean).join(' · ') + rem(e),
           r: e.total == null ? '' : inr(e.total),
           go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })),
     ],
     can(user, 'sales') && [
-      'Sale invoices',
+      'Sales',
       ReceiptIcon,
       S.sales
         .filter((e) =>
           textMatch(t, [
             e.id,
+            c.billNo(e.id),
             c.C(e.contact).name,
             c.C(e.contact).phone,
             e.remark,
@@ -74,8 +76,8 @@ export function SearchPage() {
         )
         .map((e) => ({
           k: e.id,
-          t: e.id,
-          s: `${fmtDate(e.date)} · ${c.C(e.contact).name}${rem(e)}`,
+          t: c.billNo(e.id),
+          s: [fmtDate(e.date), c.C(e.contact).name, e.lines.map((l) => c.uname(c.U(l.unit))).join(', ')].filter(Boolean).join(' · ') + rem(e),
           r: inr(c.saleTotal(e)),
           go: `/sales?open=${encodeURIComponent(e.id)}`,
         })),
@@ -91,12 +93,12 @@ export function SearchPage() {
       'Payments',
       ArrowLeftRightIcon,
       S.pay
-        .filter((e) => textMatch(t, [e.id, e.ref, e.doc]))
+        .filter((e) => textMatch(t, [e.id, e.ref, e.doc, c.billNo(e.doc || '')]))
         .filter((e) => e.doc && !String(e.doc).startsWith('OPEN:'))
         .map((e) => ({
           k: e.id,
           t: e.id,
-          s: `${fmtDate(e.date)} · against ${e.doc}`,
+          s: `${fmtDate(e.date)} · for ${c.billNo(e.doc)}`,
           r: inr(e.amount),
           go: (c.SL(e.doc) ? '/sales?open=' : '/purchases?open=') + encodeURIComponent(e.doc),
         })),

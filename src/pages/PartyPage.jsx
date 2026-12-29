@@ -7,7 +7,9 @@ import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
 import { PayStatus, SaleStatus } from '../components/status.jsx';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Sheet, Stat, Tabs } from '../components/ui.jsx';
-import { can, isAdmin, seesCost, seesDues } from '../lib/access.js';
+import { can, canAdd, isAdmin, seesCost, seesDues } from '../lib/access.js';
+import { EntryDate } from '../components/entry.jsx';
+import { OldBalanceSheet, PendingLines } from '../components/dues.jsx';
 import { payOldBalance, restoreRecord } from '../lib/actions.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
@@ -43,9 +45,7 @@ function OldBalanceForm({ contact, onClose }) {
         <Field label="Amount ₹" required hint={`Still to pay from before ${fmtDate(S.settings.openingDate)}: ${inr(due)}`}>
           <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
-        <Field label="Date" required>
-          <Input type="date" max={TODAY} value={f.date} onChange={(e) => set({ date: e.target.value })} />
-        </Field>
+        <EntryDate value={f.date} onChange={(date) => set({ date })} />
         <AccountField className="sm:col-span-2" acct={f.acct} mode={f.mode} onChange={set} />
         <Field label="UTR / reference" className="sm:col-span-2">
           <Input value={f.ref} onChange={(e) => set({ ref: e.target.value })} />
@@ -69,6 +69,7 @@ export function PartyPage() {
   const [receive, setReceive] = useState(false);
   const [payOld, setPayOld] = useState(false);
   const [follow, setFollow] = useState(false);
+  const [split, setSplit] = useState(false);
   const [editing, setEditing] = useState(false);
   const del = useRemove('contacts', { onDone: () => nav('/contacts') });
   const [rid, setRid] = useState('');
@@ -78,6 +79,8 @@ export function PartyPage() {
   const partyDocs = (S.docs || []).filter((d) => d.status !== 'removed' && B.bills.some((b) => b.id === d.pb));
   const partyFollow = (S.followups || []).filter((f) => f.party === id).sort((a, b) => a.due.localeCompare(b.due));
   const both = B.sales.length > 0 && B.bills.length > 0;
+  const openLines = dues ? c.dealerLines(id) : [];
+  const oweLines = dues ? c.sellerLines(id) : [];
   const statementText = `${S.settings.brand} — Statement · ${k.name}\n${from ? `From ${fmtDate(from)} ` : ''}to ${fmtDate(to)}\n${B.rows
     .slice(-12)
     .map((r) => `${fmtDate(r.date)} ${r.type} ${r.ref} ${r.debit ? `+${inr(r.debit)}` : `−${inr(r.credit)}`}`)
@@ -95,7 +98,7 @@ export function PartyPage() {
     <>
       <PageHeader
         title={k.name}
-        sub={`${(k.types || []).join(' · ')}${k.place ? ` · ${k.place}` : ''}${k.gstin ? ` · GSTIN ${k.gstin}` : ''}`}
+        sub={`${(k.types || []).join(' · ')}${k.place ? ` · ${k.place}` : ''}${k.gstin ? ` · GST ${k.gstin}` : ''}`}
         actions={
           <>
             <Button variant="ghost" icon={ArrowLeftIcon} onClick={() => nav(-1)}>
@@ -114,12 +117,12 @@ export function PartyPage() {
                 </Button>
               </a>
             )}
-            {c.openOwe(id) > 0 && can(user, 'purchases', 'full') && (
+            {c.openOwe(id) > 0 && canAdd(user, 'payments') && (
               <Button variant="secondary" icon={HandCoinsIcon} onClick={() => setPayOld(true)}>
                 Pay old balance
               </Button>
             )}
-            {can(user, 'receipts', 'full') && (
+            {canAdd(user, 'receipts') && (
               <Button variant="ok" icon={HandCoinsIcon} onClick={() => setReceive(true)}>
                 Receive money
               </Button>
@@ -146,16 +149,38 @@ export function PartyPage() {
         <Stat label="Total business" value={inr(B.business)} sub={`sold ${inr(B.soldTo)} · bought ${inr(B.boughtFrom)}`} />
         <Stat label="They owe us" value={inr(B.theyOwe)} tone="warn" valueTone={B.theyOwe ? 'text-neg' : ''} />
         <Stat label="Overdue" value={inr(B.overdue)} tone="neg" valueTone={B.overdue ? 'text-neg' : ''} sub={`credit ${k.days || 15} days`} />
-        <Stat label="Advance with us" value={inr(B.advance)} tone="ok" sub="used on the next invoice" />
+        <Stat label="Advance with us" value={inr(B.advance)} tone="ok" sub="used on the next bill" />
         {B.weOwe > 0 && <Stat label="We owe them" value={inr(B.weOwe)} tone="warn" />}
-        <Stat label={both ? 'Net (they − we − advance)' : 'Net balance'} value={inr(B.net)} tone="brand" />
+        <Stat label={both ? 'After taking off what we owe' : 'Balance'} value={inr(B.net)} tone="brand" />
       </div>}
       {(k.types || []).includes('seller') && user.role !== 'billing' && (
         <div className="mb-4">
           <KycCard contact={id} />
         </div>
       )}
-      {dues && <Card title="Ageing of what they owe" className="mb-4">
+      {dues && (openLines.length > 0 || oweLines.length > 0 || +k.opening !== 0) && (
+        <div className="mb-4 grid items-start gap-4 xl:grid-cols-2">
+          {openLines.length > 0 && (
+            <Card title="Owes us" sub="Every open line with what it is for" actions={<b className="num font-display text-[20px]">{inr(openLines.reduce((a, l) => a + l.due, 0))}</b>}>
+              <PendingLines lines={openLines} side="dealers" />
+            </Card>
+          )}
+          {oweLines.length > 0 && (
+            <Card title="We owe" sub="Every open line with what it is for" actions={<b className="num font-display text-[20px]">{inr(oweLines.reduce((a, l) => a + l.due, 0))}</b>}>
+              <PendingLines lines={oweLines} side="sellers" />
+            </Card>
+          )}
+          {+k.opening !== 0 && (
+            <Card title="Old balance" sub={`From before ${fmtDate(S.settings.openingDate)}`} actions={isAdmin(user) && <Button size="sm" variant="secondary" onClick={() => setSplit(true)}>Write what it is for</Button>}>
+              <p className="text-[14px]">
+                <b className="num">{inr(Math.abs(k.opening))}</b> {k.opening > 0 ? 'owed to us' : 'owed by us'}
+              </p>
+              {k.openingNote && <p className="mt-1 text-[13.5px] text-muted">Note: {k.openingNote}</p>}
+            </Card>
+          )}
+        </div>
+      )}
+      {dues && <Card title="How old is what they owe" className="mb-4">
         <div className="grid grid-cols-3 gap-2 text-center">
           {[
             ['0–30 days', B.ageing.a, 'bg-ok-soft text-ok'],
@@ -177,8 +202,8 @@ export function PartyPage() {
             ...(dues ? [['statement', 'Statement', B.rows.length], ['sales', 'Sales', B.sales.length]] : []),
             ['purchases', 'Purchases', B.bills.length],
             ...(dues ? [['returns', 'Returns', B.notes.filter((n) => n.units?.length).length + B.pret.length],
-            ['notes', 'Credit / debit notes', B.notes.filter((n) => !n.units?.length).length],
-            ['money', 'Receipts / payments', B.rows.filter((r) => /Receipt|Paid|Refund/.test(r.type)).length]] : []),
+            ['notes', 'Price changes', B.notes.filter((n) => !n.units?.length).length],
+            ['money', 'Money', B.rows.filter((r) => /Receipt|Paid|Refund/.test(r.type)).length]] : []),
             ['docs', 'Documents', partyDocs.length],
             ['follow', 'Follow-ups', partyFollow.filter((f) => f.status === 'open').length],
           ]}
@@ -232,11 +257,11 @@ export function PartyPage() {
               onRow={(r) => (r.rcpt && (S.receipts || []).some((x) => x.id === r.rcpt) ? setRid(r.rcpt) : r.go && nav(r.go))}
               columns={[
                 { key: 'date', label: 'Date', mobile: 'sub', render: (r) => (r.date ? fmtDate(r.date) : '') },
-                { key: 'type', label: 'Type', mobile: 'title', render: (r) => <b>{r.type}</b> },
-                { key: 'ref', label: 'Ref', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.ref}</span> },
-                { key: 'mode', label: 'Mode · UTR', mobile: 'sub', render: (r) => (<span className="inline-flex items-center gap-1.5">{[r.mode, r.utr].filter(Boolean).join(' · ')}{r.shot && <ImageIcon className="h-3.5 w-3.5 text-brand" aria-label="Screenshot saved" />}</span>) },
-                { key: 'dr', label: 'Debit', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
-                { key: 'cr', label: 'Credit', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
+                { key: 'type', label: 'Type', mobile: 'title', render: (r) => <span><b>{r.type}</b>{r.what && <span className="block text-[12px] text-muted">{r.what}</span>}</span> },
+                { key: 'ref', label: 'Number', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.ref}</span> },
+                { key: 'mode', label: 'How', mobile: 'sub', render: (r) => (<span className="inline-flex items-center gap-1.5">{[r.mode, r.utr].filter(Boolean).join(' · ')}{r.shot && <ImageIcon className="h-3.5 w-3.5 text-brand" aria-label="Screenshot saved" />}</span>) },
+                { key: 'dr', label: 'They owe more', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
+                { key: 'cr', label: 'They owe less', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
                 { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => <b>{inr(r.bal)}</b> },
               ]}
             />
@@ -248,9 +273,10 @@ export function PartyPage() {
             rows={B.sales}
             onRow={docRow((s) => `/sales?open=${encodeURIComponent(s.id)}`)}
             columns={[
-              { key: 'id', label: 'Invoice', mobile: 'sub', render: (s) => <b className="text-brand">{s.id}</b> },
+              { key: 'id', label: 'Bill', mobile: 'sub', render: (s) => <b className="text-brand">{c.billNo(s.id)}</b> },
+              { key: 'it', label: 'Items', mobile: 'title', render: (s) => s.lines.map((l) => c.uname(c.U(l.unit))).join(', ') },
               { key: 'd', label: 'Date', render: (s) => fmtDate(s.date) },
-              { key: 'n', label: 'Net value', num: true, mobile: 'amount', render: (s) => inr(c.saleNet(s)) },
+              { key: 'n', label: 'Value', num: true, mobile: 'amount', render: (s) => inr(c.saleNet(s)) },
               { key: 'r', label: 'Received', num: true, render: (s) => inr(c.docPaid(s.id)) },
               { key: 'due', label: 'Due', num: true, render: (s) => <span className={c.saleDue(s) ? 'text-neg' : 'text-muted'}>{inr(c.saleDue(s))}</span> },
               ...(seesCost(user) ? [{ key: 'p', label: 'Profit', num: true, render: (s) => <Money v={c.saleProfit(s)} /> }] : []),
@@ -277,7 +303,7 @@ export function PartyPage() {
               { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{b.id}</b> },
               { key: 'd', label: 'Date', render: (b) => fmtDate(b.date) },
               { key: 'i', label: 'Items', mobile: 'title', render: (b) => b.lines.map((u) => c.uname(c.U(u))).join(', ') },
-              { key: 'n', label: 'Net value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
+              { key: 'n', label: 'Value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
               { key: 'p', label: 'Paid', num: true, render: (b) => inr(c.pbPaid(b)) },
               { key: 'due', label: 'We owe', num: true, render: (b) => inr(c.pbDue(b)) },
             ]}
@@ -292,8 +318,8 @@ export function PartyPage() {
               { key: 'id', label: 'No', mobile: 'sub', render: (r) => <b>{r.id}</b> },
               { key: 'k', label: 'Kind', mobile: 'title', render: (r) => r.kindL },
               { key: 'd', label: 'Date', render: (r) => fmtDate(r.date) },
-              { key: 'a', label: 'Against', render: (r) => r.against },
-              { key: 'u', label: 'Units', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
+              { key: 'a', label: 'For bill', render: (r) => c.billNo(r.against) },
+              { key: 'u', label: 'Items', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
               { key: 'v', label: 'Value', num: true, mobile: 'amount', render: (r) => inr(r.amount) },
             ]}
           />
@@ -307,7 +333,7 @@ export function PartyPage() {
               { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <b>{n.id}</b> },
               { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{n.kind === 'credit' ? 'Credit note' : 'Debit note'}</Badge> },
               { key: 'd', label: 'Date', render: (n) => fmtDate(n.date) },
-              { key: 'i', label: 'Invoice', mobile: 'title', render: (n) => n.invoice },
+              { key: 'i', label: 'For bill', mobile: 'title', render: (n) => c.billNo(n.invoice) },
               { key: 'r', label: 'Reason', render: (n) => <span className="text-muted">{n.reason}</span> },
               { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (n) => inr(n.amount) },
             ]}
@@ -321,8 +347,8 @@ export function PartyPage() {
             columns={[
               { key: 'd', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
               { key: 't', label: 'Type', mobile: 'title', render: (r) => r.type },
-              { key: 'ref', label: 'Ref', render: (r) => r.ref },
-              { key: 'm', label: 'Mode · UTR', mobile: 'sub', render: (r) => [r.mode, r.utr].filter(Boolean).join(' · ') },
+              { key: 'ref', label: 'Number', render: (r) => r.ref },
+              { key: 'm', label: 'How', mobile: 'sub', render: (r) => [r.mode, r.utr].filter(Boolean).join(' · ') },
               { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (r) => inr(r.debit || r.credit) },
             ]}
           />
@@ -331,6 +357,7 @@ export function PartyPage() {
       {editing && <ContactForm contact={k} onClose={() => setEditing(false)} />}
       {rid && <ReceiptDetail id={rid} onClose={() => setRid('')} />}
       {del.ui}
+      {split && <OldBalanceSheet contact={id} onClose={() => setSplit(false)} />}
       {receive && <DealerReceiptForm dealer={id} onClose={() => setReceive(false)} />}
       {payOld && <OldBalanceForm contact={k} onClose={() => setPayOld(false)} />}
       {follow && <FollowupForm party={id} kind={B.theyOwe > 0 ? 'payment' : 'bill'} onClose={() => setFollow(false)} />}

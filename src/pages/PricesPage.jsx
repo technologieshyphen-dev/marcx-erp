@@ -4,7 +4,7 @@ import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Pag
 import { isAdmin, teamsOf } from '../lib/access.js';
 import { alive, copyPriceList, importPriceList, savePriceRange, saveTeams, setRangeHidden } from '../lib/actions.js';
 import { CONDITIONS } from '../lib/constants.js';
-import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
+import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
@@ -12,7 +12,7 @@ import { useOpenRef } from '../lib/openref.js';
 
 function RangeForm({ row, team, onClose }) {
   const { S, act, user } = useStore();
-  const [f, setF] = useState(() => row || { item: '', team, cond: '', min: '', max: '', notes: '', from: TODAY, staff: '' });
+  const [f, setF] = useState(() => row || { item: '', team, cond: '', min: '', max: '', retail: '', notes: '', from: TODAY, staff: '' });
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const [q, setQ] = useState('');
   const items = alive(S.items).filter((i) => !q || textMatch(q, [i.sku, i.brand, i.model])).slice(0, 60);
@@ -21,7 +21,7 @@ function RangeForm({ row, team, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={row ? `Edit range · ${row.sku}` : 'New price range'}
+      title={row ? `Prices of ${row.name}` : 'New price'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -29,26 +29,26 @@ function RangeForm({ row, team, onClose }) {
           </Button>
           <Button
             onClick={() =>
-              act((s) => savePriceRange(s, f, user.name), { action: row ? 'Changed price range' : 'Added price range', ref: S.items.find((i) => i.id === f.item)?.sku, detail: `${inr(+f.min)} – ${inr(+f.max)} · ${f.team}` }, 'Range saved') && onClose()
+              act((s) => savePriceRange(s, f, user.name), { action: row ? 'Changed price range' : 'Added price range', ref: S.items.find((i) => i.id === f.item)?.sku, detail: `buy ${inr(+f.min)} – ${inr(+f.max)}${+f.retail ? ` · sell ${inr(+f.retail)}` : ''} · ${f.team}` }, 'Price saved') && onClose()
             }
           >
-            Save range
+            Save
           </Button>
         </>
       }
     >
       <div className="grid gap-3">
         {!row && (
-          <Field label="Find the item (SKU master)">
-            <SearchInput value={q} onChange={setQ} placeholder="Daikin 1 ton, AcDAI…" />
+          <Field label="Find the item">
+            <SearchInput value={q} onChange={setQ} placeholder="Daikin 1 ton" />
           </Field>
         )}
-        <Field label="Item (SKU)" required>
+        <Field label="Item" required>
           <Select
             value={f.item}
             disabled={!!row}
             onChange={(e) => set({ item: e.target.value })}
-            options={[['', 'Pick the SKU…'], ...(row ? S.items.filter((i) => i.id === row.item) : items).map((i) => [i.id, `${i.sku} — ${i.brand} ${i.model}`])]}
+            options={[['', 'Choose the item'], ...(row ? S.items.filter((i) => i.id === row.item) : items).map((i) => [i.id, `${i.sku} — ${i.brand} ${i.model}`])]}
           />
         </Field>
         <div className="grid grid-cols-2 gap-3">
@@ -58,11 +58,14 @@ function RangeForm({ row, team, onClose }) {
           <Field label="Condition">
             <Select value={f.cond} onChange={(e) => set({ cond: e.target.value })} options={[['', 'Any condition'], ...CONDITIONS.map((c) => [c, c])]} />
           </Field>
-          <Field label="Min buy price" required>
+          <Field label="Buy from ₹" required>
             <Input type="number" inputMode="decimal" value={f.min} onChange={(e) => set({ min: e.target.value })} placeholder="25000" />
           </Field>
-          <Field label="Max buy price" required>
+          <Field label="Buy up to ₹" required>
             <Input type="number" inputMode="decimal" value={f.max} onChange={(e) => set({ max: e.target.value })} placeholder="26500" />
+          </Field>
+          <Field label="Retail price ₹" hint="The price staff may tell a buyer">
+            <Input type="number" inputMode="decimal" value={f.retail ?? ''} onChange={(e) => set({ retail: e.target.value })} placeholder="29500" />
           </Field>
           <Field label="Valid from">
             <Input type="date" value={f.from} onChange={(e) => set({ from: e.target.value })} />
@@ -184,8 +187,8 @@ export function PricesPage() {
       {
         name: tab === 'all' ? 'All teams' : teamName(tab),
         rows: [
-          ['sku', 'model', 'condition', 'min', 'max', 'notes', 'team', 'valid from', 'updated by', 'hidden'],
-          ...rows.map((r) => [r.sku, r.name, r.cond, r.min, r.max, r.notes, teamName(r.team), r.from, r.by, r.hidden ? 'yes' : '']),
+          ['sku', 'model', 'condition', 'min', 'max', 'retail', 'notes', 'team', 'valid from', 'updated by', 'hidden'],
+          ...rows.map((r) => [r.sku, r.name, r.cond, r.min, r.max, r.retail || '', r.notes, teamName(r.team), r.from, r.by, r.hidden ? 'yes' : '']),
         ],
       },
     ]);
@@ -204,11 +207,11 @@ export function PricesPage() {
   return (
     <>
       <PageHeader
-        title="Purchase price ranges"
+        title="Prices"
         sub={
           admin
-            ? 'The min – max buy price per model for each team. Staff see only their own team’s list; above max needs a reason and approval.'
-            : `Your team: ${teamName(user.team) || '—'}. Buy inside these ranges — above the max needs a reason and an admin’s approval.`
+            ? 'What we pay for each model, and the retail price. Staff see the list of their own team. A higher purchase price needs an approval.'
+            : `${teamName(user.team) ? `${teamName(user.team)}. ` : ''}Buy inside these prices. More needs an approval of Hawas or Rifan.`
         }
         actions={
           admin && (
@@ -220,7 +223,7 @@ export function PricesPage() {
                 Copy list
               </Button>
               <Button icon={PlusIcon} onClick={() => setEdit(null)}>
-                Add range
+                Add price
               </Button>
             </>
           )
@@ -228,16 +231,16 @@ export function PricesPage() {
       />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
         {teams.map((t) => (
-          <Stat key={t.id} label={t.name} value={list.filter((r) => r.team === t.id && !r.hidden).length} sub="ranges" icon={RulerIcon} />
+          <Stat key={t.id} label={t.name} value={list.filter((r) => r.team === t.id && !r.hidden).length} sub="prices" icon={RulerIcon} onClick={admin ? () => setTab(t.id) : undefined} />
         ))}
-        {admin && <Stat label="Bought above range" value={overBills.length} sub={`${overBills.filter((p) => p.range.status === 'pending').length} waiting`} tone="warn" onClick={() => setTab('over')} />}
+        {admin && <Stat label="Bought for more" value={overBills.length} sub={`${overBills.filter((p) => p.range.status === 'pending').length} waiting`} tone="warn" onClick={() => setTab('over')} />}
       </div>
       <Card>
         {admin && (
           <Tabs
             value={tab}
             onChange={setTab}
-            items={[...teams.map((t) => [t.id, t.name, list.filter((r) => r.team === t.id).length]), ['all', 'All teams', list.length], ['over', 'Bought above range', overBills.length, 'neg']]}
+            items={[...teams.map((t) => [t.id, t.name, list.filter((r) => r.team === t.id).length]), ['all', 'All teams', list.length], ['over', 'Bought for more', overBills.length, 'neg']]}
           />
         )}
         {tab === 'over' && admin ? (
@@ -245,7 +248,7 @@ export function PricesPage() {
             exportName="bought-above-range"
             rows={overBills}
             onRow={(p) => openRef(p.id)}
-            empty="Nothing bought above a range"
+            empty="Nothing was bought for more than allowed"
             columns={[
               { key: 'id', label: 'Bill', mobile: 'sub', render: (p) => <b className="text-brand">{p.id}</b> },
               { key: 'date', label: 'Date', render: (p) => fmtDate(p.date) },
@@ -265,7 +268,7 @@ export function PricesPage() {
         ) : (
           <>
             <div className="mb-3 flex flex-wrap items-center gap-2">
-              <SearchInput value={q} onChange={setQ} placeholder="Search model or SKU — e.g. Daikin 1 ton" className="min-w-[240px] flex-1 [&_input]:h-12 [&_input]:text-[15px]" />
+              <SearchInput value={q} onChange={setQ} placeholder="Model, e.g. Daikin 1 ton" className="min-w-[240px] flex-1 [&_input]:h-12 [&_input]:text-[15px]" />
               {admin && (
                 <>
                   <Button variant="ghost" size="sm" icon={showHidden ? EyeOffIcon : EyeIcon} onClick={() => setShowHidden(!showHidden)}>
@@ -281,7 +284,7 @@ export function PricesPage() {
                 </>
               )}
             </div>
-            {admin && tab !== 'all' && <Hint className="mb-2">Import: an .xlsx with columns sku, condition, min, max, notes (same as Export). Rows go to {teamName(tab)}.</Hint>}
+            {admin && tab !== 'all' && <Hint className="mb-2">Import: an .xlsx with columns sku, condition, min, max, retail, notes (same as Export). Rows go to {teamName(tab)}.</Hint>}
             {rows.length ? (
               <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
                 {rows.map((r) => (
@@ -293,11 +296,17 @@ export function PricesPage() {
                       </div>
                       <Badge tone="muted">{r.cond || 'Any'}</Badge>
                     </div>
-                    <div className="mt-2.5 flex items-center gap-2">
+                    <span className="mt-2.5 block text-[12px] font-semibold text-muted">Buy between</span>
+                    <div className="mt-1 flex items-center gap-2">
                       <span className="num rounded-lg bg-warn-soft px-2 py-1 text-[13px] font-bold text-warn">{inr(r.min)}</span>
                       <span className="h-1.5 flex-1 rounded-full bg-gradient-to-r from-warn via-ok to-neg" />
                       <span className="num rounded-lg bg-neg-soft px-2 py-1 text-[13px] font-bold text-neg">{inr(r.max)}</span>
                     </div>
+                    {+r.retail > 0 && (
+                      <p className="mt-2.5 flex items-baseline justify-between rounded-lg bg-ok-soft px-2.5 py-1.5 text-[13px] font-semibold text-ok">
+                        Retail price <b className="num text-[15px]">{inr(r.retail)}</b>
+                      </p>
+                    )}
                     {r.notes && <p className="mt-2 text-[12px] text-muted">{r.notes}</p>}
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted">
                       <span>
@@ -328,7 +337,7 @@ export function PricesPage() {
       </Card>
       {!admin && (
         <div className="mt-4">
-          <Callout>Prices are agreed buy prices. If a seller will not come down, write the reason when you save the bill — Hawas or Rifan approves it.</Callout>
+          <Callout>If a seller will not come down, write the reason when you save the bill. Hawas or Rifan approves it.</Callout>
         </div>
       )}
       {edit !== undefined && <RangeForm row={edit} team={tab === 'all' || tab === 'over' ? teams[0].id : tab} onClose={() => setEdit(undefined)} />}

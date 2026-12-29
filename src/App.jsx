@@ -10,7 +10,11 @@ import { BinPage } from './pages/BinPage.jsx';
 import { CustomerDocsPage } from './pages/CustomerDocsPage.jsx';
 import { FollowupsPage } from './pages/FollowupsPage.jsx';
 import { ExportsPage } from './pages/ExportsPage.jsx';
-import { PartnersPage } from './pages/PartnersPage.jsx';
+import { ProfitPage } from './pages/ProfitPage.jsx';
+import { TodayPage } from './pages/TodayPage.jsx';
+import { DuesPage } from './pages/DuesPage.jsx';
+import { StaffProfitPage } from './pages/StaffProfitPage.jsx';
+import { AttendancePage } from './pages/AttendancePage.jsx';
 import { PartyPage } from './pages/PartyPage.jsx';
 import { PricesPage } from './pages/PricesPage.jsx';
 import { ReturnsPage } from './pages/ReturnsPage.jsx';
@@ -28,7 +32,6 @@ import { ItemsPage } from './pages/ItemsPage.jsx';
 import { LoginPage } from './pages/LoginPage.jsx';
 import { PaymentsPage } from './pages/PaymentsPage.jsx';
 import { PayrollPage } from './pages/PayrollPage.jsx';
-import { PerformancePage } from './pages/PerformancePage.jsx';
 import { PurchasesPage } from './pages/PurchasesPage.jsx';
 import { ReceiptsPage } from './pages/ReceiptsPage.jsx';
 import { ReportsPage } from './pages/ReportsPage.jsx';
@@ -50,9 +53,11 @@ function RequireArea({ area, children }) {
 }
 function Toasts() {
   let { toasts, undo, dropToast } = useStore();
+  // over an open window the message stands at the top: its buttons are at the bottom
+  let over = toasts.length > 0 && !!document.querySelector('[role=dialog]');
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 bottom-[138px] z-[70] flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:pr-6"
+      className={cx('pointer-events-none fixed inset-x-0 z-[70] flex flex-col items-center gap-2 px-4', over ? 'top-3' : 'bottom-[138px] lg:bottom-6 lg:items-end lg:pr-6')}
       aria-live="polite"
     >
       {toasts.map((e) => (
@@ -100,7 +105,6 @@ const ROUTES = [
   ['/docs', 'docs', DocsPage],
   ['/items', 'items', ItemsPage],
   ['/receipts', 'receipts', ReceiptsPage],
-  ['/performance', 'performance', PerformancePage],
   ['/hr', 'hr', HrPage],
   ['/gst', 'gst', GstPage],
   ['/settings', 'settings', SettingsPage],
@@ -110,7 +114,12 @@ const ROUTES = [
   ['/approvals', 'approvals', ApprovalsPage],
   ['/prices', 'prices', PricesPage],
   ['/returns', 'returns', ReturnsPage],
-  ['/partners', 'partners', PartnersPage],
+  ['/profit', 'partners', ProfitPage],
+  ['/partners', 'partners', () => <Navigate to="/profit" replace />],
+  ['/today', 'today', TodayPage],
+  ['/dues', 'dues', DuesPage],
+  ['/staff-profit', 'staffprofit', StaffProfitPage],
+  ['/attendance', 'attendance', AttendancePage],
   ['/exports', 'exports', ExportsPage],
   ['/party/:id', 'contacts', PartyPage],
   ['/bills', 'bills', BillsPage],

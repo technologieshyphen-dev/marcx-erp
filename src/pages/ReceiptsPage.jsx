@@ -15,7 +15,7 @@ import {
   PeriodTag,
   Stat,
 } from '../components/ui.jsx';
-import { can } from '../lib/access.js';
+import { canAdd } from '../lib/access.js';
 import { DealerReceiptForm, ManyScreenshots, ReceiptDetail, SharePdfButton } from '../components/receipts.jsx';
 import { fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
@@ -162,15 +162,15 @@ export function ReceiptsPage() {
   let u = (S.receipts || [])
     .slice()
     .sort((e, t) => t.date.localeCompare(e.date))
-    .slice(0, 60);
+    .slice(0, 200);
   let d = (e) => l.reduce((t, n) => t + n[e], 0);
   return (
     <>
       <PageHeader
-        title="Dealer receipts & ledger"
-        sub="Type the payment or upload the screenshot — amount and UTR are read for you. Oldest invoice is paid first."
+        title="Dealer receipts"
+        sub="Type the payment or upload the screenshot, then tick which bill or old balance it is for."
         actions={
-          can(user, 'receipts', 'full') && (
+          canAdd(user, 'receipts') && (
             <>
             <Button variant="secondary" icon={ImagesIcon} onClick={() => setMany(true)}>
               Many screenshots
@@ -190,10 +190,10 @@ export function ReceiptsPage() {
         }
       />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Total due from dealers" value={inr(d('balance'))} tone="ok" icon={ListOrderedIcon} />
-        <Stat label="On hold (disputed)" value={inr(d('hold'))} tone="warn" icon={HandIcon} />
-        <Stat label="Advances not allocated" value={inr(d('advance'))} tone="accent" />
-        <Stat label="Dealers with overdue bills" value={l.filter((e) => e.overdue).length} tone="neg" />
+        <Stat label="Dealers owe us" value={inr(t.dealersOwe().reduce((x, y) => x + y.due, 0))} tone="ok" icon={ListOrderedIcon} onClick={() => nav('/dues')} />
+        <Stat label="On hold (disputed)" value={inr(d('hold'))} tone="warn" icon={HandIcon} onClick={() => nav('/sales?f=due')} />
+        <Stat label="Advance not used yet" value={inr(d('advance'))} tone="accent" onClick={() => nav('/payments')} />
+        <Stat label="Dealers who are late" value={l.filter((e) => e.overdue).length} tone="neg" onClick={() => nav('/dues')} />
       </div>
       <Card title="Dealer balances">
         <DataTable
@@ -255,7 +255,7 @@ export function ReceiptsPage() {
               key: 'x',
               label: '',
               render: (e) =>
-                can(user, 'receipts', 'full') && (
+                canAdd(user, 'receipts') && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -306,7 +306,7 @@ export function ReceiptsPage() {
             },
             {
               key: 'p',
-              label: 'UTR · paid by',
+              label: 'Bank / UPI number · paid by',
               mobile: 'sub',
               render: (e) => (
                 <span className="text-[12px] text-muted">
@@ -317,9 +317,9 @@ export function ReceiptsPage() {
             },
             {
               key: 'al',
-              label: 'Allocation',
-              mobile: 'badge',
-              render: (e) => (e.status === 'cancelled' ? <Badge tone="muted">Void</Badge> : <Badge tone="brand">{{ manual: 'Invoices', units: 'Units', invoice: 'One invoice' }[e.alloc] || 'Oldest first'}</Badge>),
+              label: 'For',
+              mobile: 'sub',
+              render: (e) => (e.status === 'cancelled' ? <Badge tone="muted">Cancelled</Badge> : <span className="text-[12.5px]">{S.pay.filter((p) => p.rcpt === e.id && p.status !== 'cancelled').map((p) => t.paidFor(p)).join(' + ')}</span>),
             },
             {
               key: 'a',
@@ -331,8 +331,7 @@ export function ReceiptsPage() {
           ]}
         />
         <Hint className="mt-3">
-          Each receipt is split across invoices in the Payments list (same receipt number); anything left over
-          stays as the dealer's advance.
+          What is left over after the ticked bills stays as the dealer&apos;s advance.
         </Hint>
       </Card>
       {!l.length && <Callout tone="info">No dealer activity yet.</Callout>}

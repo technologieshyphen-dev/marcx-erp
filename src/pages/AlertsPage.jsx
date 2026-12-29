@@ -15,7 +15,7 @@ export function AlertsPage() {
     <>
       <PageHeader
         title="Alerts"
-        sub="Checked live. Period checks run on the 6th (new period) and on salary day, the 5th; a very full Google Drive is also e-mailed to Hawas and Rifan. Limits are in Settings."
+        sub="What needs you now. The limits are in Settings, Reminders."
         actions={
           <div className="flex gap-2">
             {['crit', 'warn', 'info'].map((e) => (

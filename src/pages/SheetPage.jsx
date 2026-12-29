@@ -5,17 +5,17 @@
 import { ArrowDownToLineIcon, CheckCircle2Icon, CheckIcon, FileSpreadsheetIcon, LinkIcon, PlusIcon, RefreshCwIcon, ScaleIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { ResetDemoCard } from '../components/remove.jsx';
-import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, Select, Tabs, cx } from '../components/ui.jsx';
+import { EmailCode, ResetDemoCard } from '../components/remove.jsx';
+import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, Select, Sheet, Tabs, cx } from '../components/ui.jsx';
 import { addTransfer } from '../lib/actions.js';
-import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { applyMaster, compareMaster, lookAt, newRows, openingOf, readMaster, readTabs, sheetAccount } from '../lib/moneymaster.js';
 import { accountLabel, openAccounts } from '../lib/money.js';
 import { OPEN_TYPES, applyOpening, checkOpening, openType, openingRows, openingTotals } from '../lib/opening.js';
 import { useOpenRef } from '../lib/openref.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
-import { fetchMoneySheet, isServerMode } from '../sync/client.js';
+import { api, fetchMoneySheet, isServerMode } from '../sync/client.js';
 
 const near = (a, b) => Math.abs(a - b) < 0.75;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -309,6 +309,54 @@ function CheckTab({ model, setModel }) {
 }
 
 const EMPTY_ROW = (type = 'receivable') => ({ key: Math.random().toString(36).slice(2), type, name: '', amount: '', phone: '', note: '' });
+/** The final opening position is changed only by the owner, with a reason and the e-mailed code. */
+function ChangeFinal({ args, left, onClose }) {
+  const { S, syncNow, toast } = useStore();
+  const [reason, setReason] = useState('');
+  const [mail, setMail] = useState({ challenge: '', code: '' });
+  const [busy, setBusy] = useState(false);
+  const was = openingTotals(openingRows(S)).rest;
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api.saveOpening({ ...args, rows: args.rows.map(({ key, bad, ...r }) => r), reason, challenge: mail.challenge, code: mail.code }); // eslint-disable-line no-unused-vars
+      await syncNow();
+      toast('Opening position changed');
+      onClose(true);
+    } catch (e) {
+      toast(e.message, 'neg');
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      open
+      onClose={() => onClose(false)}
+      title="Change the final opening position"
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onClose(false)}>
+            Cancel
+          </Button>
+          <Button disabled={busy || reason.trim().length < 4 || mail.code.length !== 6} onClick={go}>
+            {busy ? 'Saving…' : 'Change it'}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <p className="text-[14px]">
+          Left after all this: {inr(was)} → <b>{inr(left)}</b>. The total profit changes by the same amount.
+        </p>
+        <Field label="Reason" required hint="Kept in the audit log">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+        <EmailCode purpose="opening" value={mail} onChange={setMail} disabled={reason.trim().length < 4} />
+      </div>
+    </Sheet>
+  );
+}
+
 function OpeningTab() {
   const { S, act, user, toast } = useStore();
   const saved = useMemo(() => openingRows(S).map((r) => ({ ...r, key: r.id, amount: r.amount === '' ? '' : String(r.amount) })), [S]);
@@ -335,9 +383,24 @@ function OpeningTab() {
       toast(e.message, 'neg');
     }
   };
-  const save = () => act((s) => applyOpening(s, { date, rows: list }, user), { action: 'Saved the opening position', ref: fmtDate(date), detail: `${checked.length} rows · money ${inr(t.money)} · invested ${inr(t.invested)}` }, 'Opening position saved') && setRows(null);
+  const final = S.settings.openingFinal;
+  const owner = user.role === 'owner';
+  const [sending, setSending] = useState(false); // change of a final position: reason + code from the e-mail
+  const [closing, setClosing] = useState(false);
+  const save = () => final ? setSending(true) : act((s) => applyOpening(s, { date, rows: list }, user), { action: 'Saved the opening position', ref: fmtDate(date), detail: `${checked.length} rows · money ${inr(t.money)} · invested ${inr(t.invested)}` }, 'Opening position saved') && setRows(null);
   return (
     <div className="flex flex-col gap-5">
+      {final ? (
+        <Callout tone="ok" title="The opening position is final">
+          Marked by {final.by} on {fmtDateTime(final.at)}. {owner ? 'You can still change it with a reason and the code from the e-mail.' : 'Only Hawas can change it, with the code from the e-mail.'}
+        </Callout>
+      ) : (
+        owner && !rows && saved.length > 0 && (
+          <Callout tone="info" title="Is everything here right?" action={<Button size="sm" onClick={() => setClosing(true)}>Mark as final</Button>}>
+            After that nobody can change it by mistake. “Left after all this” ({inr(t.rest)}) is the opening profit of every report.
+          </Callout>
+        )
+      )}
       <Card title="What there was on the first day" sub="Cash, banks, investments, credit and old balances. Stock is entered as purchases." icon={ScaleIcon}>
         <div className="mb-4 grid items-end gap-3 sm:grid-cols-[180px_auto_auto_1fr]">
           <Field label="Balances of the morning of" hint={`Books begin on ${fmtDate(S.settings.openingDate)}`}>
@@ -390,13 +453,29 @@ function OpeningTab() {
           ))}
         </dl>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button icon={CheckIcon} disabled={wrong.length > 0 || !checked.length} onClick={save}>
+          <Button icon={CheckIcon} disabled={wrong.length > 0 || !checked.length || (final && (!owner || !rows))} onClick={save}>
             {wrong.length ? `${plural(wrong.length, 'row')} to correct` : 'Save the opening position'}
           </Button>
           {rows && <Button variant="ghost" onClick={() => setRows(null)}>Undo my changes</Button>}
         </div>
-        <Hint className="mt-2">A dealer who pays an old balance: enter it under Dealer receipts, it is set against the old balance first. Only entries after this day change the money.</Hint>
+        <Hint className="mt-2">A dealer who pays an old balance: enter it under Dealer receipts and tick the old balance. Only entries after this day change the money.</Hint>
       </Card>
+      {sending && <ChangeFinal args={{ date, rows: list }} left={t.rest} onClose={(done) => (setSending(false), done && setRows(null))} />}
+      {closing && (
+        <Sheet
+          open
+          onClose={() => setClosing(false)}
+          title="Mark the opening position as final?"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setClosing(false)}>Cancel</Button>
+              <Button icon={CheckIcon} onClick={() => act((s) => (s.settings.openingFinal = { at: new Date().toISOString(), by: user.name }), { action: 'Marked the opening position as final', detail: `left after all this ${inr(t.rest)}` }, 'The opening position is final') && setClosing(false)}>Mark as final</Button>
+            </>
+          }
+        >
+          <p className="text-[14px]">Left after all this: <b>{inr(t.rest)}</b>. Later changes need the code from your e-mail.</p>
+        </Sheet>
+      )}
     </div>
   );
 }

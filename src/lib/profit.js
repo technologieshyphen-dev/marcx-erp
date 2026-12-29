@@ -195,6 +195,8 @@ export function attachProfit(e, api) {
     for (let i = 0, at = start; at <= end; i++, at = addDays(at, 7)) out.push({ key: `${period}-W${i + 1}`, from: at, to: addDays(at, 6) < end ? addDays(at, 6) : end });
     return out;
   }
+  const typed = (v) => v != null && v !== '';
+  const pc = (n) => Math.round(n * 100) / 100;
   const monthOfKey = (key) => WEEK_RE.exec(key)?.[1] || key;
   const fundPart = (pb, who) => {
     const f = (pb?.fund || []).find((x) => x.who === who);
@@ -203,28 +205,13 @@ export function attachProfit(e, api) {
   /** Purchases marked "paid from this investor's money". */
   const fundedBy = (who) => api.purchases().filter((pb) => fundPart(pb, who) > 0);
 
-  /**
-   * The share of one investor in one of his periods, with the working.
-   * Marked items: sale − cost − their part of the expenses. Without marked items: capital × days.
-   */
-  function shareOf(who, key) {
-    const p = api.person(who);
-    const period = monthOfKey(key);
-    const at = shareKeys(who, period).find((k) => k.key === key) || { key, from: api.pRange(period).start, to: api.pRange(period).end };
-    const rec = (e.shares || []).find((x) => x.who === who && x.key === key && x.status !== 'cancelled') || null;
-    const paid = rec ? sum(api.capitalEntries().filter((x) => x.share === rec.id && x.kind === 'profit_paid'), (x) => +x.amount || 0) : 0;
-    const base = { ...at, period, who, p, rec, closed: rec?.status === 'closed', ended: at.to < NOW(), paid };
-    const done = (r) => ({ ...base, ...r, toPay: base.closed ? Math.max(0, r.share - paid) : 0 });
-    if (base.closed) return done({ share: +rec.amount || 0, pct: rec.pct, how: rec.how, profit: rec.profit ?? null, items: rec.items || [], expenses: rec.expenses ?? null, method: rec.method });
-    const t = api.termsAt(p, period);
-    const pct = +t?.pct || 0;
-    if (rec?.fixed != null && rec.fixed !== '') return done({ share: Math.round(+rec.fixed), pct, how: `Entered by hand${rec.note ? `: ${rec.note}` : ''}`, profit: null, items: [], expenses: null, method: 'hand' });
-    if (!t) return done({ share: 0, pct: 0, how: 'No profit share agreed yet', profit: null, items: [], expenses: null, method: '' });
-    const range = { from: at.from, to: at.to };
-    if (fundedBy(who).length) {
+  /** The profit made with an investor's money in some days, before any %: from the marked items, else by capital × days. */
+  function moneyProfit(who, at, rec, method) {
+    const whole = method === 'pct_profit';
+    if (!whole && method !== 'capital_days' && fundedBy(who).length) {
       const pl = api.rangePL(at.from, at.to);
       const other = pl.opex + pl.sal;
-      const items = profitRows(range)
+      const items = profitRows({ from: at.from, to: at.to })
         .filter((r) => fundPart(r.pb, who) > 0)
         .map((r) => {
           const part = fundPart(r.pb, who);
@@ -233,25 +220,63 @@ export function attachProfit(e, api) {
           return { date: r.date, type: r.type, bill: billName(r.sale), sale: r.sale.id, pb: r.pb.id, name: api.uname(r.u), serial: r.u?.serial || '', part, price: r.price * part, cost: r.cost * part, own: own * part, fair: fair * part, profit: (r.profit - own - fair) * part };
         });
       const auto = Math.round(sum(items, (i) => i.own + i.fair));
-      const expenses = rec?.expenses != null && rec.expenses !== '' ? +rec.expenses : auto;
+      const expenses = typed(rec?.expenses) ? +rec.expenses : auto;
       const gross = sum(items, (i) => i.price - i.cost);
-      const profit = Math.round(gross - expenses);
-      return done({ share: Math.max(0, Math.round((profit * pct) / 100)), pct, how: `${pct}% of the profit of ${items.filter((i) => i.type === 'sale').length} item(s) bought with their money`, profit, gross, items, expenses, autoExpenses: auto, method: 'items' });
+      return { profit: Math.round(gross - expenses), gross, items, expenses, autoExpenses: auto, method: 'items', words: `of the profit of ${items.filter((i) => i.type === 'sale').length} item(s) bought with their money` };
     }
-    // Nothing is marked: the part of the period's profit their capital earned.
     const net = Math.round(api.rangePL(at.from, at.to).final);
+    if (whole) return { profit: net, net, part: 1, items: [], expenses: null, method, words: 'of the whole profit of these days' };
+    // Nothing is marked: the part of the period's profit their capital earned.
     const days = { start: at.from, end: at.to };
     const mine = api.capitalDays(who, days).total;
     const pool = sum([...api.partners(), ...api.investors()], (q) => api.capitalDays(q.id, days).total);
     const part = pool ? mine / pool : 0;
-    return done({ share: net > 0 ? Math.round((net * part * pct) / 100) : 0, pct, how: `${pct}% × profit ${net.toLocaleString('en-IN')} × capital-days ${(part * 100).toFixed(2)}% of all capital (no items are marked)`, profit: Math.round(net * part), net, part, items: [], expenses: null, method: 'capital_days' });
+    return { profit: Math.round(net * part), net, part, items: [], expenses: null, method: 'capital_days', words: `× profit ${net.toLocaleString('en-IN')} × capital-days ${(part * 100).toFixed(2)}% of all capital (no items are marked)` };
+  }
+  /** The money an investor had in the company in these days, on average. */
+  const moneyIn = (who, at) => {
+    const { total, steps } = api.capitalDays(who, { start: at.from, end: at.to });
+    const n = sum(steps, (x) => x.days);
+    return n ? Math.round(total / n) : 0;
+  };
+
+  /**
+   * The share of one investor in one of his periods, with the working.
+   * By hand: the owner types the amount or the %, the other one is worked out from the profit made with their money.
+   * With a fixed %: that % of it. `ofMoney` is the share in % of the money they put in.
+   */
+  function shareOf(who, key) {
+    const p = api.person(who);
+    const period = monthOfKey(key);
+    const at = shareKeys(who, period).find((k) => k.key === key) || { key, from: api.pRange(period).start, to: api.pRange(period).end };
+    const rec = (e.shares || []).find((x) => x.who === who && x.key === key && x.status !== 'cancelled') || null;
+    const paid = rec ? sum(api.capitalEntries().filter((x) => x.share === rec.id && x.kind === 'profit_paid'), (x) => +x.amount || 0) : 0;
+    const money = moneyIn(who, at);
+    const base = { ...at, period, who, p, rec, closed: rec?.status === 'closed', ended: at.to < NOW(), paid, money };
+    const done = (r) => ({ ...base, ofMoney: money > 0 ? pc((r.share / money) * 100) : null, ...r, toPay: base.closed ? Math.max(0, r.share - paid) : 0 });
+    if (base.closed) return done({ share: +rec.amount || 0, pct: rec.pct, how: rec.how, profit: rec.profit ?? null, items: rec.items || [], expenses: rec.expenses ?? null, method: rec.method });
+    const t = api.termsAt(p, period);
+    const m = moneyProfit(who, at, rec, t?.method);
+    const { words: rule, ...work } = m;
+    if (typed(rec?.fixed) || typed(rec?.handPct)) {
+      const byPct = !typed(rec.fixed);
+      const ofPut = byPct && rec.pctOf === 'money';
+      const share = byPct ? Math.max(0, Math.round(((ofPut ? money : m.profit) * rec.handPct) / 100)) : Math.round(+rec.fixed);
+      const pct = byPct && !ofPut ? +rec.handPct : m.profit > 0 ? pc((share / m.profit) * 100) : null;
+      const ofMoney = ofPut ? +rec.handPct : money > 0 ? pc((share / money) * 100) : null;
+      const words = pct != null ? `${pct}% of the profit from their money` : ofMoney != null && `${ofMoney}% of the money they put in`;
+      return done({ ...work, share, pct, ofMoney, basis: m.method, how: ['Entered by hand', words, rec.note].filter(Boolean).join(' · '), method: 'hand' });
+    }
+    if (!t || t.method === 'hand') return done({ ...work, share: 0, pct: null, basis: m.method, how: 'Not written yet', method: 'hand', waiting: true });
+    const pct = +t.pct || 0;
+    return done({ ...work, share: Math.max(0, Math.round(((m.net != null && m.part < 1 ? m.net * m.part : m.profit) * pct) / 100)), pct, how: `${pct}% ${rule}` });
   }
   const sharesOf = (who, period) => shareKeys(who, period).filter((k) => k.from <= NOW()).map((k) => shareOf(who, k.key));
   /** Everything one investor ever got or gets: newest first. */
   const shareHistory = (who) =>
     api
       .months()
-      .filter((m) => api.termsAt(api.person(who), m) || (e.shares || []).some((x) => x.who === who && monthOfKey(x.key) === m))
+      .filter((m) => api.termsAt(api.person(who), m) || (e.shares || []).some((x) => x.who === who && monthOfKey(x.key) === m) || (api.groupOf(api.person(who)) === 'investor' && moneyIn(who, { from: api.pRange(m).start, to: api.pRange(m).end }) > 0))
       .flatMap((m) => sharesOf(who, m))
       .reverse();
 

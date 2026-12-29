@@ -53,7 +53,7 @@ function investorOwn(state, user) {
   if (!p) return null;
   const ids = eng.withParts(p.id);
   if (p.kind === 'partner') return { kind: 'partner', ids, putIn: eng.putIn(ids), months: eng.partnerShares(p.id).map(({ period, share, pct, paid, toPay, closed }) => ({ period, share, pct, paid: paid || 0, toPay: toPay || 0, closed })) };
-  const shares = eng.groupOf(p) === 'investor' ? eng.shareHistory(p.id).map(({ key, period, from, to, share, pct, how, profit, expenses, items, closed, paid, toPay }) => ({ key, period, from, to, share, pct, how, profit, expenses, closed, paid, toPay, items: (items || []).map(({ date, type, name, serial, part, price, cost, own, fair, profit: pr }) => ({ date, type, name, serial, part, price, cost, own, fair, profit: pr })) })) : [];
+  const shares = eng.groupOf(p) === 'investor' ? eng.shareHistory(p.id).map(({ key, period, from, to, share, pct, how, profit, expenses, items, closed, paid, toPay, ofMoney, money, waiting }) => ({ key, period, from, to, share, pct, how, profit, expenses, closed, paid, toPay, ofMoney, money, waiting: !!waiting, items: (items || []).map(({ date, type, name, serial, part, price, cost, own, fair, profit: pr }) => ({ date, type, name, serial, part, price, cost, own, fair, profit: pr })) })) : [];
   return { kind: 'investor', ids, putIn: eng.putIn(ids), shares, stock: eng.fundedBy(p.id).flatMap((pb) => pb.lines.map((u) => eng.U(u)).filter((u) => u && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status)).map((u) => ({ name: eng.uname(u), serial: u.serial, date: pb.date, price: (+u.price || 0) * eng.fundPart(pb, p.id) }))) };
 }
 

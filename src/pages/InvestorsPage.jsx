@@ -66,9 +66,10 @@ function PersonForm({ person, onClose }) {
 function TermsForm({ person, onClose }) {
   const { c, act, user, month } = useStore();
   const cur = c.termsAt(person, c.curPeriod());
-  const [f, setF] = useState({ id: person.id, from: c.curPeriod(), method: cur?.method || 'items', pct: cur?.pct || 12, every: cur?.every || 'month', note: '' });
+  const [f, setF] = useState({ id: person.id, from: c.curPeriod(), method: cur?.method || 'hand', pct: cur?.pct || '', every: cur?.every || 'month', note: '' });
   const periods = [...new Set([...c.months(), c.curPeriod(), month])].sort();
-  const usual = INVESTOR_RATES.includes(+f.pct);
+  const hand = f.method === 'hand';
+  const words = (t) => (t.method === 'hand' ? 'By hand' : `${t.pct}%, ${METHOD[t.method]}`);
   return (
     <Sheet
       open
@@ -79,41 +80,136 @@ function TermsForm({ person, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => setInvestorTerms(s, f, user.name), { action: 'Set investor profit share', ref: person.name, detail: `${f.pct}% · ${METHOD[f.method]} · every ${f.every} · from ${f.from}` }, 'Saved') && onClose()}>Save</Button>
+          <Button onClick={() => act((s) => setInvestorTerms(s, f, user.name), { action: 'Set investor profit share', ref: person.name, detail: `${words(f)} · every ${f.every} · from ${f.from}` }, 'Saved') && onClose()}>Save</Button>
         </>
       }
     >
       <div className="grid gap-4">
-        <Field label="Rate" required>
-          <div className="flex flex-wrap gap-2">
-            {INVESTOR_RATES.map((r) => (
-              <button key={r} type="button" aria-pressed={+f.pct === r} onClick={() => setF({ ...f, pct: r })} className={cx('h-12 min-w-[58px] rounded-xl border px-3 text-[15px] font-bold', +f.pct === r ? 'border-brand bg-brand text-brand-ink' : 'border-line bg-surface')}>
-                {r}%
-              </button>
-            ))}
-            {!usual && <Input type="number" aria-label="Other rate" className="!w-24" value={f.pct} onChange={(e) => setF({ ...f, pct: e.target.value })} />}
-          </div>
+        <Field label="How is the share decided?">
+          <Segmented value={hand ? 'hand' : 'rate'} onChange={(v) => setF({ ...f, method: v === 'hand' ? 'hand' : 'items' })} options={[['hand', 'By hand'], ['rate', 'Fixed %']]} />
         </Field>
-        <Field label="Worked out">
+        <Hint>{hand ? 'You type the amount or the % for each month. The app shows the profit made with their money, and works out the other one.' : 'The app works the share out by itself with this %.'}</Hint>
+        {!hand && (
+          <Field label="Rate" required>
+            <PercentPick value={f.pct} onChange={(pct) => setF({ ...f, pct })} />
+          </Field>
+        )}
+        <Field label="Decided">
           <Segmented value={f.every} onChange={(every) => setF({ ...f, every })} options={[['month', 'Every month'], ['week', 'Every week']]} />
         </Field>
         <Field label="From month">
           <Select value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} options={periods.map((p) => [p, periodShort(p)])} />
         </Field>
-        <Field label="Of which profit">
-          <Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })} options={[['items', 'Items bought with their money (usual)'], ['capital_days', 'Whole profit, by capital × days'], ['pct_profit', 'Whole profit of the month']]} />
-        </Field>
-        <Hint>{f.method === 'items' ? 'Mark a purchase with “Paid from investor money”. When that item is sold, their share is: (sale − purchase − its part of the expenses) × rate. If nothing is marked, it is worked out by capital × days.' : f.method === 'capital_days' ? 'Their part of the profit = their capital × days ÷ all capital × days. They get the rate of that part.' : 'They get the rate of the whole month’s profit, nothing in a month with a loss.'}</Hint>
+        {!hand && (
+          <>
+            <Field label="Of which profit">
+              <Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })} options={[['items', 'Items bought with their money (usual)'], ['capital_days', 'Whole profit, by capital × days'], ['pct_profit', 'Whole profit of the month']]} />
+            </Field>
+            <Hint>{f.method === 'items' ? 'Mark a purchase with “Paid from investor money”. When that item is sold, their share is: (sale − purchase − its part of the expenses) × rate. If nothing is marked, it is worked out by capital × days.' : f.method === 'capital_days' ? 'Their part of the profit = their capital × days ÷ all capital × days. They get the rate of that part.' : 'They get the rate of the whole month’s profit, nothing in a month with a loss.'}</Hint>
+          </>
+        )}
         {person.terms?.length > 0 && (
           <div className="rounded-xl bg-surface2 p-3 text-[12.5px]">
             <b>Till now</b>
             {person.terms.map((t) => (
               <div key={t.from}>
-                From {periodShort(t.from)}: {t.pct}%, {METHOD[t.method]}{t.every === 'week' ? ', every week' : ''}
+                From {periodShort(t.from)}: {words(t)}{t.every === 'week' ? ', every week' : ''}
               </div>
             ))}
           </div>
         )}
+      </div>
+    </Sheet>
+  );
+}
+
+/** The usual rates to tap, and a box for any other %. */
+function PercentPick({ value, onChange, disabled, rates = INVESTOR_RATES }) {
+  return (
+    <div className="grid gap-2">
+      <div className="relative">
+        <Input type="number" inputMode="decimal" min="0" max="100" step="0.01" aria-label="Percent" className="!h-12 pr-9 text-[17px] font-bold" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+        <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 font-bold text-muted">%</span>
+      </div>
+      <div className={cx('flex flex-wrap gap-1.5', !rates.length && 'hidden')}>
+        {rates.map((r) => (
+          <button key={r} type="button" disabled={disabled} aria-pressed={value !== '' && +value === r} onClick={() => onChange(r)} className={cx('h-10 min-w-[50px] rounded-xl border px-2 text-[13.5px] font-bold disabled:opacity-40', value !== '' && +value === r ? 'border-brand bg-brand text-brand-ink' : 'border-line bg-surface')}>
+            {r}%
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const two = (n) => Math.round(n * 100) / 100;
+
+/** The owner types the amount or the %. The other one, and the % of the money put in, show at once. */
+function WriteShareSheet({ x, name, agreed, onClose }) {
+  const { act } = useStore();
+  const byPct = x.rec?.handPct != null && x.rec.handPct !== '';
+  const [f, setF] = useState({ from: byPct ? 'pct' : 'amount', amount: x.rec?.fixed ?? '', pct: byPct ? x.rec.handPct : '', expenses: x.rec?.expenses ?? '', note: x.rec?.note || '' });
+  const items = x.items?.length > 0;
+  const profit = items ? Math.round(x.gross - (f.expenses === '' ? x.autoExpenses || 0 : +f.expenses || 0)) : x.profit || 0;
+  // the % is of the profit, or of the money they put in (the only one possible in a month with a loss)
+  const [of, setOf] = useState(byPct ? x.rec.pctOf || 'profit' : profit > 0 ? 'profit' : 'money');
+  const base = of === 'money' ? x.money || 0 : profit;
+  const amount = f.from === 'amount' ? f.amount : f.pct === '' ? '' : Math.max(0, Math.round((base * +f.pct) / 100));
+  const pct = f.from === 'pct' ? f.pct : f.amount === '' || base <= 0 ? '' : two((+f.amount / base) * 100);
+  const both = [profit > 0 && [profit, 'profit from their money'], x.money > 0 && [x.money, `${inr(x.money)} they put in`]].filter(Boolean);
+  const empty = amount === '';
+  const save = () =>
+    act((s) => setShare(s, { who: x.who, key: x.key, expenses: f.expenses, fixed: f.from === 'amount' ? f.amount : '', pct: f.from === 'pct' ? f.pct : '', pctOf: of, note: f.note }), { action: 'Wrote investor share', ref: name, detail: `${shareName(x)} · ${empty ? 'empty' : `${inr(+amount)}${pct === '' ? '' : ` (${pct}% of the ${of === 'money' ? 'money put in' : 'profit'})`}`}${f.expenses === '' ? '' : ` · expenses ${f.expenses}`}${f.note ? ` · ${f.note}` : ''}` }, 'Saved') && onClose();
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Share of ${name}, ${shareName(x)}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={save}>Save</Button>
+        </>
+      }
+    >
+      <div className="grid gap-4">
+        <MoneyLines
+          rows={[
+            { label: 'Money they put in', sub: 'on average in these days', amount: x.money || 0 },
+            { label: 'Profit from their money', sub: items ? `${x.items.filter((i) => i.type === 'sale').length} item(s) sold, after expenses` : 'No item is marked with their money. Their part of the whole profit, by money and days', amount: profit, strong: true, tone: profit < 0 ? 'neg' : 'pos' },
+          ]}
+        />
+        <div className="grid items-start gap-3">
+          <Field label="Amount ₹">
+            <Input type="number" inputMode="decimal" min="0" className="!h-12 text-[17px] font-bold" value={amount} onChange={(e) => setF({ ...f, from: 'amount', amount: e.target.value })} />
+          </Field>
+          <Field label="Or percent %">
+            <div className="grid gap-2">
+              <Segmented value={of} onChange={setOf} options={[['profit', 'of the profit'], ['money', 'of their money']]} />
+              <PercentPick value={pct} rates={of === 'profit' ? INVESTOR_RATES : []} disabled={base <= 0} onChange={(v) => setF({ ...f, from: 'pct', pct: v })} />
+              {base <= 0 && <Hint>{of === 'profit' ? 'There was no profit from their money in these days. Choose “of their money”, or type the amount.' : 'They had no money in the company in these days.'}</Hint>}
+            </div>
+          </Field>
+        </div>
+        {!empty && (
+          <div role="status" className="rounded-xl bg-brand-soft px-3.5 py-3 text-[14px]">
+            <b>{inr(+amount)}</b>
+            {both.map(([b, words], i) => (
+              <span key={words}>{i ? ', and ' : ' is '}<b>{two((+amount / b) * 100)}%</b> of the {words}</span>
+            ))}
+            .{profit <= 0 && ' There was no profit from their money in these days.'}
+          </div>
+        )}
+        {items && (
+          <Field label="Expenses of these items" hint={`Empty = worked out (${inr(x.autoExpenses || 0)})`}>
+            <Input type="number" inputMode="decimal" value={f.expenses} onChange={(e) => setF({ ...f, expenses: e.target.value })} />
+          </Field>
+        )}
+        <Field label="Note" required={!!agreed && !empty}>
+          <Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder={agreed ? 'Why it is not the agreed %' : 'If you want'} />
+        </Field>
       </div>
     </Sheet>
   );
@@ -128,19 +224,22 @@ function ShareCard({ x, name, own, start }) {
   const change = useChange();
   const admin = !own && isAdmin(user);
   const [open, setOpen] = useState(!!start);
-  const [edit, setEdit] = useState(null);
+  const [edit, setEdit] = useState(false);
   const [pay, setPay] = useState(false);
   const [again, setAgain] = useState(false);
-  const state = x.closed ? (x.toPay > 0.5 ? ['warn', `${inr(x.toPay)} to pay`] : x.share > 0 ? ['ok', 'Paid'] : ['muted', 'Closed']) : x.ended ? ['warn', 'Ready to close'] : ['muted', 'Running'];
+  const agreed = !own && !!x.terms && x.terms.method !== 'hand';
+  const percents = [x.pct != null && x.pct !== 0 && `${x.pct}% of the profit`, x.share > 0 && x.ofMoney != null && `${x.ofMoney}% of their money`].filter(Boolean).join(' · ');
+  const state = x.waiting ? [x.ended && !own ? 'warn' : 'muted', x.ended && !own ? 'To write' : 'Not written yet'] : x.closed ? (x.toPay > 0.5 ? ['warn', `${inr(x.toPay)} to pay`] : x.share > 0 ? ['ok', 'Paid'] : ['muted', 'Closed']) : own ? ['muted', 'Not final yet'] : x.ended ? ['warn', 'Ready to close'] : ['muted', 'Running'];
   return (
     <li className="rounded-2xl border border-line">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left">
         <span className="min-w-0 flex-1">
           <b className="block text-[14px]">{shareName(x)}</b>
           <span className="block text-[12px] text-muted">{span(x)}</span>
+          {percents && <span className="block text-[12.5px] font-semibold text-brand">{percents}</span>}
         </span>
         <Badge tone={state[0]}>{state[1]}</Badge>
-        <b className="num text-[16px]">{inr(x.share)}</b>
+        {!x.waiting && <b className="num text-[16px]">{inr(x.share)}</b>}
       </button>
       {open && (
         <div className="grid gap-3 border-t border-line px-4 py-4">
@@ -162,18 +261,18 @@ function ShareCard({ x, name, own, start }) {
               x.items?.length > 0 && { label: 'Sale − purchase of these items', amount: x.items.reduce((a, i) => a + i.price - i.cost, 0) },
               x.expenses != null && { label: 'Expenses of these items', sub: x.rec?.expenses != null && !x.closed ? `Corrected by hand (worked out: ${inr(x.autoExpenses || 0)})` : 'Delivery, commission and a fair part of the other costs, by sale price', amount: -x.expenses },
               x.profit != null && { label: 'Profit from their money', amount: x.profit, strong: true, tone: x.profit < 0 ? 'neg' : '' },
-              { label: `Share${x.pct ? ` · ${x.pct}%` : ''}`, sub: x.how, amount: x.share, strong: true, tone: 'pos' },
+              !x.waiting && { label: `Share${x.pct ? ` · ${x.pct}%` : ''}`, sub: x.how, amount: x.share, strong: true, tone: 'pos' },
               x.paid > 0 && { label: 'Paid', amount: -x.paid },
             ]}
           />
           {admin && (
             <div className="flex flex-wrap gap-2">
               {!x.closed && (
-                <Button variant="secondary" icon={PencilIcon} onClick={() => setEdit({ expenses: x.rec?.expenses ?? '', fixed: x.rec?.fixed ?? '', note: x.rec?.note || '' })}>
-                  Correct
+                <Button variant={x.waiting ? 'primary' : 'secondary'} icon={PencilIcon} onClick={() => setEdit(true)}>
+                  {x.waiting ? 'Write the share' : 'Change the share'}
                 </Button>
               )}
-              {!x.closed && x.ended && (x.pct > 0 || x.method === 'hand') && (
+              {!x.closed && !x.waiting && x.ended && (x.pct > 0 || x.method === 'hand') && (
                 <Button icon={LockIcon} onClick={() => act((s) => closeShare(s, { who: x.who, key: x.key }, user.name), { action: 'Closed an investor’s share', ref: name, detail: `${shareName(x)} · ${inr(x.share)}` }, 'Closed. The share is written to the account')}>
                   Close and write the share
                 </Button>
@@ -189,33 +288,7 @@ function ShareCard({ x, name, own, start }) {
           )}
         </div>
       )}
-      {edit && (
-        <Sheet
-          open
-          onClose={() => setEdit(null)}
-          title={`Correct ${shareName(x)}`}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setEdit(null)}>
-                Cancel
-              </Button>
-              <Button onClick={() => act((s) => setShare(s, { who: x.who, key: x.key, ...edit }), { action: 'Corrected investor share', ref: name, detail: `${shareName(x)} · expenses ${edit.expenses || 'worked out'} · share ${edit.fixed || 'worked out'} · ${edit.note}` }, 'Saved') && setEdit(null)}>Save</Button>
-            </>
-          }
-        >
-          <div className="grid gap-3">
-            <Field label="Expenses of these items" hint={`Empty = worked out (${inr(x.autoExpenses || 0)})`}>
-              <Input type="number" inputMode="decimal" value={edit.expenses} onChange={(e) => setEdit({ ...edit, expenses: e.target.value })} />
-            </Field>
-            <Field label="Or enter the share itself" hint="Empty = worked out from the items">
-              <Input type="number" inputMode="decimal" value={edit.fixed} onChange={(e) => setEdit({ ...edit, fixed: e.target.value })} />
-            </Field>
-            <Field label="Note" required={edit.fixed !== ''}>
-              <Input value={edit.note} onChange={(e) => setEdit({ ...edit, note: e.target.value })} placeholder="Why it is entered by hand" />
-            </Field>
-          </div>
-        </Sheet>
-      )}
+      {edit && <WriteShareSheet x={x} name={name} agreed={agreed} onClose={() => setEdit(false)} />}
       {pay && <PayProfitSheet name={name} what={`Profit share, ${shareName(x)}`} open={x.toPay} run={(s, f) => payShare(s, { ...f, id: x.rec.id })} onClose={() => setPay(false)} />}
       <PromptDialog open={again} onClose={() => setAgain(false)} title={`Open ${shareName(x)} again?`} label="Reason" okText="Open again" tone="danger" onOk={(reason) => change('reopenShare', { id: x.rec.id, reason }, { ref: `${name} · ${shareName(x)}`, okMessage: 'Open again' }) && setAgain(false)} />
     </li>
@@ -242,7 +315,7 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
       wide
       onClose={onClose}
       title={p.name}
-      sub={`${GROUPS[group].one}${p.kind === 'partner' ? ` · ${c.splitAt(c.curPeriod())[p.id] ?? 0}% of the final profit` : outside && t ? ` · ${t.pct}%, ${t.every === 'week' ? 'every week' : 'every month'}` : ''}`}
+      sub={`${GROUPS[group].one}${p.kind === 'partner' ? ` · ${c.splitAt(c.curPeriod())[p.id] ?? 0}% of the final profit` : outside && t ? ` · ${t.method === 'hand' ? 'share by hand' : `${t.pct}%`}, ${t.every === 'week' ? 'every week' : 'every month'}` : ''}`}
       footer={
         <>
           {admin && (
@@ -267,18 +340,18 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
       {tab === 'account' && <StatementBody who={id} />}
       {tab === 'share' && (
         <div className="grid gap-4">
-          <Callout tone={t ? 'info' : 'warn'} title={t ? `${t.pct}% of the ${METHOD[t.method]}` : 'No profit share is set yet'} action={admin && <Button size="sm" onClick={() => setTerms(true)}>{t ? 'Change' : 'Set the rate'}</Button>}>
-            {t ? `Worked out ${t.every === 'week' ? 'every week' : 'every month'}, since ${periodShort(t.from)}.` : 'Set the rate first: 12, 13, 14, 16 or 18%.'}
+          <Callout tone="info" title={!t || t.method === 'hand' ? 'The share is written by hand' : `${t.pct}% of the ${METHOD[t.method]}`} action={admin && <Button size="sm" variant="secondary" onClick={() => setTerms(true)}>Change</Button>}>
+            {!t || t.method === 'hand' ? `Open the ${t?.every === 'week' ? 'week' : 'month'} below and type the amount or the %.` : `Worked out ${t.every === 'week' ? 'every week' : 'every month'}, since ${periodShort(t.from)}.`}
           </Callout>
           {stock.length > 0 && <Hint>{stock.length} item{stock.length === 1 ? '' : 's'} bought with their money {stock.length === 1 ? 'is' : 'are'} not sold yet ({inr(stock.reduce((a, x) => a + (+x.u.price || 0) * c.fundPart(x.pb, id), 0))}).</Hint>}
           {shares.length ? (
             <ul className="grid gap-3">
               {shares.map((x) => (
-                <ShareCard key={x.key} x={x} name={p.name} start={params.get('m') === x.period} />
+                <ShareCard key={x.key} x={{ ...x, terms: c.termsAt(p, x.period) }} name={p.name} start={params.get('m') === x.period} />
               ))}
             </ul>
           ) : (
-            <Empty text="The first share shows here when a rate is set" />
+            <Empty text="The months show here after they put money in" />
           )}
         </div>
       )}
@@ -427,7 +500,15 @@ function AllPeople() {
                   if (x.id === 'partner') return `${c.splitAt(c.curPeriod())[r.p.id] ?? 0}% of the final profit`;
                   if (x.id !== 'investor') return 'No share';
                   const t = c.termsAt(r.p, c.curPeriod());
-                  return t ? `${t.pct}%, ${t.every === 'week' ? 'every week' : 'every month'}` : 'Rate not set';
+                  const last = c.shareHistory(r.p.id).find((y) => !y.waiting);
+                  const every = t?.every === 'week' ? 'every week' : 'every month';
+                  if (t && t.method !== 'hand') return `${t.pct}%, ${every}`;
+                  return (
+                    <span>
+                      By hand, {every}
+                      {last && <span className="block text-[12px] text-muted">Last {inr(last.share)}{last.pct != null ? `, ${last.pct}% of the profit` : last.ofMoney != null ? `, ${last.ofMoney}% of their money` : ''}</span>}
+                    </span>
+                  );
                 },
               },
               { key: 'cap', label: 'Money put in now', num: true, mobile: 'amount', render: (r) => <b className={r.putIn < 0 ? 'text-neg' : ''}>{inr(r.putIn)}</b> },

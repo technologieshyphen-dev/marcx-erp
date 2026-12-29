@@ -23,11 +23,11 @@ const POSTED = new Set(['profit_credit', 'loss_debit']);
 /** The four kinds of capital account. Only partners share the final profit; only outside investors get a share of their own. */
 export const GROUPS = {
   partner: { label: 'Partners', one: 'Partner', hint: 'They share the final profit by %' },
-  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get their agreed % of the profit made with their money' },
+  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get a share of the profit made with their money: typed by hand, or a fixed %' },
   separate: { label: 'Separate accounts', one: 'Separate account', hint: 'Can be taken back any time. No profit share' },
   company: { label: 'Company money', one: 'Company money', hint: 'Belongs to the company. No profit share' },
 };
-/** Rates an outside investor can have. */
+/** Usual rates of an outside investor (any other % can be typed). */
 export const INVESTOR_RATES = [12, 13, 14, 16, 18];
 
 const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : x), 0);
@@ -155,8 +155,9 @@ export function attachCapital(e, api) {
     const invRows = investors()
       .map((p) => {
         const t = termsAt(p, period);
-        if (!t) return { p, terms: null, share: 0, how: 'No profit share agreed for this month', parts: [] };
-        if (t.method === 'items') {
+        const byHand = (e.shares || []).some((x) => x.who === p.id && api.monthOfKey(x.key) === period && x.status !== 'cancelled' && (x.status === 'closed' || (x.fixed ?? x.handPct ?? '') !== ''));
+        if (!t && !byHand) return { p, terms: null, share: 0, how: 'Written by hand, nothing written yet', parts: [] };
+        if (byHand || ['items', 'hand'].includes(t.method)) {
           const parts = api.sharesOf(p.id, period);
           return { p, terms: t, share: sum(parts, (x) => x.share), how: parts.length === 1 ? parts[0].how : `${parts.length} weeks, see the working`, parts };
         }
@@ -172,7 +173,7 @@ export function attachCapital(e, api) {
         }
         return { p, terms: t, share: Math.round(share), how, parts: [] };
       })
-      .filter((r) => r.terms || (groupOf(r.p) === 'investor' && balance(r.p.id) !== 0));
+      .filter((r) => r.terms || r.parts.length || (groupOf(r.p) === 'investor' && balance(r.p.id) !== 0));
     const investorTotal = sum(invRows, (r) => r.share);
     const partnersProfit = net - investorTotal;
     const split = splitAt(period);

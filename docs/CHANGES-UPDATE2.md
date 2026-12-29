@@ -24,7 +24,7 @@ All new collections and settings are optional, so the version of the data stays 
 
 - **Total profit** = what the company has (cash and bank + credit given + dealers owe us + stock at purchase price − we owe sellers) − money put in now. The second way is the opening ("left after all this") + the profit of every month. A difference shows a red box and an alert.
 - **A profit belongs to the person who bought the item**, in the month of the sale. The sum of the staff table is the company's "profit from sales" of the same days.
-- **An outside investor's share** = (sale − purchase − its part of the expenses) × rate, for the items bought with his money ("Paid from an outside investor's money" on the purchase). Without marked items: capital × days.
+- **An outside investor's share** = (sale − purchase − its part of the expenses) × rate, for the items bought with his money ("Paid from an outside investor's money" on the purchase). Without marked items: capital × days. The usual way is **by hand**: the owner types the amount, or a % of that profit or of the money put in, for each month or week; the app shows the other one. A fixed % is possible too.
 - **Advances** are a part of the salary and are entered in Payroll only. What is more than the salary is carried to the next month ("Owes ₹500").
 - **Attendance** is taken off the salary only from the day set in Settings. Until then it is only written down.
 - **"Live" on**: the server makes a full backup first, checks that both ways of the total profit agree, then locks the opening. New entries get today's date (the owner can open older dates for 2 hours; logged). A saved entry changes only after "Approve" in the e-mail. Deleting asks for the reason and the code from the e-mail, as before.

@@ -147,6 +147,62 @@ test('groups: “<partner> card” belongs to the partner, company money and sep
   assert.throws(() => A.savePerson(S, { name: 'X', kind: 'investor', email: 'no' }), /E-mail/);
 });
 
+test('outside investor by hand: the amount or the % is typed, the other one is worked out', () => {
+  const { S, person, staffIds } = decemberBook(PLAN);
+  const pb = S.purchases.find((p) => p.staff === staffIds[1]);
+  A.setFund(S, { id: pb.id, fund: [{ who: person.id, amount: pb.total / 2 }], reason: 'Half is his money' });
+  const key = '2026-12';
+  const at = () => createEngine(S).shareOf(person.id, key);
+  // nothing to set up: an investor without a fixed % is written by hand
+  assert.deepEqual([at().waiting, at().share, at().pct, at().gross], [true, 0, null, 3500]);
+  assert.equal(createEngine(S).monthProfit(key).investorTotal, 0);
+  assert.equal(createEngine(S).shareHistory(person.id).length, createEngine(S).months().length);
+  A.setInvestorTerms(S, { id: person.id, from: key, method: 'hand', every: 'month' }, 'Hawas');
+  assert.throws(() => A.closeShare(S, { who: person.id, key }, 'Hawas', createEngine({ ...S })), /type the profit share first|ends on/);
+  // the amount: no note needed, the % shows
+  A.setShare(S, { who: person.id, key, expenses: 500, fixed: 450 });
+  assert.deepEqual([at().share, at().pct, at().profit, at().waiting], [450, 15, 3000, undefined]);
+  assert.equal(at().ofMoney, Math.round((450 / at().money) * 10000) / 100);
+  assert.equal(createEngine(S).monthProfit(key).investorTotal, 450);
+  // the %: the amount follows the profit
+  A.setShare(S, { who: person.id, key, expenses: 500, pct: 12.5 });
+  assert.deepEqual([at().share, at().pct], [375, 12.5]);
+  A.setShare(S, { who: person.id, key, expenses: 1500, pct: 12.5 });
+  assert.equal(at().share, 250);
+  assert.throws(() => A.setShare(S, { who: person.id, key, pct: 101 }), /between 0 and 100/);
+  assert.throws(() => A.setShare(S, { who: person.id, key, fixed: -5 }), /below zero/);
+  // a loss: the amount can still be typed, there is no % of a loss
+  A.setShare(S, { who: person.id, key, expenses: 9000, fixed: 200 });
+  assert.deepEqual([at().share, at().pct], [200, null]);
+  assert.match(at().how, /^Entered by hand · [\d.]+% of the money they put in$/);
+  // or a % of the money he put in: works in a month with a loss too
+  A.setShare(S, { who: person.id, key, expenses: 9000, pct: 2, pctOf: 'money' });
+  assert.deepEqual([at().share, at().pct, at().ofMoney], [Math.round(at().money * 0.02), null, 2]);
+  // empty again
+  A.setShare(S, { who: person.id, key });
+  assert.equal(at().waiting, true);
+});
+
+test('outside investor by hand: weeks are closed with the amount that was typed, and keep their %', () => {
+  const { S, person, staffIds } = decemberBook(PLAN);
+  const pb = S.purchases.find((p) => p.staff === staffIds[1]);
+  A.setFund(S, { id: pb.id, fund: [{ who: person.id, amount: pb.total }], reason: 'All his money' });
+  A.setInvestorTerms(S, { id: person.id, from: '2026-12', method: 'hand', every: 'week' }, 'Hawas');
+  const sale = S.sales.find((s) => s.lines[0].unit === pb.lines[0]);
+  const wk = eng(S).shareKeys(person.id, '2026-12').find((k) => sale.date >= k.from && sale.date <= k.to);
+  assert.throws(() => A.closeShare(S, { who: person.id, key: wk.key }, 'Hawas'), /type the profit share first/);
+  A.setShare(S, { who: person.id, key: wk.key, expenses: 0, fixed: 700 });
+  A.closeShare(S, { who: person.id, key: wk.key }, 'Hawas');
+  const x = createEngine(S).shareOf(person.id, wk.key);
+  assert.deepEqual([x.closed, x.share, x.pct, x.toPay], [true, 700, 10, 700]);
+  assert.match(S.capital.at(-1).remark, /Entered by hand · 10% of the profit from their money/);
+  assert.equal(x.method, 'hand');
+  // zero is an answer too
+  const other = eng(S).shareKeys(person.id, '2026-12').find((k) => k.key !== wk.key && k.to < '2026-12-28');
+  A.setShare(S, { who: person.id, key: other.key, fixed: 0 });
+  assert.equal(A.closeShare(S, { who: person.id, key: other.key }, 'Hawas'), '');
+});
+
 test('outside investor: share of the profit of the items bought with his money, closed, paid, opened again', () => {
   const { S, person, staffIds } = decemberBook(PLAN);
   A.setInvestorTerms(S, { id: person.id, from: '2026-12', method: 'items', pct: 14, every: 'month' }, 'Hawas');

@@ -1949,11 +1949,11 @@ export function setInvestorTerms(e, t, by) {
   let p = byId(e.investors, t.id);
   assert(p && p.kind !== 'partner', 'Choose an investor');
   assert(PERIOD_RE.test(t.from || ''), 'Choose the period it starts from');
-  assert(['items', 'pct_profit', 'capital_days'].includes(t.method), 'Choose how the share is worked out');
-  let pct = +t.pct;
-  assert(pct > 0 && pct < 100, 'Share must be between 0 and 100 %');
+  assert(['hand', 'items', 'pct_profit', 'capital_days'].includes(t.method), 'Choose how the share is worked out');
+  let pct = t.method === 'hand' ? 0 : +t.pct;
+  assert(t.method === 'hand' || (pct > 0 && pct < 100), 'Share must be between 0 and 100 %');
   assert(!(e.shares || []).some((x) => x.who === t.id && x.status === 'closed' && x.period >= t.from), 'A share of this or a later month is closed already. Start from the next month');
-  p.terms = [...(p.terms || []).filter((x) => x.from !== t.from), { from: t.from, method: t.method, pct, ...(t.method === 'items' ? { every: t.every === 'week' ? 'week' : 'month' } : {}), note: String(t.note || '').trim(), by: by || '', at: new Date().toISOString() }].sort((a, b) =>
+  p.terms = [...(p.terms || []).filter((x) => x.from !== t.from), { from: t.from, method: t.method, pct, ...(['items', 'hand'].includes(t.method) ? { every: t.every === 'week' ? 'week' : 'month' } : {}), note: String(t.note || '').trim(), by: by || '', at: new Date().toISOString() }].sort((a, b) =>
     a.from.localeCompare(b.from)
   );
   return p.id;
@@ -2034,15 +2034,21 @@ const shareRec = (e, who, key) => {
   if (!rec) (e.shares ||= []).push((rec = { id, who, key, period: key.slice(0, 7), status: 'open' }));
   return rec;
 };
-/** Before closing: the owner corrects the expenses of the items, or enters the share by hand with a note. Empty = worked out again. */
-export function setShare(e, { who, key, expenses, fixed, note }) {
-  assert(byId(e.investors, who), 'Investor not found');
+/** Before closing: the owner corrects the expenses of the items, or types the share himself, as an amount (`fixed`) or as a % (`pct`) of the profit or, with `pctOf: 'money'`, of the money put in. Empty = worked out again. */
+export function setShare(e, { who, key, expenses, fixed, pct, pctOf, note }) {
+  let p = byId(e.investors, who);
+  assert(p, 'Investor not found');
   assert(/^\d{4}-\d{2}(-W\d)?$/.test(key || ''), 'Choose the period');
   assert(byId(e.shares, shareId(who, key))?.status !== 'closed', 'This period is closed already');
   let num = (v) => (v === '' || v == null ? null : r2(+v));
   assert(num(expenses) == null || num(expenses) >= 0, 'Expenses cannot be below zero');
-  assert(num(fixed) == null || (num(fixed) >= 0 && String(note || '').trim().length >= 3), 'Write a note why the share is entered by hand');
-  Object.assign(shareRec(e, who, key), { expenses: num(expenses), fixed: num(fixed), note: String(note || '').trim() });
+  assert(num(fixed) == null || num(fixed) >= 0, 'The share cannot be below zero');
+  assert(num(pct) == null || (num(pct) >= 0 && num(pct) <= 100), 'The % must be between 0 and 100');
+  // Where a fixed % is agreed, a share typed by hand needs a word why.
+  let agreed = (p.terms || []).filter((t) => t.from <= key.slice(0, 7)).at(-1);
+  let hand = num(fixed) != null || num(pct) != null;
+  assert(!hand || !agreed || agreed.method === 'hand' || String(note || '').trim().length >= 3, 'Write a note why the share is entered by hand');
+  Object.assign(shareRec(e, who, key), { expenses: num(expenses), fixed: num(fixed), handPct: num(fixed) != null ? null : num(pct), pctOf: pctOf === 'money' ? 'money' : 'profit', note: String(note || '').trim() });
   return shareId(who, key);
 }
 /** Closes one period of an investor: his share is written to his account and stays as it is. */
@@ -2050,6 +2056,7 @@ export function closeShare(e, { who, key, closing = '' }, by, eng = createEngine
   let x = eng.shareOf(who, key);
   assert(!x.closed, 'This period is closed already');
   assert(x.to < TODAY, `This period ends on ${x.to.split('-').reverse().join('-')}. Close it after that day`);
+  assert(!x.waiting, `${x.p.name}: type the profit share first, the amount or the % (0 if there is none)`);
   assert(x.pct > 0 || x.method === 'hand', 'No profit share is agreed for this investor yet');
   let rec = shareRec(e, who, key);
   let entry = '';
@@ -2177,7 +2184,7 @@ export function closeMonth(e, t, by) {
   let ids = [];
   mp.investors.forEach((r) => {
     // shares worked out by item or by week: the ones not closed yet are closed with the month
-    if (r.terms?.method === 'items') return r.parts.filter((x) => !x.closed).forEach((x) => ids.push(closeShare(e, { who: r.p.id, key: x.key, closing: period }, by, eng)));
+    if (r.parts.length) return r.parts.filter((x) => !x.closed).forEach((x) => ids.push(closeShare(e, { who: r.p.id, key: x.key, closing: period }, by, eng)));
     ids.push(post(r.p.id, r.share, `Profit share ${period} · ${r.how}`));
   });
   mp.partners.forEach((r) => ids.push(post(r.p.id, r.share, `${r.share >= 0 ? 'Profit' : 'Loss'} share ${period} · ${r.pct}%`)));

@@ -168,7 +168,7 @@ export function buildSheets(c, S, f) {
         ['Name', 'Kind', 'Profit share now', 'Capital now', 'Profit credited', 'Paid out', 'Balance'],
         ...[...c.partners(), ...c.investors()].map((p) => {
           const L = c.capLedger(p.id);
-          const t = p.kind === 'partner' ? `${c.splitAt(c.curPeriod())[p.id] ?? 0}% of partners' profit` : c.termsAt(p, c.curPeriod()) ? `${c.termsAt(p, c.curPeriod()).pct}% · ${c.termsAt(p, c.curPeriod()).method}` : '';
+          const t = p.kind === 'partner' ? `${c.splitAt(c.curPeriod())[p.id] ?? 0}% of partners' profit` : c.termsAt(p, c.curPeriod())?.method === 'hand' ? 'By hand' : c.termsAt(p, c.curPeriod()) ? `${c.termsAt(p, c.curPeriod()).pct}% · ${c.termsAt(p, c.curPeriod()).method}` : '';
           return [p.name, p.kind, t, c.capitalOn(p.id, '9999-12-31'), L.credited - L.debited, L.paid, L.closing];
         }),
       ],

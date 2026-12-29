@@ -688,6 +688,10 @@ test('the month report is due on the day after the 5th, once', async () => {
   assert.equal(dueReport(state, {}, '2027-01-06'), '2026-12');
   assert.equal(dueReport(state, { reports: [{ period: '2026-12', ok: true }] }, '2027-01-06'), '');
   assert.equal(dueReport(state, { reports: [{ period: '2026-12', ok: false }] }, '2027-01-09'), '2026-12', 'tried again after a failure');
+  const saved = (at) => ({ reports: [{ period: '2026-12', ok: true, at }] });
+  assert.equal(dueReport(state, saved('2026-12-29T09:00:00Z'), '2027-01-06'), '2026-12', 'saved by hand in the middle of the month: the whole month is still due');
+  assert.equal(dueReport(state, saved('2027-01-05T10:00:00Z'), '2027-01-06'), '2026-12');
+  assert.equal(dueReport(state, saved('2027-01-05T20:31:00Z'), '2027-01-06'), '', 'made in the night after the 5th');
   assert.equal(dueReport({ settings: { ...state.settings, reports: { after: 2 } } }, {}, '2027-01-07'), '');
   assert.equal(periodRange('2026-12').end, '2027-01-05');
   assert.equal(inr(-5), '-₹5');

@@ -74,7 +74,8 @@ export function dueReport(state, sys, day = indiaDate()) {
   const rules = rulesOf(state);
   const cur = periodOf(day, rules);
   const first = periodOf(state.settings?.openingDate || day, rules);
-  const done = (p) => (sys.reports || []).some((x) => x.period === p && x.ok);
+  // a report saved by hand before the month was over is not the report of the whole month
+  const done = (p) => (sys.reports || []).some((x) => x.period === p && x.ok && (!x.at || indiaDate(new Date(x.at)) > periodRange(p, rules).end));
   const last = shiftPeriod(cur, -1);
   if (last < first || done(last)) return '';
   // "report day" in Settings: 0 = as soon as the month is over, 1 = one day later …

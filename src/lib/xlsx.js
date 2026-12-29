@@ -111,3 +111,47 @@ export async function readXlsx(file) {
   });
   return out;
 }
+
+/** The first sheet of an Excel or CSV file as plain rows of cells (numbers stay numbers). */
+export async function readTable(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const { isXls, readXls } = await import('./xls.js');
+  if (isXls(bytes)) return readXls(bytes)[0] || [];
+  if (/\.csv$/i.test(file.name || '')) return csvRows(new TextDecoder().decode(bytes));
+  const ExcelJS = await loadExcel();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(bytes.buffer);
+  return sheetRows(wb.worksheets[0]);
+}
+/** Cells of an ExcelJS sheet: formulas give their result, links and rich text their words. */
+export function sheetRows(ws) {
+  const out = [];
+  ws?.eachRow({ includeEmpty: true }, (row) => {
+    const cells = [];
+    row.eachCell({ includeEmpty: true }, (cell, i) => {
+      const v = cell.value;
+      cells[i - 1] = v && typeof v === 'object' && !(v instanceof Date) ? (v.result ?? v.text ?? v.richText?.map((t) => t.text).join('') ?? '') : (v ?? '');
+    });
+    out.push(cells);
+  });
+  return out;
+}
+export function csvRows(text) {
+  const rows = [[]];
+  let cell = '';
+  let quoted = false;
+  const t = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (quoted) {
+      if (ch === '"' && t[i + 1] === '"') (cell += '"'), i++;
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') rows.at(-1).push(cell), (cell = '');
+    else if (ch === '\n') rows.at(-1).push(cell.replace(/\r$/, '')), rows.push([]), (cell = '');
+    else cell += ch;
+  }
+  rows.at(-1).push(cell);
+  return rows.filter((r) => r.some((x) => x !== ''));
+}

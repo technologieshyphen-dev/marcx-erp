@@ -9,7 +9,7 @@ const assert = (ok, msg) => {
 };
 const near = (a, b) => String(a || '').toLowerCase().replace(/[^a-z]/g, '').includes(String(b || '').toLowerCase().replace(/[^a-z]/g, ''));
 
-/** "Salary paid": the month of this person closes. The full salary is the cost, advances are part of it, only the rest is paid. */
+/** "Salary paid": the month of this person closes. The advances are taken off, only the rest is paid. The profit goes down on the day of the payment. */
 export function salaryPaid(e, { staff, period, date, acct, mode }, user) {
   const st = (e.staff || []).find((s) => s.id === staff);
   assert(st, 'Staff not found');
@@ -33,7 +33,7 @@ export function advanceCandidates(e) {
 }
 /**
  * Moves them into Payroll as advances: same amount, date and account, so the cash stays as it is.
- * The salary of that month then becomes the cost (once), and the advances are a part of it.
+ * The profit stays the same too: an advance is a cost on its date, here or there.
  */
 export function moveAdvances(e, { items, reason }, user) {
   assert(items?.length, 'Tick the entries that are salary advances');
@@ -50,7 +50,7 @@ export function moveAdvances(e, { items, reason }, user) {
   }
   const first = [...periods].sort()[0];
   assert(!(e.closings || []).some((c) => c.status === 'closed' && c.id >= first), 'A month is closed already. Open it again first');
-  // the salaries of these months must be counted now, else the advances would be nobody's cost
+  // the payroll of these months must run, else the advances would not be taken off a salary
   if (!e.settings.payrollFrom || e.settings.payrollFrom > first) e.settings.payrollFrom = first;
   e.settings.advancesMoved = { at: new Date().toISOString(), by: user?.name || '', count: items.length };
   return items.length;

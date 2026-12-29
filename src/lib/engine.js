@@ -2,7 +2,7 @@ import { CAPITAL_KINDS, attachCapital } from './capital.js';
 import { leaveCut } from './attendance.js';
 import { attachDues } from './dues.js';
 import { attachProfit } from './profit.js';
-import { TODAY, daysBetween, inr } from './format.js';
+import { TODAY, companyPhone, daysBetween, inr } from './format.js';
 import { accountForMode, accountLabel, allAccounts, holder } from './money.js';
 import { attachMoves } from './moves.js';
 import {
@@ -233,7 +233,7 @@ export function createEngine(e) {
   /** The months of the books, and any later or earlier month an entry was put into by hand ("counts for January"). */
   let bookMonths = () => {
     let list = new Set(he());
-    for (let c of ['sales', 'notes', 'expenses', 'income']) (e[c] || []).forEach((x) => x.periodOverride && x.status !== 'cancelled' && list.add(x.periodOverride));
+    for (let c of ['sales', 'notes', 'expenses', 'income', 'advances']) (e[c] || []).forEach((x) => x.periodOverride && x.status !== 'cancelled' && list.add(x.periodOverride));
     return [...list].sort();
   };
   let ge = () => e.staff.filter((e) => !e.office);
@@ -495,7 +495,6 @@ export function createEngine(e) {
     );
     (e.salPay || []).forEach((e) =>
       i(e.date, `Salary ${s(e.period)} · ${g(e.staff)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
-        p: e.period,
         acct: e.acct,
         k: ['salary', e.id],
       })
@@ -572,6 +571,7 @@ export function createEngine(e) {
     return e;
   };
   let boxKind = (id) => (id === 'cash' || c(e.accounts, id)?.kind === 'cash' ? 'Cash' : 'Bank');
+  let dayMonth = (d) => r(d);
   // t: a month '2026-12', or any days { from, to } (a week of an outside investor, a chosen range).
   function Te(t) {
     let days = typeof t === 'object' ? t : null;
@@ -606,24 +606,9 @@ export function createEngine(e) {
     let oinc = y(e.income.filter(inP), (e) => e.amount);
     // GST on the margin (margin-scheme and Normal bills) of this period, after notes: still inside the profit.
     let marginGst = y(r.filter((e) => e.tax !== 'full'), ue) + y(o.filter((e) => f(e.invoice)?.tax !== 'full'), (e) => noteGst(e).tax);
-    // Salary of the period. In the running period it grows day by day until the sheet is approved.
     let x = days ? { start: days.from, end: days.to } : a(t);
-    let salaryOf = (t) => {
-      let x = a(t);
-      let done = t === i() ? (daysBetween(x.start, NOW()) + 1) / (daysBetween(x.start, x.end) + 1) : 1;
-      return t <= i() ? Math.round(y(be(t), (e) => e.earned * (e.state === 'approved' ? 1 : done))) : 0;
-    };
-    // Some days only: the part of each month's salary that falls on them.
-    let S = days
-      ? Math.round(
-          y(he(), (m) => {
-            let q = a(m);
-            let end = q.end < NOW() ? q.end : NOW();
-            let [f2, t2] = [q.start > days.from ? q.start : days.from, end < days.to ? end : days.to];
-            return f2 > t2 ? 0 : (salaryOf(m) * (daysBetween(f2, t2) + 1)) / (daysBetween(q.start, end) + 1);
-          })
-        )
-      : salaryOf(t);
+    // Salary is a cost on the day it is paid: a salary payment by its date, an advance by its date (or the month it was put into).
+    let S = y((e.salPay || []).filter((z) => (days ? inP(z) : dayMonth(z.date) === t)), (z) => z.amount) + y((e.advances || []).filter(inP), (z) => z.amount);
     let w = ae().filter(inP);
     let T = y(r, ue);
     let E = y(r, (e) => ce(e).margin);
@@ -1022,11 +1007,12 @@ export function createEngine(e) {
         });
       }
     }
-    if (!e_settings.address || !e_settings.phone) {
+    let noPhone = !companyPhone(e_settings);
+    if (!e_settings.address || noPhone) {
       t.push({
         lvl: 'warn',
-        t: `Company ${[!e_settings.address && 'address', !e_settings.phone && 'phone'].filter(Boolean).join(' and ')} not entered`,
-        d: 'It is printed on every bill. Enter it in Settings → Company.',
+        t: `Company ${[!e_settings.address && 'address', noPhone && 'phone'].filter(Boolean).join(' and ')} not entered`,
+        d: e_settings.phone && noPhone ? 'The number there is the one of the demo, so it is not printed. Enter the real one in Settings → Company.' : 'It is printed on every bill. Enter it in Settings → Company.',
         go: '/settings#company',
       });
     }

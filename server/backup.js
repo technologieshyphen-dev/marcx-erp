@@ -235,6 +235,9 @@ export async function dailyJob(r, { force = false, url = '' } = {}) {
   const { reportIfDue } = await import('./reports.js');
   const rep = await reportIfDue(r, { url }).catch((e) => ({ ok: false, error: e.message }));
   if (rep) done.report = rep.ok ? rep.period : rep.error;
+  const { syncPrices } = await import('./pricesheet.js');
+  const prices = await syncPrices(r).catch((e) => ({ error: e.message }));
+  if (prices?.link) done.prices = prices.error || prices.at;
   const st = await storageStatus(r, { fresh: true }).catch((e) => ({ error: e.message }));
   let warned = false;
   if (!st.error && sys.warnedOn !== day) warned = await warnAdmins(r, state, st).catch(() => false);

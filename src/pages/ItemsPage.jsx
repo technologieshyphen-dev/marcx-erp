@@ -21,6 +21,7 @@ import { can, isAdmin } from '../lib/access.js';
 import { addItem, deleteRecord, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
 import { BRAND_CODES, CATEGORIES, brandCode, categoryOf, makeSku } from '../lib/catalog.js';
 import { inr } from '../lib/format.js';
+import { pricesFor } from '../lib/prices.js';
 import { textMatch } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
@@ -135,28 +136,7 @@ function ItemForm({ item, onClose }) {
             className="font-mono text-[15px]"
           />
         </Field>
-        <Field label="Usual buy price">
-          <Input
-            type="number"
-            value={i.buy}
-            onChange={(e) =>
-              o({
-                buy: e.target.value,
-              })
-            }
-          />
-        </Field>
-        <Field label="Usual sell price">
-          <Input
-            type="number"
-            value={i.sell}
-            onChange={(e) =>
-              o({
-                sell: e.target.value,
-              })
-            }
-          />
-        </Field>
+        <Hint className="sm:col-span-2">Prices are on the page Prices. A new item is in that list at once.</Hint>
       </div>
     </Modal>
   );
@@ -466,6 +446,15 @@ export function ItemsPage() {
                   render: (e) => {
                     let n = t.priceHistory('', e.id).rows[0];
                     return n ? inr(n.u.price) : '—';
+                  },
+                },
+                {
+                  key: 'pr',
+                  label: 'Retail today',
+                  num: true,
+                  render: (e) => {
+                    let v = pricesFor(S, { item: e.id }).retail;
+                    return v ? inr(v) : '—';
                   },
                 },
                 {

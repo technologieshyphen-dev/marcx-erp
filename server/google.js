@@ -111,8 +111,13 @@ export async function listFiles(query) {
 }
 
 export async function getFile(id) {
-  const res = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,webViewLink,trashed&supportsAllDrives=true`);
+  const res = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,webViewLink,trashed,modifiedTime&supportsAllDrives=true`);
   return res.json();
+}
+/** A Google Doc or Sheet in another format (a Sheet as .xlsx). */
+export async function exportFile(id, mimeType) {
+  const res = await driveFetch(`${config.driveApi}/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(mimeType)}`);
+  return Buffer.from(await res.arrayBuffer());
 }
 
 /** Finds a folder by its marcx app property (or name) inside a parent; creates it when missing. */
@@ -158,13 +163,13 @@ export async function downloadText(id) {
 }
 
 /** Creates a file with content in one multipart request. */
-export async function createFile({ id, name, parent, content, mimeType = 'application/json', appProperties = {} }) {
+export async function createFile({ id, name, parent, content, mimeType = 'application/json', contentType = mimeType, appProperties = {} }) {
   const boundary = `marcx${crypto.randomBytes(8).toString('hex')}`;
   const meta = { id: id || undefined, name, mimeType, parents: parent ? [parent] : undefined, appProperties };
   const binary = Buffer.isBuffer(content);
   const head =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
-    `--${boundary}\r\nContent-Type: ${mimeType}${binary ? '' : '; charset=UTF-8'}\r\n\r\n`;
+    `--${boundary}\r\nContent-Type: ${contentType}${binary ? '' : '; charset=UTF-8'}\r\n\r\n`;
   const tail = `\r\n--${boundary}--`;
   const body = binary ? Buffer.concat([Buffer.from(head), content, Buffer.from(tail)]) : head + content + tail;
   const res = await driveFetch(

@@ -30,7 +30,7 @@ export async function startDriveMock() {
   const uploads = new Map();
   const quota = { limit: 15 * 1024 ** 3, usage: 0 };
   const reserved = new Set();
-  const pub = (f) => ({ size: sizeOf(f), createdTime: f.createdTime || f.modifiedTime, id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, modifiedTime: f.modifiedTime, webViewLink: `https://drive.mock/${f.id}` });
+  const pub = (f) => ({ size: sizeOf(f), createdTime: f.createdTime || f.modifiedTime, id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, modifiedTime: f.modifiedTime, trashed: !!f.trashed, webViewLink: `https://drive.mock/${f.id}` });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -95,6 +95,10 @@ export async function startDriveMock() {
     let m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/);
     if (m && req.method === 'GET') {
       if (!files.has(m[1])) return json(404, { error: { message: 'File not found' } });
+      if (files.get(m[1]).mimeType === 'application/vnd.google-apps.spreadsheet') {
+        res.writeHead(200, { 'Content-Type': url.searchParams.get('mimeType') });
+        return res.end(files.get(m[1]).content);
+      }
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       return res.end(ocr.text);
     }
@@ -148,7 +152,7 @@ export async function startDriveMock() {
     if (m && req.method === 'PATCH') {
       const f = files.get(m[1]);
       if (!f) return json(404, { error: { message: 'File not found' } });
-      f.content = /json|text|csv/.test(String(req.headers['content-type'])) ? raw : rawBuf;
+      f.content = /json|text|csv/.test(String(req.headers['content-type']).replace('spreadsheetml', '')) ? raw : rawBuf;
       f.modifiedTime = new Date().toISOString();
       return json(200, pub(f));
     }

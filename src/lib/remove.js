@@ -6,7 +6,7 @@
 //
 // These functions only change the state they are given. The server runs them (POST /remove, /bin/restore,
 // /changes/decide) after it has checked the e-mailed code or the approval; the browser uses them for the preview.
-import { cancelSale, docName, isOpenDoc, voidNote, voidPurchaseReturn } from './actions.js';
+import { cancelSale, docLabel, docName, isOpenDoc, voidNote, voidPurchaseReturn } from './actions.js';
 import { createEngine } from './engine.js';
 import { fmtDate, inr } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodName, periodOfRecord } from './periods.js';
@@ -29,6 +29,7 @@ export const REMOVABLE = {
   transfers: 'Move between accounts',
   credits: 'Credit given',
   creditReturns: 'Credit that came back',
+  docs: 'File',
 };
 /** One "came back" line of a credit has no record of its own: credit id + # + its place, date and amount. */
 export const returnKey = (credit, i) => `${credit.id}#${credit.returns[i].id || `${i}-${credit.returns[i].date}-${credit.returns[i].amount}`}`;
@@ -61,6 +62,18 @@ function take(e, rows, collection, test) {
   return gone;
 }
 
+/** The mark "original bill received" follows the files that are really there. */
+function markBill(e, d) {
+  const pb = d.type === 'bill' && byId(e.purchases, d.pb);
+  if (!pb) return;
+  for (const uid of d.unit ? [d.unit] : pb.lines) {
+    const u = byId(e.units, uid);
+    if (!u) continue;
+    const has = (e.docs || []).some((x) => x.status !== 'removed' && x.type === 'bill' && x.pb === d.pb && (!x.unit || x.unit === uid));
+    if (has) u.billStatus = 'received';
+    else if (u.billStatus === 'received') u.billStatus = 'pending';
+  }
+}
 function unitFree(e, u) {
   if (!u) return;
   if (u.status === 'sold') no(`${u.serial} is already sold on ${u.sale} — it cannot be deleted. Cancel or return that sale first`);
@@ -185,6 +198,14 @@ const HOW = {
     openMonth(e, x);
     take(e, rows, 'advances', (y) => y === x);
     return { ref: 'Salary advance', party: byId(e.staff, x.staff)?.name || '', amount: x.amount, links: [] };
+  },
+  docs(e, d, rows) {
+    if (d.status === 'removed') no('This file is deleted already');
+    take(e, rows, 'docs', (x) => x === d);
+    markBill(e, d);
+    const deal = d.pb || d.sale || d.rcpt || '';
+    const who = d.contact || byId(e.purchases, d.pb)?.contact || byId(e.sales, d.sale)?.contact || byId(e.receipts, d.rcpt)?.contact;
+    return { ref: docLabel(d), party: byId(e.contacts, who)?.name || '', amount: 0, links: [deal && `on ${deal}`].filter(Boolean) };
   },
   transfers(e, x, rows) {
     openMonth(e, x);
@@ -315,6 +336,7 @@ export function restoreBin(e, id) {
     c.returns.splice(Math.min(b.back.at, c.returns.length), 0, b.back.line);
   }
   for (const { collection, record } of b.rows) (e[collection] ||= []).push(record);
+  for (const { collection, record } of b.rows) if (collection === 'docs') markBill(e, record);
   const eng = createEngine(e);
   for (const { collection, record: r } of b.rows) {
     const party = ['purchases', 'receipts', 'proformas'].includes(collection) ? r.contact : '';
@@ -334,7 +356,7 @@ export function restoreBin(e, id) {
 }
 
 /** Files in Google Drive that belong to a bin entry (they go to the Drive bin when the 30 days are over). */
-export const binFiles = (b) => b.rows.flatMap(({ record: r }) => [r.fileId, r.shot?.id, r.bill?.id]).filter(Boolean);
+export const binFiles = (b) => b.rows.flatMap(({ record: r }) => [r.fileId, ...(r.versions || []).map((v) => v.fileId), r.shot?.id, r.bill?.id]).filter(Boolean);
 /** Takes entries older than 30 days out of the bin. → the entries */
 export function emptyOldBin(e, now = new Date()) {
   const old = (e.bin || []).filter((b) => b.until < now.toISOString());

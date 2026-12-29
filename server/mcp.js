@@ -418,8 +418,8 @@ const TOOLS = [
   },
   {
     name: 'get_price_range',
-    title: 'Allowed buy price',
-    description: 'The min – max buy price for a model in your team’s price list (by condition).',
+    title: 'Price list',
+    description: 'Today’s prices of a model from the daily price list: buying rate (min – max), retail price, and the wholesale price for logins that may see it.',
     inputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model, brand or SKU, e.g. "Daikin 1 ton 3 star"' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } }, required: ['model'] },
     annotations: { readOnlyHint: true },
     allowed: (u) => can(u, 'prices'),
@@ -427,10 +427,10 @@ const TOOLS = [
       const { view: S } = await load(user, ctx);
       const q = String(model).toLowerCase();
       const words = q.split(/\s+/).filter(Boolean);
-      const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
-      need(rows.length, `No price range for "${model}"${condition ? ` (${condition})` : ''} in your list`);
+      const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
+      need(rows.length, `No price for "${model}"${condition ? ` (${condition})` : ''} in your list`);
       const team = (id) => teamsOf(S.settings).find((t) => t.id === id)?.name || id;
-      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', min: r.min, max: r.max, team: team(r.team), notes: r.notes, valid_from: r.from })) };
+      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', min: r.min, max: r.max, ...(r.wholesale ? { wholesale: r.wholesale } : {}), ...(r.retail ? { retail: r.retail } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
     },
   },
   {
@@ -602,7 +602,7 @@ const TOOLS = [
       const id = await write(
         user,
         ctx,
-        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || 'Made via Claude' }),
+        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || 'Made via Claude', byAdmin: isAdmin(user) }, user.id),
         { action: 'Created proforma', detail: `${lines.length} item(s) for ${a.buyer_name}` }
       );
       return { proforma: id, status: 'draft — open Sales → Proformas to convert it to an invoice', total: lines.reduce((s, l) => s + l.price, 0) };

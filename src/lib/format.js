@@ -175,6 +175,10 @@ export function amountInWords(e) {
   return `Rupees ${n.join(' ')} Only`;
 }
 export const waLink = (e, t) => `https://wa.me/91${e}?text=${encodeURIComponent(t)}`;
+/** The phone of the company for bills and letters. The number of the first demo is never printed: better no number than a wrong one. */
+const DEMO_PHONE = '9847012345';
+export const isDemoPhone = (v) => String(v || '').replace(/\D/g, '').endsWith(DEMO_PHONE);
+export const companyPhone = (settings) => (isDemoPhone(settings?.phone) ? '' : String(settings?.phone || '').trim());
 export const uid = (e = '') => e + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
 export function nextDocNo(e, t, n) {
   let r = `${t}/${finYear(n || TODAY)}`;

@@ -754,7 +754,7 @@ export function PromptDialog({
     </Sheet>
   );
 }
-export function Field({ label, hint, error, children, className, required }) {
+export function Field({ label, mark, hint, error, children, className, required }) {
   let o = useId();
   return (
     <div className={cx('flex min-w-0 flex-col gap-1.5', className)}>
@@ -763,6 +763,7 @@ export function Field({ label, hint, error, children, className, required }) {
           {label}
           {required && <span className="text-neg">{' *'}</span>}
           {mlFor(label) && <span aria-hidden className="ml-1.5 text-[11px] font-normal text-muted">{mlFor(label)}</span>}
+          {mark}
         </label>
       )}
       {isValidElement(children) && !children.props.id ? cloneElement(children, { id: o }) : children}

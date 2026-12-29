@@ -116,7 +116,7 @@ export function MoveAdvances({ onClose }) {
         {after?.error && <Callout tone="neg">{after.error}</Callout>}
         {noPay.length > 0 && (
           <Callout tone="warn" title="Enter the monthly salary first">
-            {noPay.map((r) => r.name).join(', ')} {noPay.length === 1 ? 'has' : 'have'} no salary in Payroll yet. Without it, the advances count as money they owe back, not as a cost.
+            {noPay.map((r) => r.name).join(', ')} {noPay.length === 1 ? 'has' : 'have'} no salary in Payroll yet. Without it, the advances stay open as money they owe back.
           </Callout>
         )}
         {after?.months && (
@@ -124,7 +124,7 @@ export function MoveAdvances({ onClose }) {
             <b>What changes</b>
             {after.months.map((m) => (
               <p key={m.m}>
-                Profit of {periodName(m.m)}: {inr(m.was)} → <b>{inr(m.now)}</b>. Salaries {inr(m.sal)} are counted instead of the advances.
+                Profit of {periodName(m.m)}: {inr(m.was)} → <b>{inr(m.now)}</b>. The advances count as salary paid ({inr(m.sal)}), on the same dates.
               </p>
             ))}
             <p>

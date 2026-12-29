@@ -393,7 +393,8 @@ test('more advance than salary: nothing to pay, the rest is owed next month (12,
   const jan = on('2027-01-20').payrollLine(b, '2027-01');
   assert.deepEqual([jan.carryIn, jan.net], [500, 11500]);
   assert.equal(on('2027-01-05').totalProfit().difference, 0);
-  assert.equal(Math.round(on('2027-01-05').monthPL('2026-12').sal), 12000, 'the salary is the cost once');
+  assert.equal(on('2027-01-05').monthPL('2026-12').sal, 12500, 'a cost on the day it is paid, not day by day');
+  assert.equal(on('2026-12-19').monthPL('2026-12').sal, 12500);
 });
 
 test('one time: salary advances under Expenses move into Payroll; “Salary paid” closes the month', () => {

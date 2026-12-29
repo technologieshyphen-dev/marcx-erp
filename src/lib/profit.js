@@ -43,10 +43,8 @@ export function attachProfit(e, api) {
     const more = [
       { id: 'ordered', label: 'Paid to sellers, goods not received yet', amount: p.paidNotReceived },
       { id: 'sellerRefund', label: 'Sellers must pay us back', amount: p.sellerOwes },
-      { id: 'salaryAhead', label: 'Salary advances given, not earned yet', amount: p.salaryAhead },
       { id: 'kuri', label: 'Kuri and other payments that are not a business expense', amount: p.kuri },
       { id: 'advances', label: 'Advance received from dealers', amount: -p.advancesReceived },
-      { id: 'salaryDue', label: 'Salary earned, not paid yet', amount: -p.salaryDue },
       { id: 'gstCollected', label: 'GST collected on full-price bills, to pay to the government', amount: -p.gstCollected },
     ].filter((x) => Math.abs(x.amount) >= 0.5);
     const B = sum([...has, ...more], (x) => x.amount);

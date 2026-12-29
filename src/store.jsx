@@ -16,6 +16,7 @@ import { ApiError, api, setServerMode, setSettle, tokenStore } from './sync/clie
 import { dateProblem, isLive, needsApproval, olderEntries, stampNew } from './lib/live.js';
 import { diffState } from './sync/diff.js';
 import { hasShifts, renameState } from './sync/renumber.js';
+import { BUILD } from './lib/build.js';
 import { DATA_VERSION } from './lib/migrate.js';
 
 const STORAGE_KEY = 'marcx-erp:local-book';
@@ -329,8 +330,8 @@ export function StoreProvider({ children }) {
       if (!force && (pendingRef.current || (syncedRef.current && stateRef.current !== syncedRef.current))) return; // local edits waiting
       try {
         if (!force) {
-          const { rev, app } = await api.revision();
-          if (app > DATA_VERSION) {
+          const { rev, app, build } = await api.revision();
+          if (app > DATA_VERSION || build > BUILD) {
             // The site was updated while this page was open. Nothing is waiting to be saved here: load the new version,
             // but never while a form is open.
             if (!document.querySelector('[role=dialog], dialog[open]')) window.location.reload();
@@ -446,6 +447,7 @@ export function StoreProvider({ children }) {
             action: audit.action,
             ref: audit.ref || (typeof result == 'string' ? result : ''),
             detail: audit.detail || '',
+            ...(audit.wholesale ? { wholesale: true } : {}), // names a wholesale price: not sent to logins that may not see it
           });
         }
         releaseHold(); // a second change saves the first one

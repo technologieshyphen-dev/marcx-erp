@@ -1,132 +1,16 @@
-import { CopyIcon, EyeIcon, EyeOffIcon, FileSpreadsheetIcon, PencilIcon, PlusIcon, RulerIcon, UploadIcon, UsersIcon } from 'lucide-react';
+import { FileSpreadsheetIcon, PencilIcon, PlusIcon, UploadIcon, UsersIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, PageHeader, SearchInput, Select, Sheet, Stat, Tabs, Toggle, cx } from '../components/ui.jsx';
-import { isAdmin, teamsOf } from '../lib/access.js';
-import { alive, copyPriceList, importPriceList, savePriceRange, saveTeams, setRangeHidden } from '../lib/actions.js';
-import { CONDITIONS } from '../lib/constants.js';
+import { NewItemForm, PriceForm, PriceSheetCard, rateText } from '../components/prices.jsx';
+import { Badge, Button, Callout, Card, DataTable, Empty, Hint, Input, PageHeader, SearchInput, Select, Sheet, Stat, Tabs } from '../components/ui.jsx';
+import { isAdmin, seesWholesale, teamsOf } from '../lib/access.js';
+import { saveTeams } from '../lib/actions.js';
+import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
+import { importPrices, priceRows, priceTable, pricedToday, readPriceTable } from '../lib/prices.js';
+import { downloadXlsx, readTable } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useOpenRef } from '../lib/openref.js';
-
-function RangeForm({ row, team, onClose }) {
-  const { S, act, user } = useStore();
-  const [f, setF] = useState(() => row || { item: '', team, cond: '', min: '', max: '', retail: '', notes: '', from: TODAY, staff: '' });
-  const set = (o) => setF((x) => ({ ...x, ...o }));
-  const [q, setQ] = useState('');
-  const items = alive(S.items).filter((i) => !q || textMatch(q, [i.sku, i.brand, i.model])).slice(0, 60);
-  const staffOfTeam = S.staff.filter((s) => !s.office && (s.team === f.team || !s.team));
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      title={row ? `Prices of ${row.name}` : 'New price'}
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() =>
-              act((s) => savePriceRange(s, f, user.name), { action: row ? 'Changed price range' : 'Added price range', ref: S.items.find((i) => i.id === f.item)?.sku, detail: `buy ${inr(+f.min)} – ${inr(+f.max)}${+f.retail ? ` · sell ${inr(+f.retail)}` : ''} · ${f.team}` }, 'Price saved') && onClose()
-            }
-          >
-            Save
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        {!row && (
-          <Field label="Find the item">
-            <SearchInput value={q} onChange={setQ} placeholder="Daikin 1 ton" />
-          </Field>
-        )}
-        <Field label="Item" required>
-          <Select
-            value={f.item}
-            disabled={!!row}
-            onChange={(e) => set({ item: e.target.value })}
-            options={[['', 'Choose the item'], ...(row ? S.items.filter((i) => i.id === row.item) : items).map((i) => [i.id, `${i.sku} — ${i.brand} ${i.model}`])]}
-          />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Team">
-            <Select value={f.team} onChange={(e) => set({ team: e.target.value })} options={teamsOf(S.settings).map((t) => [t.id, t.name])} />
-          </Field>
-          <Field label="Condition">
-            <Select value={f.cond} onChange={(e) => set({ cond: e.target.value })} options={[['', 'Any condition'], ...CONDITIONS.map((c) => [c, c])]} />
-          </Field>
-          <Field label="Buy from ₹" required>
-            <Input type="number" inputMode="decimal" value={f.min} onChange={(e) => set({ min: e.target.value })} placeholder="25000" />
-          </Field>
-          <Field label="Buy up to ₹" required>
-            <Input type="number" inputMode="decimal" value={f.max} onChange={(e) => set({ max: e.target.value })} placeholder="26500" />
-          </Field>
-          <Field label="Retail price ₹" hint="The price staff may tell a buyer">
-            <Input type="number" inputMode="decimal" value={f.retail ?? ''} onChange={(e) => set({ retail: e.target.value })} placeholder="29500" />
-          </Field>
-          <Field label="Valid from">
-            <Input type="date" value={f.from} onChange={(e) => set({ from: e.target.value })} />
-          </Field>
-          <Field label="Only for one staff member" hint="Leave empty for the whole team">
-            <Select value={f.staff || ''} onChange={(e) => set({ staff: e.target.value })} options={[['', 'Whole team'], ...staffOfTeam.map((s) => [s.id, s.name])]} />
-          </Field>
-        </div>
-        <Field label="Notes">
-          <Input value={f.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Box + bill needed for the top of the range" />
-        </Field>
-      </div>
-    </Sheet>
-  );
-}
-
-function CopySheet({ onClose }) {
-  const { S, act, user, toast } = useStore();
-  const teams = teamsOf(S.settings);
-  const [f, setF] = useState({ from: teams[0]?.id, to: teams[1]?.id, pct: 0, overwrite: false });
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      title="Copy a team's list"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() => {
-              let r;
-              if (act((s) => (r = copyPriceList(s, f, user.name)), { action: 'Copied price list', detail: `${f.from} → ${f.to} (${f.pct}%)` })) {
-                toast(`${r.added} added · ${r.updated} updated · ${r.skipped} kept as they were`);
-                onClose();
-              }
-            }}
-          >
-            Copy
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="From team">
-            <Select value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} options={teams.map((t) => [t.id, t.name])} />
-          </Field>
-          <Field label="To team">
-            <Select value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} options={teams.map((t) => [t.id, t.name])} />
-          </Field>
-        </div>
-        <Field label="Adjust prices by %" hint="e.g. −5 makes the retail list 5% lower (rounded to ₹100)">
-          <Input type="number" value={f.pct} onChange={(e) => setF({ ...f, pct: e.target.value })} />
-        </Field>
-        <Toggle checked={f.overwrite} onChange={(v) => setF({ ...f, overwrite: v })} label="Overwrite ranges the target team already has" />
-      </div>
-    </Sheet>
-  );
-}
 
 function TeamsSheet({ onClose }) {
   const { S, act } = useStore();
@@ -155,7 +39,29 @@ function TeamsSheet({ onClose }) {
         <Button variant="soft" size="sm" icon={PlusIcon} onClick={() => setTeams([...teams, { id: '', name: '', note: '' }])}>
           Add team
         </Button>
-        <Hint>Assign people to a team in Users &amp; roles. Staff see only their own team&apos;s list.</Hint>
+        <Hint>Assign people to a team in Users &amp; roles. The price list is the same for every team.</Hint>
+      </div>
+    </Sheet>
+  );
+}
+
+/** Rows of the file that could not be read, and what was done with the others. */
+function ImportResult({ res, onClose }) {
+  return (
+    <Sheet open onClose={onClose} title="Prices from Excel" footer={<Button onClick={onClose}>OK</Button>}>
+      <div className="grid gap-3 text-[13.5px]">
+        <p>
+          <b>{res.updated}</b> changed, <b>{res.added}</b> new, <b>{res.same}</b> already the same.
+        </p>
+        {res.errors.length > 0 && (
+          <Callout tone="warn" title={`${res.errors.length} line${res.errors.length === 1 ? '' : 's'} left out`}>
+            <ul className="list-disc pl-4">
+              {res.errors.slice(0, 30).map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </Callout>
+        )}
       </div>
     </Sheet>
   );
@@ -164,185 +70,142 @@ function TeamsSheet({ onClose }) {
 export function PricesPage() {
   const openRef = useOpenRef();
   const { S, c, act, user, toast } = useStore();
+  const owner = user.role === 'owner';
   const admin = isAdmin(user);
-  const teams = teamsOf(S.settings);
-  const [tab, setTab] = useFilterParam(admin ? teams[0]?.id || 'all' : 'mine');
+  const whole = seesWholesale(user);
+  const [tab, setTab] = useFilterParam('all');
   const [q, setQ] = useState('');
-  const [edit, setEdit] = useState(undefined);
-  const [copy, setCopy] = useState(false);
+  const [cat, setCat] = useState('');
+  const [edit, setEdit] = useState(null);
+  const [adding, setAdding] = useState(null);
   const [teamSheet, setTeamSheet] = useState(false);
-  const [showHidden, setShowHidden] = useState(false);
+  const [res, setRes] = useState(null);
   const fileRef = useRef(null);
-  const teamName = (id) => teams.find((t) => t.id === id)?.name || id;
-  const list = (S.priceList || []).filter((r) => r.status !== 'cancelled');
-  const rows = list
-    .filter((r) => !admin || tab === 'all' || tab === 'over' || r.team === tab)
-    .filter((r) => showHidden || !r.hidden)
-    .filter((r) => textMatch(q, [r.sku, r.name, r.cond, r.notes]))
-    .sort((a, b) => a.name.localeCompare(b.name) || (a.cond || '').localeCompare(b.cond || ''));
-  const overBills = useMemo(() => c.purchases().filter((p) => p.range?.over?.length), [c]);
-
-  const exportList = () =>
-    downloadXlsx(`price-ranges-${tab}-${TODAY}`, [
-      {
-        name: tab === 'all' ? 'All teams' : teamName(tab),
-        rows: [
-          ['sku', 'model', 'condition', 'min', 'max', 'retail', 'notes', 'team', 'valid from', 'updated by', 'hidden'],
-          ...rows.map((r) => [r.sku, r.name, r.cond, r.min, r.max, r.retail || '', r.notes, teamName(r.team), r.from, r.by, r.hidden ? 'yes' : '']),
-        ],
-      },
-    ]);
+  const searchBox = useRef(null);
+  const all = useMemo(() => priceRows(S), [S]);
+  const none = all.filter((r) => !r.retail);
+  const today = all.filter(pricedToday);
+  const over = useMemo(() => (admin ? c.purchases().filter((p) => p.range?.over?.length) : []), [c, admin]);
+  const list = (tab === 'none' ? none : tab === 'today' ? today : all).filter((r) => (!cat || r.item.cat === cat) && textMatch(q, [r.item.sku, r.item.brand, r.item.model, r.rec?.notes]));
+  const open = (r) => owner && setEdit(r);
+  const next = () => {
+    const at = list.findIndex((r) => r.id === edit.id);
+    // after one search result the next thing is another search
+    if (q || !list[at + 1]) {
+      setEdit(null);
+      setQ('');
+      setTimeout(() => searchBox.current?.querySelector('input')?.focus(), 50);
+    } else setEdit(list[at + 1]);
+  };
+  const exportList = () => downloadXlsx(`marcx-prices-${TODAY}`, [{ name: 'Prices', rows: priceTable(S, { wholesale: whole, rows: list }) }]);
   const importFile = async (file) => {
     try {
-      const data = await readXlsx(file);
-      let res;
-      if (act((s) => (res = importPriceList(s, data, tab === 'all' ? teams[0].id : tab, user.name)), { action: 'Imported price list', detail: `${file.name} → ${tab}` })) {
-        toast(`${res.added} ranges saved${res.errors.length ? ` · ${res.errors.length} rows skipped: ${res.errors.slice(0, 3).join('; ')}` : ''}`, res.errors.length ? 'neg' : 'ok');
-      }
+      const rows = readPriceTable(await readTable(file));
+      if (!rows.length) throw new Error('The file has no lines with a SKU');
+      let out;
+      if (act((s) => (out = importPrices(s, rows, user.name)), { action: 'Prices from Excel', detail: file.name }, 'Prices saved')) setRes(out);
     } catch (e) {
-      toast(`Could not read the file: ${e.message}`, 'neg');
+      toast(e.message, 'neg');
     }
   };
-
   return (
     <>
       <PageHeader
         title="Prices"
-        sub={
-          admin
-            ? 'What we pay for each model, and the retail price. Staff see the list of their own team. A higher purchase price needs an approval.'
-            : `${teamName(user.team) ? `${teamName(user.team)}. ` : ''}Buy inside these prices. More needs an approval of Hawas or Rifan.`
-        }
+        ml="Vila"
+        sub={owner ? 'Every item with today’s prices. Search, tap the item, change, save.' : 'Today’s prices, set by Hawas. Buy inside the buying rate; more needs an approval.'}
         actions={
-          admin && (
+          owner && (
             <>
               <Button variant="secondary" icon={UsersIcon} onClick={() => setTeamSheet(true)}>
                 Teams
               </Button>
-              <Button variant="secondary" icon={CopyIcon} onClick={() => setCopy(true)}>
-                Copy list
-              </Button>
-              <Button icon={PlusIcon} onClick={() => setEdit(null)}>
-                Add price
+              <Button icon={PlusIcon} onClick={() => setAdding('')}>
+                Add new item
               </Button>
             </>
           )
         }
       />
-      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        {teams.map((t) => (
-          <Stat key={t.id} label={t.name} value={list.filter((r) => r.team === t.id && !r.hidden).length} sub="prices" icon={RulerIcon} onClick={admin ? () => setTab(t.id) : undefined} />
-        ))}
-        {admin && <Stat label="Bought for more" value={overBills.length} sub={`${overBills.filter((p) => p.range.status === 'pending').length} waiting`} tone="warn" onClick={() => setTab('over')} />}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Stat label="Items in the list" value={all.length} onClick={() => setTab('all')} />
+        <Stat label="Changed today" value={today.length} tone="ok" onClick={() => setTab('today')} />
+        <Stat label="No retail price yet" value={none.length} tone={none.length ? 'warn' : 'ok'} onClick={() => setTab('none')} />
+        {admin && <Stat label="Bought for more" value={over.length} sub={`${over.filter((p) => p.range.status === 'pending').length} waiting`} tone="warn" onClick={() => setTab('over')} />}
       </div>
       <Card>
-        {admin && (
-          <Tabs
-            value={tab}
-            onChange={setTab}
-            items={[...teams.map((t) => [t.id, t.name, list.filter((r) => r.team === t.id).length]), ['all', 'All teams', list.length], ['over', 'Bought for more', overBills.length, 'neg']]}
-          />
-        )}
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          items={[['all', 'All items', all.length], ['today', 'Changed today', today.length], ['none', 'No retail price', none.length], ...(admin ? [['over', 'Bought for more', over.length, 'neg']] : [])]}
+        />
         {tab === 'over' && admin ? (
           <DataTable
-            exportName="bought-above-range"
-            rows={overBills}
+            exportName="bought-for-more"
+            rows={over}
             onRow={(p) => openRef(p.id)}
-            empty="Nothing was bought for more than allowed"
+            empty="Nothing was bought for more than the buying rate"
             columns={[
               { key: 'id', label: 'Bill', mobile: 'sub', render: (p) => <b className="text-brand">{p.id}</b> },
               { key: 'date', label: 'Date', render: (p) => fmtDate(p.date) },
               { key: 'by', label: 'Bought by', render: (p) => c.staffName(p.staff) },
-              { key: 'team', label: 'Team', render: (p) => teamName(p.team) },
-              {
-                key: 'items',
-                label: 'Items above max',
-                mobile: 'title',
-                render: (p) => p.range.over.map((x) => `${x.sku} ${inr(x.price)} (max ${inr(x.max)})`).join(' · '),
-              },
-              { key: 'extra', label: 'Above max by', num: true, mobile: 'amount', render: (p) => inr(p.range.over.reduce((a, x) => a + x.price - x.max, 0)) },
+              { key: 'items', label: 'Items', mobile: 'title', render: (p) => p.range.over.map((x) => `${x.sku} ${inr(x.price)} (up to ${inr(x.max)})`).join(' · ') },
+              { key: 'extra', label: 'More by', num: true, mobile: 'amount', render: (p) => inr(p.range.over.reduce((a, x) => a + x.price - x.max, 0)) },
               { key: 'reason', label: 'Reason', render: (p) => <span className="text-muted">{p.range.reason}</span> },
               { key: 'st', label: 'Status', mobile: 'badge', render: (p) => <Badge tone={p.range.status === 'approved' ? 'ok' : 'warn'}>{p.range.status === 'approved' ? 'Approved' : 'Waiting'}</Badge> },
             ]}
           />
         ) : (
-          <>
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <SearchInput value={q} onChange={setQ} placeholder="Model, e.g. Daikin 1 ton" className="min-w-[240px] flex-1 [&_input]:h-12 [&_input]:text-[15px]" />
-              {admin && (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <form ref={searchBox} className="min-w-[230px] flex-1" onSubmit={(e) => (e.preventDefault(), list.length && open(list[0]))}>
+                <SearchInput value={q} onChange={setQ} placeholder="SKU or model, e.g. Daikin 1.5" className="[&_input]:h-12 [&_input]:text-[15px]" />
+              </form>
+              <Select value={cat} onChange={(e) => setCat(e.target.value)} options={[['', 'All categories'], ...CATEGORIES.map((x) => [x.key, x.label])]} className="!w-auto" aria-label="Category" />
+              <Button variant="secondary" size="sm" icon={FileSpreadsheetIcon} onClick={exportList}>
+                Excel
+              </Button>
+              {owner && (
                 <>
-                  <Button variant="ghost" size="sm" icon={showHidden ? EyeOffIcon : EyeIcon} onClick={() => setShowHidden(!showHidden)}>
-                    {showHidden ? 'Hide hidden' : 'Show hidden'}
+                  <Button variant="secondary" size="sm" icon={UploadIcon} onClick={() => fileRef.current?.click()}>
+                    Prices from Excel
                   </Button>
-                  <Button variant="secondary" size="sm" icon={FileSpreadsheetIcon} onClick={exportList}>
-                    Export Excel
-                  </Button>
-                  <Button variant="secondary" size="sm" icon={UploadIcon} onClick={() => fileRef.current?.click()} disabled={tab === 'all'}>
-                    Import Excel
-                  </Button>
-                  <input ref={fileRef} type="file" accept=".xlsx,.xls" hidden onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />
+                  <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden aria-label="Excel file with prices" onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />
                 </>
               )}
             </div>
-            {admin && tab !== 'all' && <Hint className="mb-2">Import: an .xlsx with columns sku, condition, min, max, retail, notes (same as Export). Rows go to {teamName(tab)}.</Hint>}
-            {rows.length ? (
-              <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                {rows.map((r) => (
-                  <li key={r.id} className={cx('rounded-2xl border border-line bg-surface p-3.5 shadow-card', r.hidden && 'opacity-50')}>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <b className="block truncate text-[14px]">{r.name}</b>
-                        <span className="font-mono text-[11.5px] text-muted">{r.sku}</span>
-                      </div>
-                      <Badge tone="muted">{r.cond || 'Any'}</Badge>
-                    </div>
-                    <span className="mt-2.5 block text-[12px] font-semibold text-muted">Buy between</span>
-                    <div className="mt-1 flex items-center gap-2">
-                      <span className="num rounded-lg bg-warn-soft px-2 py-1 text-[13px] font-bold text-warn">{inr(r.min)}</span>
-                      <span className="h-1.5 flex-1 rounded-full bg-gradient-to-r from-warn via-ok to-neg" />
-                      <span className="num rounded-lg bg-neg-soft px-2 py-1 text-[13px] font-bold text-neg">{inr(r.max)}</span>
-                    </div>
-                    {+r.retail > 0 && (
-                      <p className="mt-2.5 flex items-baseline justify-between rounded-lg bg-ok-soft px-2.5 py-1.5 text-[13px] font-semibold text-ok">
-                        Retail price <b className="num text-[15px]">{inr(r.retail)}</b>
-                      </p>
-                    )}
-                    {r.notes && <p className="mt-2 text-[12px] text-muted">{r.notes}</p>}
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted">
-                      <span>
-                        {admin && `${teamName(r.team)} · `}
-                        {r.staff ? `only ${c.staffName(r.staff)} · ` : ''}from {fmtDate(r.from)} · {r.by}
-                      </span>
-                      {admin && (
-                        <span className="flex gap-1">
-                          <Button size="icon-sm" variant="ghost" icon={PencilIcon} aria-label="Edit" onClick={() => setEdit(r)} />
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            icon={r.hidden ? EyeIcon : EyeOffIcon}
-                            aria-label={r.hidden ? 'Show to team' : 'Hide from team'}
-                            onClick={() => act((s) => setRangeHidden(s, r.id, !r.hidden), { action: r.hidden ? 'Showed price range' : 'Hid price range', ref: r.sku })}
-                          />
-                        </span>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+            {list.length ? (
+              <DataTable
+                rows={list.slice(0, 400)}
+                onRow={owner ? open : undefined}
+                hide={[!whole && 'w'].filter(Boolean)}
+                columns={[
+                  { key: 'm', label: 'Item', mobile: 'title', render: (r) => (<span><b className="block">{r.item.brand} {r.item.model}</b><span className="font-mono text-[11.5px] font-normal text-muted">{r.item.sku}</span></span>) },
+                  { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
+                  { key: 'b', label: 'Buying rate', num: true, mobile: 'sub', render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : <span className="text-muted">no buying rate</span>) },
+                  { key: 'w', label: 'Wholesale', num: true, render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
+                  { key: 'r', label: 'Retail', num: true, mobile: 'amount', render: (r) => (r.retail ? <b>{inr(r.retail)}</b> : '—') },
+                  { key: 'u', label: 'Updated', render: (r) => (r.rec ? <span className="whitespace-nowrap text-[12px] text-muted">{r.rec.from === TODAY ? <b className="text-ok">today</b> : fmtDate(r.rec.from)} · {r.rec.by}</span> : <span className="text-[12px] text-muted">never</span>) },
+                  ...(owner ? [{ key: 'e', label: '', render: (r) => <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10" icon={PencilIcon} aria-label={`Change the prices of ${r.item.sku}`} onClick={() => open(r)} /> }] : []),
+                ]}
+                footMobile={`${list.length} items`}
+              />
             ) : (
-              <Empty icon={RulerIcon} text={q ? `No range for “${q}”` : 'No ranges yet'} />
+              <Empty
+                text={q ? `“${q}” is not in the list` : 'Nothing here'}
+                action={owner && q && <Button size="sm" icon={PlusIcon} onClick={() => setAdding(q)}>Add new item</Button>}
+              />
             )}
-          </>
+            {list.length > 400 && <Hint>The first 400 are shown. Search to see the others.</Hint>}
+            {owner && <Hint>Excel: download the list, change the prices, upload it again. Items are found by their SKU and updated. A line with a new SKU, category, brand and model becomes a new item.</Hint>}
+          </div>
         )}
       </Card>
-      {!admin && (
-        <div className="mt-4">
-          <Callout>If a seller will not come down, write the reason when you save the bill. Hawas or Rifan approves it.</Callout>
-        </div>
-      )}
-      {edit !== undefined && <RangeForm row={edit} team={tab === 'all' || tab === 'over' ? teams[0].id : tab} onClose={() => setEdit(undefined)} />}
-      {copy && <CopySheet onClose={() => setCopy(false)} />}
+      {owner && <PriceSheetCard />}
+      {edit && <PriceForm key={edit.id} row={all.find((r) => r.id === edit.id) || edit} onClose={() => setEdit(null)} onNext={next} />}
+      {adding !== null && <NewItemForm start={adding} onClose={() => setAdding(null)} />}
       {teamSheet && <TeamsSheet onClose={() => setTeamSheet(false)} />}
+      {res && <ImportResult res={res} onClose={() => setRes(null)} />}
     </>
   );
 }

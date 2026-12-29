@@ -6,6 +6,7 @@ import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { payVia } from './money.js';
+import { offList, pricesFor } from './prices.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 import { saleSeries, takeSaleNo } from './series.js';
 const assert = (e, t) => {
@@ -323,6 +324,7 @@ export function createPurchase(e, t, n) {
     notes: t.notes || '',
     ...remarkOf(t),
     by: n,
+    ...(t.sellerAs ? { sellerAs: { name: String(t.sellerAs.name || '').trim(), place: String(t.sellerAs.place || '').trim(), ...(t.sellerAs.idno ? normalizeId(t.sellerAs.idno) : {}) } } : {}), // details that are only for this bill
     ...(kyc.need ? { kycSkip: { reason: kycReason || 'Allowed by an admin', by: n } } : {}),
     ...(checks.length
       ? {
@@ -468,11 +470,34 @@ const checkSaleLines = (e, t, n = []) =>
     );
     assert(+t.price > 0, `${r.brand} ${r.model}: enter the sell price`);
   });
-export function createProforma(e, t) {
+/** A login that is not an admin sells at the retail price of the list. Another price needs an approval. */
+const checkListPrice = (e, t, lines, by) => {
+  if (t.byAdmin || t.quote) return;
+  let off = offList(e, lines, { team: byId(e.users, by)?.team });
+  assert(!off.length, `${off.map((x) => `${x.serial}: the retail price is ${inr(x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
+};
+/** What was changed against the price list goes to the audit log, for the owner's sales too. */
+function logPrices(e, t, lines, ref, by) {
+  let admin = !!t.byAdmin && !t.priceAsk;
+  let user = byId(e.users, by)?.name || t.floorApprovedBy || '';
+  offList(e, lines, { admin, team: byId(e.users, by)?.team }).forEach((x) =>
+    (e.audit ||= []).unshift({
+      id: newId('L'),
+      at: new Date().toISOString(),
+      user,
+      action: 'Price changed on a sale',
+      ref,
+      detail: `${x.name} (${x.serial}): list ${inr(x.list)} → sold for ${inr(x.price)}${t.priceAsk ? ` · asked by ${user}: ${t.priceAsk} · approved by ${t.floorApprovedBy || ''}` : ''}`,
+      ...(admin ? { wholesale: true } : {}), // shown only to logins that may see the wholesale price
+    })
+  );
+}
+export function createProforma(e, t, by) {
   assert(t.date, 'Date is required');
   assert(t.lines?.length, 'Pick at least one unit');
   let n = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
   checkSaleLines(e, t.lines);
+  checkListPrice(e, t, saleLines(t), by);
   let r = {
     date: t.date,
     contact: n,
@@ -511,6 +536,7 @@ export function convertProforma(e, t, n, r = TODAY, opts = {}) {
       comm: 0,
       notes: `From ${i.id}`,
       remark: i.note || '',
+      quote: i.id, // the price was checked when the quotation was made
       byAdmin: opts.byAdmin,
       floorReason: opts.floorReason,
       billOverride: opts.billOverride,
@@ -538,6 +564,7 @@ export function createSale(e, t, n) {
   assert(t.tax === 'bos' || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
   let r = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
   checkSaleLines(e, t.lines);
+  checkListPrice(e, t, saleLines(t), n);
   // Below cost + minimum profit: a reason, and an admin's approval (staff send it as a request).
   let low = belowFloor(e, t);
   let floorReason = String(t.floorReason || '').trim();
@@ -571,6 +598,7 @@ export function createSale(e, t, n) {
   let o = a.lines.reduce((e, t) => e + t.price, 0);
   assert((+t.recvNow || 0) <= o + 0.5, 'Received now cannot be more than the invoice total');
   e.sales.push(a);
+  logPrices(e, t, a.lines, i, n);
   a.lines.forEach((t) => {
     let n = byId(e.units, t.unit);
     n.status = 'sold';
@@ -1380,6 +1408,8 @@ export function saveUser(e, t, n, r) {
     investorId: t.role === 'investor' ? t.investorId : '',
     team: ['staff', 'ops', 'admin', 'owner'].includes(t.role) ? t.team || '' : '',
     active: t.active !== false,
+    // who sees the wholesale price is decided by the owner, for each login; admins see it always
+    ...(['owner', 'admin', 'investor'].includes(t.role) ? {} : { wholesale: actor?.role === 'owner' || !actor ? t.wholesale === true : byId(e.users, t.id)?.wholesale === true }),
   };
   if (t.id) {
     let i = byId(e.users, t.id);
@@ -1396,6 +1426,7 @@ export function saveUser(e, t, n, r) {
     Object.assign(i, a);
     if (n) {
       i.pass = n;
+      delete i.firstLogin;
     }
     assert(
       e.users.some((e) => e.role === 'owner' && e.active),
@@ -1403,16 +1434,34 @@ export function saveUser(e, t, n, r) {
     );
     return i.id;
   }
-  assert(n, 'Set a password');
+  // without a password: the person opens a first-login link and chooses it himself (server: POST /users/:id/invite)
+  assert(n || t.ownPassword, 'Set a password');
   let o = newId('USR');
   e.users.push({
     id: o,
     ...a,
-    pass: n,
+    pass: n || '',
+    ...(n ? {} : { firstLogin: 'waiting' }),
     createdAt: new Date().toISOString(),
     lastLogin: '',
   });
   return o;
+}
+/** Staff members who have no login yet get one: role staff, user name from the first name, password by themselves. → ids */
+export function makeStaffLogins(e, staffIds, by) {
+  let actor = byId(e.users, by);
+  assert(actor && ['owner', 'admin'].includes(actor.role), 'Only an admin can create logins');
+  return staffIds.map((id) => {
+    let st = byId(e.staff, id);
+    assert(st, 'Staff member not found');
+    assert(!(e.users || []).some((u) => u.staffId === id && !u.deleted), `${st.name} has a login already`);
+    let base = st.name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '').slice(0, 16) || 'staff';
+    if (base.length < 3) base += 'staff';
+    let name = base;
+    for (let i = 2; e.users.some((u) => u.username === name && !u.deleted); i++) name = `${base}${i}`;
+    let phone = LOGIN_PHONE_RE.test(st.phone || '') && !e.users.some((u) => u.phone === st.phone && !u.deleted) ? st.phone : '';
+    return saveUser(e, { name: st.name, username: name, phone, email: '', role: 'staff', staffId: id, team: st.team || teamsIn(e).at(-1).id, ownPassword: true }, '', by);
+  });
 }
 export function toggleUser(e, t, n) {
   let r = byId(e.users, t);
@@ -1820,18 +1869,9 @@ export function teamForStaff(e, staffId) {
   return st?.office ? 'wholesale' : '';
 }
 
-/** The range that applies: one assigned to this staff member, else the team's, matching condition first. */
+/** The buying rate that applies today: the daily list, or an older line made for this person or team. */
 export function rangeFor(e, { item, cond, team, staffId }) {
-  let rows = (e.priceList || []).filter((r) => r.item === item && !r.hidden && r.status !== 'cancelled');
-  let pick = (list) => list.find((r) => r.cond === cond) || list.find((r) => !r.cond);
-  return (staffId && pick(rows.filter((r) => r.staff === staffId))) || (team && pick(rows.filter((r) => !r.staff && r.team === team))) || null;
-}
-
-/** The retail price of an item, for the person who sells: own team first, then any team. */
-export function retailFor(e, { item, cond, team }) {
-  let rows = (e.priceList || []).filter((r) => r.item === item && +r.retail > 0 && !r.hidden && r.status !== 'cancelled' && (!r.cond || r.cond === cond));
-  let r = rows.find((x) => x.team === team && x.cond) || rows.find((x) => x.team === team) || rows[0];
-  return r ? +r.retail : 0;
+  return pricesFor(e, { item, cond, team, staffId }).buy;
 }
 
 export function savePriceRange(e, t, by) {
@@ -2227,19 +2267,21 @@ export function markRepaired(e, id) {
 // v3 · L. Seller's original bill & documents on purchases / units
 // ---------------------------------------------------------------------------------------------
 export const DOC_TYPES = {
-  bill: 'Invoice / original purchase bill',
-  aadhaar_front: 'Aadhaar – front',
-  aadhaar_back: 'Aadhaar – back',
-  pan: 'PAN card',
+  aadhaar_front: 'Seller ID (front), Aadhaar',
+  aadhaar_back: 'Seller ID (back), Aadhaar',
+  pan: 'Seller ID, PAN card',
+  other_id: 'Seller ID, other card',
+  bill: 'Original bill / invoice',
   warranty: 'Warranty card',
-  other_id: 'Other ID',
-  photo: 'Product / condition photo',
+  photo: 'Product photo',
   box: 'Serial / box sticker',
   payment: 'Payment screenshot',
   other: 'Other',
 };
 /** Type as shown on screens; "Other" shows the name that was typed for it. */
-export const docLabel = (d) => (d?.type === 'other' && d.typeName ? d.typeName : DOC_TYPES[d?.type] || 'File');
+export const docTypeLabel = (d) => (d?.type === 'other' && d.typeName ? d.typeName : DOC_TYPES[d?.type] || 'File');
+/** The name of a file: its own name when it was renamed, else its type. */
+export const docLabel = (d) => d?.title || docTypeLabel(d);
 /** Only these may ever leave the company (shared with a dealer). Seller ID never. */
 export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo'];
 export const MAX_DOCS_PER_PURCHASE = 15;
@@ -2344,6 +2386,29 @@ export function changeDocType(e, t, user) {
       if (u) u.billStatus = has ? 'received' : u.billStatus === 'received' ? 'pending' : u.billStatus;
     });
   return d.id;
+}
+
+/** A file gets its own name; an empty name shows the type again. On the server only (POST /documents/:id/edit). */
+export function renameDocument(e, { id, title }) {
+  let d = byId(e.docs, id);
+  assert(d && d.status !== 'removed', 'Document not found');
+  let t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  let was = docLabel(d);
+  if (t && t !== docTypeLabel(d)) d.title = t;
+  else delete d.title;
+  return { was, now: docLabel(d) };
+}
+/** A better photo takes the place of a file. The older file stays with it ("versions"), except an uncovered Aadhaar photo. */
+export function replaceDocument(e, { id, file }, user) {
+  let d = byId(e.docs, id);
+  assert(d && d.status !== 'removed', 'Document not found');
+  assert(file?.id, 'Upload the file first');
+  if (AADHAAR_TYPES.includes(d.type)) assert(file.masked, 'Cover the first 8 digits and the QR code before saving an Aadhaar photo');
+  let open = AADHAAR_TYPES.includes(d.type) && !d.masked;
+  let old = { fileId: d.fileId, name: d.name, mime: d.mime, size: d.size, at: d.at, byName: d.byName };
+  if (!open) d.versions = [old, ...(d.versions || [])].slice(0, 10);
+  Object.assign(d, { fileId: file.id, name: file.name || d.name, mime: file.mime || d.mime, size: +file.size || 0, at: new Date().toISOString(), by: user?.id || '', byName: user?.name || '' }, AADHAAR_TYPES.includes(d.type) ? { masked: true } : {});
+  return { drop: open ? old.fileId : '' };
 }
 
 /** Removing a file needs an admin (approval flow). The entry is marked removed; an ID file then goes to the Drive bin, other files stay in their folder. */

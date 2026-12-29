@@ -54,7 +54,7 @@ const Part = ({ title, tone, list, children }) =>
               <b>{r.ref}</b> <span className="text-muted">{r.party}</span>
               <span className="block text-[12px] text-muted">{r.why || [REMOVABLE[r.collection], ...r.links].join(' · ')}</span>
             </span>
-            {r.how !== 'blocked' && <b className="num shrink-0">{inr(r.amount)}</b>}
+            {r.how !== 'blocked' && r.amount > 0 && <b className="num shrink-0">{inr(r.amount)}</b>}
           </li>
         ))}
       </ul>
@@ -123,7 +123,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
           </>
         }
       >
-        <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>
+        {plan.total > 0 && <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>}
         <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. Only Hawas or Rifan can bring it back from the recycle bin, for ${BIN_DAYS} days.` : 'The bill keeps its number and shows “Cancelled”.'}</p>
         {go.length === 1 && first.links.length > 0 && <p className="mt-2 text-[13px] text-muted">{first.links.join(' · ')}</p>}
         <p className="mt-2 text-[13px] text-muted">{admin ? 'Next: the reason, and the code from your e-mail.' : 'Next: the reason. Then it waits for approval.'}</p>
@@ -135,7 +135,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
       open
       onTop
       onClose={onClose}
-      title={go.length ? `${word} ${go.length} record${go.length === 1 ? '' : 's'} · ${inr(plan.total)}` : 'This cannot be deleted'}
+      title={go.length ? `${word} ${go.length} record${go.length === 1 ? '' : 's'}${plan.total > 0 ? ` · ${inr(plan.total)}` : ''}` : 'This cannot be deleted'}
       sub={admin ? 'Check the list, write the reason, type the code from your e-mail' : 'Hawas or Rifan approves the whole group at once'}
       footer={
         <>

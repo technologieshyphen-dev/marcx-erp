@@ -312,7 +312,7 @@ test('7/8: files land in the right month folder; Aadhaar masked in KYC (private)
   assert.match(pathOf(bill.body.id).join('/'), new RegExp(`Periods/\\d{4}-\\d{2} \\(.+ - .+\\)/Purchases/${pb.id.replace(/\//g, '-')} - ${k.name}/`));
   assert.equal((await up('aadhaar_front')).status, 400);
   const ad = await up('aadhaar_front', { masked: true });
-  assert.match(pathOf(ad.body.id).join('/'), new RegExp(`KYC \\(private\\)/Seller ${k.phone} - ${k.name}/Aadhaar`));
+  assert.match(pathOf(ad.body.id).join('/'), new RegExp(`KYC \\(private\\)/Seller ${k.phone} - ${k.name}/Seller ID front Aadhaar`));
   await save(token, st, (n) => A.addDocument(n, { pb: pb.id, type: 'aadhaar_front', file: ad.body }, owner));
   const nim = (await api.call('POST', '/auth/login', { login: 'nimisha', password: PW })).body.token;
   const open = (t) => fetch(`${api.base}/files/${ad.body.id}`, { headers: { Authorization: `Bearer ${t}` } });

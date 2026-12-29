@@ -60,6 +60,13 @@ export const config = {
   get gmailApi() {
     return env('GOOGLE_GMAIL_API', 'https://gmail.googleapis.com/gmail/v1');
   },
+  /** Vercel AI Gateway ("Read with AI") and Meta's Graph API (WhatsApp); tests point them at a stand-in. */
+  get aiGateway() {
+    return env('AI_GATEWAY_URL', 'https://ai-gateway.vercel.sh/v1');
+  },
+  get graphApi() {
+    return env('WHATSAPP_GRAPH_API', 'https://graph.facebook.com/v24.0');
+  },
   /** Set TWO_STEP=off to disable e-mailed sign-in codes (emergency switch if mail stops working). */
   get twoStepDisabled() {
     return ['off', 'false', '0', 'no'].includes(env('TWO_STEP').toLowerCase());

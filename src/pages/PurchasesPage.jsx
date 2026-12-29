@@ -1,4 +1,5 @@
 import {
+  CopyIcon,
   DownloadIcon,
   FileTextIcon,
   IndianRupeeIcon,
@@ -6,13 +7,12 @@ import {
   PencilIcon,
   PlusIcon,
   RotateCcwClockIcon,
-  RulerIcon,
   SearchIcon,
   Trash2Icon,
   TrashIcon,
   Undo2Icon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { startVia } from '../components/money.jsx';
 import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
@@ -44,9 +44,11 @@ import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../componen
 import { billName } from '../lib/series.js';
 import { can, canAdd, canAsk, isOwnOnly, seesCost } from '../lib/access.js';
 import { alive, createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
-import { maskId, showPan } from '../lib/kyc.js';
+import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
 import { StagedFiles, filesProblem } from '../components/capture.jsx';
+import { AiMark, ReadWithAi, aiOn, readFile } from '../components/ai.jsx';
+import { BuyRate } from '../components/prices.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { ScanButton } from '../components/scan.jsx';
@@ -60,7 +62,7 @@ import { DocsPanel, KycBadge, useSendFiles } from '../components/documents.jsx';
 import { AddSerialSheet, ChecklistSheet, SerialTag } from '../components/unitExtras.jsx';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { CONDITIONS } from '../lib/constants.js';
-import { TODAY, fmtDate, inr } from '../lib/format.js';
+import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
@@ -175,34 +177,88 @@ function PriceLookup() {
     </Panel>
   );
 }
-/** Shows the allowed buy range for this team; red above max, amber below min. */
-function RangeChip({ range, price, cond }) {
-  if (!range) return <Hint>No price range set for this item ({cond}) in your team.</Hint>;
-  let over = price > range.max;
-  let under = price > 0 && price < range.min;
+/** A seller who sold to us before: ID on file, the last bill, "Repeat last item", and all old bills on a tap. */
+function KnownSeller({ id, onRepeat }) {
+  let { c, S } = useStore();
+  let [all, setAll] = useState(false);
+  let k = c.C(id);
+  let bills = c
+    .purchases()
+    .filter((p) => p.contact === id)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  let last = bills[0];
+  let unit = last && c.U(last.lines.at(-1));
+  // A staff login has only its own bills; of the others' the server tells how many, when and which item, without a price.
+  let total = S.sellerBills?.[id];
+  let others = total && (!last || total.pb !== last.id) ? total : null;
+  let count = total ? total.bills : bills.length;
+  let again = others ? others.last : unit;
+  let photo = c.kycOf(id).length > 0;
   return (
-    <div
-      className={cx(
-        'flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-[12.5px] ring-1',
-        over ? 'bg-neg-soft text-neg ring-neg/30' : under ? 'bg-warn-soft text-warn ring-warn/30' : 'bg-ok-soft text-ok ring-ok/25'
+    <div className="rounded-2xl border border-ok/30 bg-ok-soft/50 p-3">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        {photo ? <Badge tone="ok">ID already on file ✓</Badge> : <Badge tone="warn">{k.idno || k.pan ? 'ID number only, no photo' : 'No ID on file'}</Badge>}
+        {count ? (
+          <button type="button" className="min-h-9 text-left" aria-expanded={all} onClick={() => setAll(!all)}>
+            <b>{count} bill{count === 1 ? '' : 's'}</b>, last on {fmtDate(others ? others.date : last.date)}
+            {again && (
+              <>
+                : {others ? `${again.brand} ${again.model}` : c.uname(unit)}
+                {!others && unit.price != null && <b className="num"> {inr(unit.price)}</b>}
+              </>
+            )}{' '}
+            <span className="font-semibold text-brand underline">{all ? 'Hide' : 'See all'}</span>
+          </button>
+        ) : (
+          <span className="text-muted">No purchase from this person yet</span>
+        )}
+        {again && (
+          <Button size="sm" variant="secondary" icon={CopyIcon} className="ml-auto" onClick={() => onRepeat(again)}>
+            Repeat last item
+          </Button>
+        )}
+      </div>
+      {all && (
+        <ul className="scroll-thin mt-2 max-h-56 divide-y divide-line overflow-y-auto rounded-xl border border-line bg-surface text-[12.5px]">
+          {bills.map((p) => (
+            <li key={p.id} className="flex items-start gap-3 px-3 py-2">
+              <span className="min-w-0 flex-1">
+                <b>{fmtDate(p.date)}</b> <span className="text-muted">{p.id}</span>
+                <span className="block text-muted">{p.lines.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial || ''})`).join(', ')}</span>
+              </span>
+              {p.total != null && <b className="num">{inr(p.total)}</b>}
+            </li>
+          ))}
+          {count > bills.length && (
+            <li className="px-3 py-2 text-muted">
+              {count - bills.length} bill{count - bills.length === 1 ? '' : 's'} by another person
+            </li>
+          )}
+        </ul>
       )}
-    >
-      <RulerIcon className="h-4 w-4" />
-      <b>
-        Allowed {inr(range.min)} – {inr(range.max)}
-      </b>
-      <span className="text-ink/70">{range.cond || 'any condition'}</span>
-      {over && <b>· Above max — reason + admin approval needed</b>}
-      {under && <b>· Below min — check the item</b>}
     </div>
   );
 }
+/** What was changed in the details of a known seller: [[what, saved, typed]] */
+const sellerChanges = (k, v) => {
+  if (!k) return [];
+  let same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  let id = normalizeId(v.idno);
+  let typed = id.pan || id.idno || '';
+  return [
+    ['Name', k.name, v.name],
+    ['Place', k.place, v.place],
+    ...(typed && !same(typed, k.idno) && !same(typed, k.pan) && !/•/.test(typed) ? [['ID number', maskId(k.idno || k.pan) || 'none', maskId(typed)]] : []),
+  ].filter(([what, a, b]) => what === 'ID number' || (!same(a, b) && String(b || '').trim()));
+};
 function PurchaseForm({ open, onClose, onSaved }) {
-  let { S, c: i, act, user, saveNow, toast } = useStore();
+  let { S, c: i, act, user, saveNow, toast, mode } = useStore();
   let [files, setFiles] = useState([]);
   let [kycReason, setKycReason] = useState('');
   let [busy, setBusy] = useState('');
   let [left, setLeft] = useState(null); // files that could not be uploaded: { pb, files }
+  let [ai, setAi] = useState({}); // fields that were filled from a photo: { name: true, 'l0.brand': true }
+  let [askSeller, setAskSeller] = useState(null); // details of a known seller were changed: save them too?
   let s = user.staffId || '';
   let [c, l] = useState(() => ({
     date: TODAY,
@@ -246,7 +302,60 @@ function PurchaseForm({ open, onClose, onSaved }) {
     return rg && +ln.price > rg.max;
   });
   let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase() && !['returned', 'sent_back'].includes(t.status));
-  let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : null;
+  let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : c.seller.use ? S.contacts.find((k) => k.id === c.seller.use) : null;
+  let changes = sellerChanges(known, c.seller);
+  /** An empty line, or a new one: { cat, brand, model, … } goes there. */
+  let fillLine = (list, x) => {
+    let at = list.findIndex((l) => !l.item && !l.brand && !l.model && !l.serial && !l.price);
+    return at < 0 ? [[...list, { ...blankLine(), ...x }], list.length] : [list.map((l, i) => (i === at ? { ...l, ...x } : l)), at];
+  };
+  let repeat = (u) => {
+    let it = i.item(u.item);
+    let x = it && !it.deleted ? { item: it.id, cat: it.cat, brand: it.brand, model: it.model, sku: it.sku } : { item: '', cat: u.cat, brand: u.brand, model: u.model, sku: u.sku || '' };
+    l((t) => ({ ...t, lines: fillLine(t.lines, { ...x, cond: u.cond || 'Used' })[0] }));
+    toast(`${x.brand} ${x.model} is filled. Type the serial number and the price`);
+  };
+  let latest = useRef(c);
+  latest.current = c;
+  /** What a photo says goes into the form: only into empty fields, and each one is marked. */
+  let fillFrom = ({ kind, type, fields: r, by }, file, keep = true) => {
+    let t = latest.current;
+    let mark = {};
+    let old = kind !== 'id' && r.date && daysBetween(r.date, TODAY) > 30; // an older bill shows the price when it was new
+    if (kind === 'id') {
+      let s = { ...t.seller };
+      for (let [k, v] of [['name', r.name], ['place', r.place], ['idno', r.pan || (r.last4 ? `XXXX XXXX ${r.last4}` : '')]]) if (v && !s[k]) (s[k] = v), (mark[k] = true);
+      u({ seller: s });
+    } else {
+      let lines = t.lines;
+      let low = (x) => String(x || '').trim().toLowerCase();
+      for (let x of r.items) {
+        let hit = S.items.find((m) => !m.deleted && low(m.brand) === low(x.brand) && low(m.model) === low(x.model));
+        let price = old ? 0 : x.price || (r.items.length === 1 ? r.amount : 0);
+        // the item was typed already ("Repeat last item"): only its serial number and price are missing
+        let at = lines.findIndex((q) => q.brand && !q.serial && !q.noSerial && low(q.brand) === low(x.brand));
+        let was = lines[at];
+        if (was) lines = lines.map((q, n) => (n === at ? { ...q, serial: x.serial, price: q.price || (price ? String(price) : '') } : q));
+        else [lines, at] = fillLine(lines, { item: hit?.id || '', cat: hit?.cat || x.cat || 'AC', brand: hit?.brand || x.brand, model: hit?.model || x.model, sku: hit?.sku || '', serial: x.serial, price: price ? String(price) : '' });
+        for (let k of ['brand', 'model', 'serial', 'price']) if (lines[at][k] && lines[at][k] !== was?.[k]) mark[`l${at}.${k}`] = true;
+      }
+      u({ lines });
+    }
+    if (keep) setFiles((list) => [...list, { key: Math.random().toString(36).slice(2), type, typeName: '', file, source: null, read: r }]);
+    setAi((a) => ({ ...a, ...mark }));
+    let what = Object.keys(mark).length ? 'Check every field before you save' : 'Nothing new was found for the form';
+    toast(`${by === 'ai' ? 'Read by AI' : 'Read by the simple reader'}. ${what}${old && r.amount ? `. The bill of ${fmtDate(r.date)} says ${inr(r.amount)}, the price when it was new` : ''}`);
+  };
+  let readStaged = async (f) => {
+    let kind = KYC_TYPES.includes(f.type) ? 'id' : 'bill';
+    try {
+      let r = await readFile(kind, f.file, f.type);
+      fillFrom({ kind, type: f.type, ...r }, f.file, false);
+      setFiles((list) => list.map((x) => (x.key === f.key ? { ...x, read: r.fields } : x)));
+    } catch (e) {
+      toast(e.message, 'neg');
+    }
+  };
   let kyc = kycNeed(S, known?.id, f, files);
   let send = useSendFiles();
   /** Files are sent after the bill is safely saved (and has its final number). */
@@ -260,13 +369,18 @@ function PurchaseForm({ open, onClose, onSaved }) {
     toast(`${list.length} file${list.length === 1 ? '' : 's'} saved in Google Drive`);
     return true;
   };
-  let save = async () => {
+  /** update: true = the seller's saved details too, false = only on this bill */
+  let save = async (update) => {
     let wrong = filesProblem(files);
     if (wrong) return toast(wrong, 'neg');
+    if (changes.length && typeof update !== 'boolean') return setAskSeller(changes);
+    setAskSeller(null);
+    let seller = changes.length && !update ? { use: known.id } : c.seller;
+    let sellerAs = changes.length && !update ? { name: c.seller.name, place: c.seller.place || '', ...(changes.some(([w]) => w === 'ID number') ? { idno: c.seller.idno } : {}) } : null;
     let e = '';
     let ok = act(
       (t) => {
-        e = createPurchase(t, { ...c, noPhone: !!c.seller.noPhone, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
+        e = createPurchase(t, { ...c, seller, sellerAs, noPhone: !!c.seller.noPhone && !seller.use, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
         let pb = t.purchases.find((x) => x.id === e);
         if (pb.range?.status === 'pending') {
           requestChange(
@@ -315,7 +429,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={left ? async () => (await sendFiles(left.pb, left.files)) && (onSaved?.(left.pb), onClose()) : save} disabled={!!busy}>
+          <Button onClick={left ? async () => (await sendFiles(left.pb, left.files)) && (onSaved?.(left.pb), onClose()) : () => save()} disabled={!!busy}>
             {busy || (left ? 'Send the files again' : 'Save bill')}
           </Button>
         </>
@@ -335,27 +449,28 @@ function PurchaseForm({ open, onClose, onSaved }) {
         </div>
       )}
       <div className={cx('flex flex-col gap-6', left && 'pointer-events-none opacity-50')}>
+        <ReadWithAi kinds={['bill', 'id']} onRead={fillFrom} />
         <section>
           <StepRow n={1}>Seller</StepRow>
           <ContactPicker
             noPhone
             kind="seller"
+            ai={ai}
             value={c.seller}
             onChange={(e) =>
               u({
                 seller: e,
               })
             }
-          />
+          >
+            {known && <KnownSeller key={known.id} id={known.id} onRepeat={repeat} />}
+          </ContactPicker>
         </section>
         <section>
           <StepRow n={2}>Bill details</StepRow>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <EntryDate value={c.date} onChange={(date) => u({ date })} />
             <WhoField label="Bought by" required hint="Counts in their target" value={c.staff} onChange={(staff) => u({ staff })} />
-            <Field label="Team" hint="Its price list is checked below">
-              <Input readOnly value={teamsOf(S.settings).find((t) => t.id === team)?.name || 'No team — no price check'} />
-            </Field>
           </div>
         </section>
         <PriceLookup />
@@ -456,7 +571,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                             options={CATEGORIES.map((e) => [e.key, e.label])}
                           />
                         </Field>
-                        <Field label="Brand" className="md:col-span-2">
+                        <Field label="Brand" mark={<AiMark on={ai[`l${t}.brand`]} />} className="md:col-span-2">
                           <Input
                             value={e.brand}
                             onChange={(e) =>
@@ -467,7 +582,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                             placeholder="Daikin"
                           />
                         </Field>
-                        <Field label="Model / spec" className="col-span-2 md:col-span-2">
+                        <Field label="Model / spec" mark={<AiMark on={ai[`l${t}.model`]} />} className="col-span-2 md:col-span-2">
                           <Input
                             value={e.model}
                             onChange={(e) =>
@@ -507,7 +622,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         options={CONDITIONS}
                       />
                     </Field>
-                    <Field label="Agreed price" className="md:col-span-1">
+                    <Field label="Agreed price" mark={<AiMark on={ai[`l${t}.price`]} />} className="md:col-span-1">
                       <Input
                         type="number"
                         inputMode="decimal"
@@ -522,7 +637,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     </Field>
                     {e.item && (
                       <div className="col-span-2 md:col-span-6">
-                        <RangeChip range={rangeOf(e)} price={+e.price} cond={e.cond} />
+                        <BuyRate range={rangeOf(e)} price={+e.price} />
                       </div>
                     )}
                     {e.item && (
@@ -532,7 +647,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     )}
                     <div className="col-span-2 flex flex-col gap-2 md:col-span-6">
                       {!e.noSerial && (
-                        <Field label={a.serialLabel} required error={l ? 'Already in the system — duplicate refused' : ''}>
+                        <Field label={a.serialLabel} mark={<AiMark on={ai[`l${t}.serial`]} />} required error={l ? 'Already in the system — duplicate refused' : ''}>
                           <div className="flex gap-2">
                             <Input value={e.serial} onChange={(e) => d(t, { serial: e.target.value.toUpperCase() })} placeholder={a.serialLabel === 'IMEI' ? '15-digit IMEI' : 'Serial number'} className={cx('min-w-0 flex-1 font-mono', l && '!border-neg')} />
                             <ScanButton onRead={(v) => d(t, { serial: v.toUpperCase() })} className="shrink-0" />
@@ -603,7 +718,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
             {f > 0 && seesCost(user) && <FundField value={c.fund} onChange={(fund) => u({ fund })} total={f} />}
             <RemarksField remark={c.remark} remarkPrint={c.remarkPrint} onChange={u} />
             {overAny && (
-              <Field label="Why above the price range?" required className="sm:col-span-2" hint="Hawas or Rifan approves it; it shows in the bought-above-range report">
+              <Field label="Why more than the buying rate?" required className="sm:col-span-2" hint="Hawas or Rifan approves it. It is listed under Prices, Bought for more">
                 <Input value={c.rangeReason} onChange={(e) => u({ rangeReason: e.target.value })} placeholder="Customer would not sell lower; box + bill included" />
               </Field>
             )}
@@ -611,7 +726,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
         </section>
         <section>
           <StepRow n={5}>Documents</StepRow>
-          <StagedFiles value={files} onChange={setFiles} kycOnFile={!!known && i.kycOf(known.id).length > 0} />
+          <StagedFiles value={files} onChange={setFiles} kycOnFile={!!known && i.kycOf(known.id).length > 0} onRead={aiOn(S.settings, mode) ? readStaged : undefined} />
           {kyc.need && f > 0 && (
             <div className="mt-3 rounded-2xl border border-warn/40 bg-warn-soft p-3">
               <Field label="Seller ID (Aadhaar / PAN photo) is missing. Write why, e.g. customer will send it by WhatsApp." required={!isApprover(user)} hint={isApprover(user) ? 'An admin may leave it empty. The purchase goes to the list “Purchases without seller ID”.' : `Needed${kyc.above > 0 ? ` above ${inr(kyc.above)}` : ''}, or add the photo above. The purchase goes to the list “Purchases without seller ID”.`}>
@@ -621,6 +736,25 @@ function PurchaseForm({ open, onClose, onSaved }) {
           )}
         </section>
       </div>
+      {askSeller && (
+        <Sheet
+          open
+          onClose={() => setAskSeller(null)}
+          title="Update this seller’s saved details too?"
+          footer={
+            <>
+              <Button variant="secondary" className="flex-1" onClick={() => save(false)}>
+                No, only this bill
+              </Button>
+              <Button className="flex-1" onClick={() => save(true)}>
+                Yes, update
+              </Button>
+            </>
+          }
+        >
+          <DefList rows={askSeller.map(([what, was, now]) => [what, `${was || 'nothing'} → ${now}`])} />
+        </Sheet>
+      )}
     </Modal>
   );
 }

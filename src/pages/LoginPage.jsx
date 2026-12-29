@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Logo, cx } from '../components/ui.jsx';
-import { ROLES } from '../lib/access.js';
+import { ROLES, passwordProblem } from '../lib/access.js';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 
@@ -286,9 +286,90 @@ function Recover({ onBack }) {
   );
 }
 
-export function LoginPage() {
+/** The secret of a first-login link. It stands behind the # of the address, so it is never sent to a server log. */
+const welcomeToken = () => (window.location.hash.match(/^#welcome=([\w.-]+)$/) || [])[1] || '';
+export const isWelcome = () => !!welcomeToken();
+
+/** First login: the person chooses the own password. */
+export function WelcomePage({ onDone }) {
+  const [token] = useState(welcomeToken);
+  const [who, setWho] = useState(null);
+  const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState('');
+  const [bad, setBad] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.welcome(token).then(setWho, (e) => setBad(e.message));
+  }, [token]);
+  const leave = (name = '') => {
+    window.history.replaceState(null, '', '/');
+    onDone(name);
+  };
+  const save = async (e) => {
+    e.preventDefault();
+    const wrong = passwordProblem(password) || (password !== again ? 'The two passwords are not the same' : '');
+    if (wrong) return setError(wrong);
+    setBusy(true);
+    setError('');
+    try {
+      const r = await api.welcome(token, password);
+      leave(r.username);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+  if (bad)
+    return (
+      <AuthShell>
+        <h2 className="text-[26px] font-bold">This link does not work any more</h2>
+        <p className="mt-2 text-[14px] text-muted">{bad}</p>
+        <Button size="lg" className="mt-6 w-full" onClick={() => leave()}>
+          Go to sign in
+        </Button>
+      </AuthShell>
+    );
+  if (!who) return <AuthShell>{<p className="text-[14px] text-muted">Opening…</p>}</AuthShell>;
+  return (
+    <AuthShell>
+      <form className="animate-fade-up" onSubmit={save}>
+        <h2 className="text-[28px] font-bold">Welcome, {who.name}</h2>
+        <p className="mt-1 text-[14px] text-muted">
+          Your user name is <b className="text-ink">{who.username}</b>. Choose your own password. Nobody else sees it.
+        </p>
+        <input type="text" name="username" autoComplete="username" value={who.username} readOnly hidden />
+        <div className="mt-6 flex flex-col gap-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12.5px] font-semibold">New password</span>
+            <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+            <span className="text-[12px] text-muted">At least 8 characters, letters and numbers</span>
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12.5px] font-semibold">The same password again</span>
+            <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+          </label>
+          <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
+            <input type="checkbox" className="h-5 w-5" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the password
+          </label>
+          {error && (
+            <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
+              {error}
+            </p>
+          )}
+          <Button type="submit" size="lg" disabled={busy || !password} className="w-full">
+            {busy ? 'Saving…' : 'Save my password'}
+          </Button>
+        </div>
+      </form>
+    </AuthShell>
+  );
+}
+
+export function LoginPage({ name = '' }) {
   const { login, startSession, S } = useStore();
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(name);
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
@@ -334,7 +415,7 @@ export function LoginPage() {
         >
           <h2 className="text-[28px] font-bold">Welcome back</h2>
           <p className="mt-1 text-[14px] text-muted">
-            Sign in to {S.settings.brand || 'Marcx'} ERP with your username, email or mobile.
+            {name ? 'Your password is saved. Sign in with it now.' : `Sign in to ${S.settings.brand || 'Marcx'} ERP with your username, email or mobile.`}
           </p>
           <div className="mt-7 flex flex-col gap-4">
             <label className="flex flex-col gap-1.5">

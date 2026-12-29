@@ -1,19 +1,22 @@
 import {
   CheckIcon,
+  CopyIcon,
   EyeIcon,
   KeyRoundIcon,
   MinusIcon,
   PencilIcon,
   PowerIcon,
+  QrCodeIcon,
   TrashIcon,
   Undo2Icon,
   UserPlusIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Avatar,
   Badge,
   Button,
+  Callout,
   Card,
   DataTable,
   Field,
@@ -23,10 +26,13 @@ import {
   PageHeader,
   PromptDialog,
   Select,
+  Sheet,
+  Toggle,
   cx,
 } from '../components/ui.jsx';
 import { ADD_AREAS, AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, roleAdds, teamsOf } from '../lib/access.js';
-import { deleteRecord, restoreRecord, saveUser, toggleUser } from '../lib/actions.js';
+import { deleteRecord, makeStaffLogins, restoreRecord, saveUser, toggleUser } from '../lib/actions.js';
+import { api } from '../sync/client.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
 function UserForm({ user, onClose }) {
@@ -50,6 +56,7 @@ function UserForm({ user, onClose }) {
   );
   let [s, c] = useState('');
   let [l, u] = useState('');
+  let [own, setOwn] = useState(!user); // a new person chooses the password himself
   let d = (e) =>
     o((t) => ({
       ...t,
@@ -69,7 +76,7 @@ function UserForm({ user, onClose }) {
           <Button
             onClick={async () => {
               u('');
-              if (!user || s) {
+              if ((!user && !own) || s) {
                 let e = passwordProblem(s);
                 if (e) {
                   return u(`Password: ${e}`);
@@ -78,13 +85,13 @@ function UserForm({ user, onClose }) {
               let n = s ? await hashPassword(s) : '';
               if (
                 act(
-                  (e) => saveUser(e, a, n, i.id),
+                  (e) => saveUser(e, { ...a, ownPassword: !user && own }, n, i.id),
                   {
                     action: user ? 'Edited user' : 'Created user',
                     ref: a.username,
                     detail: ROLES[a.role].label,
                   },
-                  user ? 'User updated' : 'User created — they can sign in now'
+                  user ? 'User updated' : own ? 'User created. Press “First login” and let the person scan the code' : 'User created — they can sign in now'
                 )
               ) {
                 onClose();
@@ -181,7 +188,7 @@ function UserForm({ user, onClose }) {
           </div>
         </Field>
         {['staff', 'ops', 'admin', 'owner'].includes(a.role) && (
-          <Field label="Team" hint={a.role === 'staff' ? 'They see only this team’s purchase price list' : 'Optional — for reports by team'}>
+          <Field label="Team" hint={a.role === 'staff' ? 'For reports by team' : 'Optional — for reports by team'}>
             <Select
               value={a.team || ''}
               onChange={(e) => d({ team: e.target.value })}
@@ -225,7 +232,11 @@ function UserForm({ user, onClose }) {
             />
           </Field>
         )}
-        <Field
+        {!['investor', 'owner', 'admin'].includes(a.role) && i.role === 'owner' && (
+          <Toggle checked={!!a.wholesale} onChange={(v) => d({ wholesale: v })} label="Can see wholesale price" hint="Off: only the retail price, everywhere. Prices are changed by Hawas only." />
+        )}
+        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They choose the password themselves" hint="You give them a first-login link. Nobody else knows the password." />}
+        {(user || !own) && <Field
           label={user ? 'New password (leave empty to keep)' : 'Password'}
           required={!user}
           hint="At least 8 characters with letters and numbers"
@@ -238,7 +249,7 @@ function UserForm({ user, onClose }) {
             autoComplete="new-password"
             placeholder={user ? '••••••••' : 'At least 8, letters + numbers'}
           />
-        </Field>
+        </Field>}
       </div>
     </Modal>
   );
@@ -295,11 +306,49 @@ function RoleMatrix() {
     </div>
   );
 }
+/** The first-login link of one person: a QR code to scan with their own phone, or a link to copy. No password is sent to anybody. */
+function InviteSheet({ user: who, onClose }) {
+  let { toast, saveNow, syncNow } = useStore();
+  let [link, setLink] = useState(null);
+  let [qr, setQr] = useState('');
+  useEffect(() => {
+    let on = true;
+    (async () => {
+      let saved = await saveNow();
+      if (saved.error) throw new Error(saved.error);
+      let r = await api.invite(who.id);
+      let QR = (await import('qrcode')).default;
+      let img = await QR.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' });
+      if (on) (setLink(r), setQr(img), syncNow());
+    })().catch((e) => (toast(e.message, 'neg'), onClose()));
+    return () => (on = false);
+  }, [who.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Sheet open onClose={onClose} title={`First login of ${who.name}`} footer={<Button onClick={onClose}>Done</Button>}>
+      <div className="grid gap-3 text-[13.5px]">
+        <p>
+          User name: <b className="font-mono">{who.username}</b>
+        </p>
+        <p>{who.name} scans this with their own phone and chooses a password. It works once, for 7 days.</p>
+        {qr ? <img src={qr} alt={`QR code for the first login of ${who.name}`} className="mx-auto w-60 rounded-2xl border border-line" /> : <Hint>Making the link…</Hint>}
+        {link && (
+          <Button variant="secondary" icon={CopyIcon} onClick={() => navigator.clipboard.writeText(link.url).then(() => toast('Link copied. Give it only to this person'))}>
+            Copy the link
+          </Button>
+        )}
+        <Hint>Whoever opens the link first gets this login, so show it only to {who.name}. If it was used by somebody else, make a new one here; the old one stops.</Hint>
+      </div>
+    </Sheet>
+  );
+}
+
 export function UsersPage() {
-  let { S, act, user } = useStore();
+  let { S, act, user, mode } = useStore();
   let [r, i] = useState(undefined);
   let [a, o] = useState(null);
   let [removing, setRemoving] = useState(null);
+  let [invite, setInvite] = useState(null);
+  let missing = S.staff.filter((x) => !x.office && !x.left && !S.users.some((u) => u.staffId === x.id && !u.deleted));
   let s = can(user, 'users', 'full');
   let gone = S.users.filter((e) => e.deleted);
   let live = S.users.filter((e) => !e.deleted);
@@ -332,6 +381,19 @@ export function UsersPage() {
           </div>
         ))}
       </div>
+      {s && missing.length > 0 && (
+        <Callout
+          tone="warn"
+          title={`${missing.map((x) => x.name).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no login yet`}
+          action={
+            <Button size="sm" onClick={() => act((t) => makeStaffLogins(t, missing.map((x) => x.id), user.id), { action: 'Created user', ref: missing.map((x) => x.name).join(', '), detail: 'Staff, password by themselves' }, 'Logins made. Now give each one the first-login link')}>
+              Make {missing.length === 1 ? 'the login' : `${missing.length} logins`}
+            </Button>
+          }
+        >
+          Role “Staff”. Each one chooses the own password with a first-login link.
+        </Callout>
+      )}
       <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>
         <DataTable
             exportName="users"
@@ -386,10 +448,17 @@ export function UsersPage() {
               ),
             },
             {
+              key: 'w',
+              label: 'Wholesale price',
+              render: (e) => (['owner', 'admin'].includes(e.role) ? 'sees it' : e.role === 'investor' ? '—' : e.wholesale ? <Badge tone="info">sees it</Badge> : <span className="text-muted">no</span>),
+            },
+            {
               key: 's',
               label: 'Status',
               render: (e) =>
-                e.active ? (
+                e.active && e.firstLogin ? (
+                  <Badge tone="warn">No password yet</Badge>
+                ) : e.active ? (
                   <Badge tone="ok" dot>
                     Active
                   </Badge>
@@ -411,6 +480,11 @@ export function UsersPage() {
                       aria-label="Edit"
                       onClick={() => i(e)}
                     />
+                    {mode === 'server' && e.id !== user.id && (
+                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={QrCodeIcon} aria-label={`First-login link of ${e.name}`} onClick={() => setInvite(e)}>
+                        {e.firstLogin ? 'First login' : ''}
+                      </Button>
+                    )}
                     <Button
                       size="icon-sm"
                       variant="ghost"
@@ -482,6 +556,7 @@ export function UsersPage() {
         <RoleMatrix />
       </Card>
       {r !== undefined && <UserForm user={r} onClose={() => i(undefined)} />}
+      {invite && <InviteSheet user={invite} onClose={() => setInvite(null)} />}
       <PromptDialog
         open={!!a}
         onClose={() => o(null)}

@@ -9,6 +9,7 @@ import { sheetsWorkbook } from './excel.js';
 import { reportFolder, rulesOf } from './layout.js';
 import { mailReport } from './notify.js';
 import { reportPdf } from './pdf.js';
+import { sendReportNote } from './whatsapp.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const readSystem = async (r) => (await r.storage.read('system')) || {};
@@ -63,6 +64,7 @@ export async function saveMonthReport(r, period, { by = 'System', url = '' } = {
     s.reports = [next, ...(s.reports || []).filter((x) => x.period !== period)].sort((a, b) => b.period.localeCompare(a.period)).slice(0, 240);
   });
   if (state) await mailReport(r, state, { ok: entry.ok, name: entry.name, links: [...(entry.folder ? [{ name: 'Folder in Google Drive', link: entry.folder }] : []), ...entry.files], error: entry.error, url }).catch((e) => console.error('[mail]', e.message));
+  if (state && entry.ok) await sendReportNote(r, state, period, entry.name).catch((e) => console.error('[whatsapp]', e.message));
   return entry;
 }
 export async function listReports(r) {

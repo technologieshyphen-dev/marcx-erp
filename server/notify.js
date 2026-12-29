@@ -3,6 +3,7 @@
 //   · proof to a partner or investor: money put in, taken out, profit written to the account, profit paid
 import crypto from 'node:crypto';
 import { changeLines, decideChange } from '../src/lib/approvals.js';
+import { ENTRIES } from '../src/lib/live.js';
 import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { createEngine } from '../src/lib/engine.js';
 import { fmtDate, fmtDateTime, inr } from '../src/lib/format.js';
@@ -131,14 +132,29 @@ export async function mailRequests(r, origin, asked) {
   return to.map(maskEmail);
 }
 
-/** Decides one request on the newest book. All or nothing: if it is no longer possible, nothing changes. */
+/** Decides one request on the newest book. All or nothing: if it is no longer possible, nothing changes.
+ *  → `made`: the bills and receipts that exist now because of it (for the automatic WhatsApp messages). */
 export function decideOne(s, { id, approve, comment }, user) {
   const copy = structuredClone(s);
   const c = (copy.changes || []).find((x) => x.id === id);
   const ref = decideChange(copy, { id, approve, comment }, user);
+  const made = [];
+  for (const [collection] of Object.entries(ENTRIES)) {
+    const old = new Map((s[collection] || []).map((x) => [x.id, x]));
+    for (const x of copy[collection] || []) {
+      const was = old.get(x.id);
+      if (was) {
+        if (was.range?.status === 'pending' && x.range?.status === 'approved') made.push({ op: 'create', collection, id: x.id });
+        continue;
+      }
+      // the person who asked entered it; the approval is in the audit log
+      if (!x.enteredBy && c?.by) Object.assign(x, { enteredBy: c.by, enteredAt: new Date().toISOString() });
+      made.push({ op: 'create', collection, id: x.id });
+    }
+  }
   copy.audit.unshift({ id: `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date().toISOString(), user: user.name, action: `${approve ? 'Approved' : 'Rejected'} · ${c.label}`, ref, detail: [c.byName && `asked by ${c.byName}`, c.reason, ...(c.action === 'deleteMany' ? [c.summary] : changeLines(c, s).map((l) => `${l.field}: ${l.was} → ${l.now}`)), comment].filter(Boolean).join(' · ').slice(0, 1500) });
   for (const k of Object.keys(copy)) s[k] = copy[k];
-  return { id, ok: true, ref };
+  return { id, ok: true, ref, made };
 }
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>
@@ -166,7 +182,7 @@ export async function decidePage(r, token, a) {
     ),
   };
 }
-export async function decideByMail(r, token, body) {
+export async function decideByMail(r, token, body, after) {
   const t = readData(token);
   if (t?.typ !== 'decide') return { status: 410, html: page('Link expired', '<h1>This link has expired</h1><p>Open MARCX ERP → Approvals, or ask for the change again.</p>') };
   const approve = body.a === 'approve';
@@ -178,6 +194,7 @@ export async function decideByMail(r, token, body) {
       if (!c || c.status !== 'pending') throw new Error('This request is decided already');
       return { ...decideOne(s, { id: t.c, approve, comment }, { id: 'mail', name: 'E-mail approval', role: 'owner' }), label: c.label };
     });
+    after?.(out.made);
     return { html: page('Done', `<h1>${approve ? 'Approved' : 'Rejected'}</h1><p>${esc(out.label)}${out.ref ? ` · ${esc(out.ref)}` : ''}. ${approve ? 'The change is in the books now.' : 'The entry stays as it was.'} You can close this page.</p>`) };
   } catch (e) {
     return { status: 409, html: page('Not possible', `<h1>This was not possible</h1><p class="err">${esc(e.message)}</p><p>Nothing was changed.</p>`) };

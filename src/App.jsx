@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { CircleCheckIcon, LockIcon, TriangleAlertIcon } from 'lucide-react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { AppLayout } from './components/layout.jsx';
@@ -29,7 +30,7 @@ import { HomePage } from './pages/HomePage.jsx';
 import { HrPage } from './pages/HrPage.jsx';
 import { InvestorsPage } from './pages/InvestorsPage.jsx';
 import { ItemsPage } from './pages/ItemsPage.jsx';
-import { LoginPage } from './pages/LoginPage.jsx';
+import { LoginPage, WelcomePage, isWelcome } from './pages/LoginPage.jsx';
 import { PaymentsPage } from './pages/PaymentsPage.jsx';
 import { PayrollPage } from './pages/PayrollPage.jsx';
 import { PurchasesPage } from './pages/PurchasesPage.jsx';
@@ -140,6 +141,8 @@ function Splash() {
 }
 function AppRoutes() {
   let { user, ready, mode, needsSetup } = useStore();
+  let [welcome, setWelcome] = useState(isWelcome);
+  let [name, setName] = useState('');
   if (!ready) return <Splash />;
   if (mode === 'unconfigured') return <StorageMissingPage />;
   if (needsSetup)
@@ -149,6 +152,7 @@ function AppRoutes() {
         <Toasts />
       </>
     );
+  if (welcome && mode === 'server') return <WelcomePage onDone={(n) => (setName(n), setWelcome(false))} />;
   return user ? (
     <AppLayout>
       <Routes>
@@ -170,7 +174,7 @@ function AppRoutes() {
     </AppLayout>
   ) : (
     <>
-      <LoginPage />
+      <LoginPage name={name} />
       <Toasts />
     </>
   );

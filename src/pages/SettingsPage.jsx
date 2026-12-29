@@ -33,7 +33,9 @@ import { StartRealCard } from '../components/realStart.jsx';
 import { MoneyAccountsCard } from '../components/money.jsx';
 import { ResetDemoCard } from '../components/remove.jsx';
 import { StorageCard } from '../components/storage.jsx';
-import { STATE_CODES, TODAY, fmtDate } from '../lib/format.js';
+import { AiCard } from '../components/ai.jsx';
+import { WhatsAppCard } from '../components/whatsapp.jsx';
+import { STATE_CODES, TODAY, fmtDate, isDemoPhone } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
@@ -92,6 +94,7 @@ export function SettingsPage() {
           </Card>,
     ] },
     { id: 'attendance', label: 'Staff & leave', cards: [<OfficeTimesCard key="office" />, <HolidayCard key="hol" />, <VisibilityCard key="see" />] },
+    { id: 'smart', label: 'AI & WhatsApp', wide: true, show: admin, cards: [<AiCard key="ai2" />, <WhatsAppCard key="wa" />] },
     { id: 'accounts', label: 'Money accounts', wide: true, cards: [<MoneyAccountsCard key="money" />] },
     { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
     { id: 'company', label: 'Company', cards: [
@@ -99,7 +102,7 @@ export function SettingsPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             {l('company', 'Legal name')}
             {l('brand', 'Brand / short name')}
-            {l('phone', 'Phone')}
+            {l('phone', 'Phone', isDemoPhone(i.phone) ? 'This is the number of the demo. It is not printed; enter the real one' : '')}
             {l('cin', 'CIN')}
             <div className="sm:col-span-2">{l('address', 'Address')}</div>
             <Field label="GST number of the company" required hint={i.gstin ? 'Printed on every bill' : 'Needed before the first GST bill'}>

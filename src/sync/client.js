@@ -28,7 +28,7 @@ export const tokenStore = {
 /** Set by the store: saves a change that is still waiting for “Undo” before the server is asked for anything else. */
 let settle = null;
 export const setSettle = (fn) => (settle = fn);
-const QUIET = /^\/(sync|revision|data|health|auth|system|ocr|files|storage)/;
+const QUIET = /^\/(sync|revision|data|health|auth|system|ocr|ai|files|storage)/;
 
 async function request(method, path, { body, token = tokenStore.get(), timeout = 45000 } = {}) {
   if (!QUIET.test(path)) await settle?.();
@@ -92,6 +92,8 @@ export async function fetchMoneySheet(link) {
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
+  invite: (id) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: {}, timeout: 60000 }),
+  welcome: (token, password) => request('POST', '/auth/invite', { body: { token, ...(password !== undefined ? { password } : {}) }, token: '', timeout: 60000 }),
   people: () => request('GET', '/auth/people', { token: '', timeout: 20000 }),
   recover: (payload) => request('POST', '/auth/recover', { body: payload, token: '' }),
   verify: (challenge, code) => request('POST', '/auth/verify', { body: { challenge, code }, token: '' }),
@@ -112,6 +114,7 @@ export const api = {
   /** The same screenshot read by Google Drive. It must never hold up the form, so it gets 14 seconds. */
   ocr: async (blob) => request('POST', '/ocr', { body: { data: await toBase64(blob) }, timeout: 14000 }),
   docType: (id, payload) => request('POST', `/documents/${encodeURIComponent(id)}/type`, { body: payload, timeout: 60000 }),
+  docEdit: (id, payload) => request('POST', `/documents/${encodeURIComponent(id)}/edit`, { body: payload, timeout: 60000 }),
   attendance: (action) => request('POST', '/attendance', { body: { action }, timeout: 40000 }),
   saveOpening: (payload) => request('POST', '/opening', { body: payload, timeout: 90000 }),
   live: (payload) => request('POST', '/live', { body: payload, timeout: 110000 }),
@@ -122,6 +125,12 @@ export const api = {
   restoreBin: (id) => request('POST', `/bin/${encodeURIComponent(id)}/restore`, { body: {}, timeout: 90000 }),
   decide: (payload) => request('POST', '/changes/decide', { body: payload, timeout: 90000 }),
   reset: (payload) => request('POST', '/reset', { body: payload, timeout: 110000 }),
+  readPhoto: async (payload, blob) => request('POST', '/ai/read', { body: { ...payload, data: await toBase64(blob) }, timeout: 58000 }),
+  aiStatus: () => request('GET', '/ai/status', { timeout: 30000 }),
+  whatsapp: () => request('GET', '/whatsapp', { timeout: 40000 }),
+  whatsappDo: (payload) => request('POST', '/whatsapp', { body: payload, timeout: 60000 }),
+  priceSheet: () => request('GET', '/prices/sheet', { timeout: 30000 }),
+  priceSheetDo: (payload) => request('POST', '/prices/sheet', { body: payload, timeout: 90000 }),
   sharePdf: (payload) => request('POST', '/pdf/share', { body: payload }),
   shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),

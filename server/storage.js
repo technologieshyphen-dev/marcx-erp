@@ -16,6 +16,7 @@ export const assertDocName = (name) => {
 };
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 140);
 const KINDS = { backup: BACKUPS, export: EXPORTS };
+const SHEET = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const MIME = { png: 'image/png', pdf: 'application/pdf', webp: 'image/webp', jpg: 'image/jpeg', zip: 'application/zip', json: 'application/json', csv: 'text/csv', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 const mimeOf = (name) => MIME[String(name).split('.').pop().toLowerCase()] || 'application/octet-stream';
@@ -217,6 +218,22 @@ export class DriveStorage {
     }
     this.#binary.set(cacheKey, f.id);
     return { id: f.id, link: f.webViewLink || '' };
+  }
+  // ---- a real Google Sheet, written and read as Excel (needs nothing but the Drive permission the app has) ----
+  async makeSheet(name, buffer) {
+    const f = await drive.createFile({ name, parent: (await this.folder()).id, content: buffer, mimeType: 'application/vnd.google-apps.spreadsheet', contentType: SHEET, appProperties: { marcxKey: 'price-sheet' } });
+    return this.sheetInfo(f.id);
+  }
+  async sheetInfo(id) {
+    const f = await drive.getFile(id);
+    return { id, link: f.webViewLink || `https://docs.google.com/spreadsheets/d/${id}/edit`, changed: f.modifiedTime || '', trashed: !!f.trashed };
+  }
+  async readSheet(id) {
+    return drive.exportFile(id, SHEET);
+  }
+  async writeSheet(id, buffer) {
+    const f = await drive.updateFile(id, buffer, SHEET);
+    return { changed: f.modifiedTime || '' };
   }
   /** The text in a picture, read by Google Drive. */
   async readPicture(buffer, mime) {
@@ -468,6 +485,21 @@ class FileStorage {
     }
   }
   async moveTo() {}
+  async makeSheet(name, buffer) {
+    const f = await this.saveTo([], { name: `${name}.xlsx`, content: buffer });
+    return this.sheetInfo(f.id);
+  }
+  async sheetInfo(id) {
+    const st = await fs.stat(this.#byId(id));
+    return { id, link: `file:${id}`, changed: st.mtime.toISOString(), trashed: false };
+  }
+  async readSheet(id) {
+    return fs.readFile(this.#byId(id));
+  }
+  async writeSheet(id, buffer) {
+    await fs.writeFile(this.#byId(id), buffer);
+    return { changed: (await this.sheetInfo(id)).changed };
+  }
   async trash(id) {
     const full = this.#byId(id);
     if (full) await fs.rm(full, { force: true });

@@ -12,10 +12,11 @@ import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
 import { can, isAdmin } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
+import { BUILD } from '../src/lib/build.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { mcpRoutes } from './mcp.js';
-import { canSeePurchase, canUseDeal, visibleDocs } from './policy.js';
-import { SHAREABLE_DOCS, changeDocType, docParty } from '../src/lib/actions.js';
+import { canSeePurchase, canUseDeal, redactFor, visibleDocs } from './policy.js';
+import { SHAREABLE_DOCS, changeDocType, docLabel, docParty, renameDocument, replaceDocument } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
@@ -33,6 +34,9 @@ import { approvalMails, isLive } from '../src/lib/live.js';
 import { applyOpening, openingTotals } from '../src/lib/opening.js';
 import { startSaleSeries } from '../src/lib/series.js';
 import { decideByMail, decideOne, decidePage, mailPeople, mailRequests } from './notify.js';
+import * as wa from './whatsapp.js';
+import { aiStatus, aiToken, readPhoto } from './ai.js';
+import { kickPriceSync, makePriceSheet, sheetStatus, syncPrices, unlinkPriceSheet } from './pricesheet.js';
 import { listReports, makeReport, reportIfDue, saveMonthReport } from './reports.js';
 import { chosenReports } from '../src/lib/monthreport.js';
 
@@ -95,7 +99,9 @@ let lastExcelKick = 0;
 function scheduleExcel(r, changed = null, ops = []) {
   // proof mails to partners and investors go out whatever the way the entry was made
   if (ops?.some((o) => o.collection === 'capital')) later(mailPeople(r, ops), '[mail]');
-  if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes', 'mails', 'attendance'].includes(c))) return Promise.resolve();
+  if (ops?.length) later(wa.onSaved(r, ops), '[whatsapp]');
+  if (changed?.some((c) => ['priceList', 'items'].includes(c))) later(kickPriceSync(r, { now: true }), '[prices]');
+  if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes', 'mails', 'attendance', 'waLog'].includes(c))) return Promise.resolve();
   const job = (async () => {
     const { state, rev } = await r.loadState();
     // An ID file that an admin removed goes to the Drive bin too (bills and photos stay in their folder).
@@ -133,7 +139,7 @@ async function currentUser(req, r) {
   return user;
 }
 
-const publicUser = ({ pass, ...u }) => u;
+const publicUser = ({ pass, invite, ...u }) => u;
 
 function stamp(name, ext) {
   return `MARCX-${name}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
@@ -185,6 +191,7 @@ async function checkLogin(r, login, password) {
   );
   if (!user) throw httpError(401, 'No user with that username, email or mobile');
   if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
+  if (!user.pass) throw httpError(403, 'This login has no password yet. Open the first-login link that Hawas gives you, and choose your own password there.');
   // Too many wrong passwords lock the login for a while (stops password guessing).
   const auth = (await r.storage.read('auth')) || { challenges: {} };
   const fail = auth.fails?.[user.id];
@@ -272,7 +279,7 @@ const originOf = (req) => `${String(req.headers['x-forwarded-proto'] || (req.soc
 async function makePdf(state, user, kind, id, from, to) {
   // Purchase papers: whoever may see that purchase (staff: their own team), so the buyer can send the voucher himself.
   const paid = kind === 'payment' ? (state.pay || []).find((p) => p.id === id) : null;
-  const ofPurchase = ['purchase', 'checklist'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
+  const ofPurchase = ['purchase', 'checklist', 'cover'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
   } else if (kind !== 'payslip' && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
@@ -447,6 +454,7 @@ const routes = [
       email = JSON.parse(Buffer.from(String(tokens.id_token || '').split('.')[1] || '', 'base64url').toString('utf8')).email || '';
     } catch {}
     await writeVault({
+      ...(vault.wa ? { wa: vault.wa } : {}), // the WhatsApp connection lives in the same vault
       previous: vault.active ? { email: vault.active.email, connectedAt: vault.active.connectedAt } : undefined,
       active: { clientId: p.clientId, clientSecret: p.clientSecret, refreshToken: tokens.refresh_token, email, scope, connectedAt: new Date().toISOString() },
     });
@@ -540,6 +548,47 @@ const routes = [
     return { people };
   }],
 
+  // ---- first login: the person chooses the password himself. The link works once, for 7 days, and nobody else learns the password ----
+  ['POST', '/users/:id/invite', async ({ req, params }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!isAdmin(user)) throw httpError(403, 'Only an admin can make a first-login link');
+    const target = (await r.users()).find((u) => u.id === params.id && !u.deleted);
+    if (!target) throw httpError(404, 'Login not found');
+    if (user.role !== 'owner' && ['owner', 'admin'].includes(target.role)) throw httpError(403, 'Only the super admin can do this for an owner / admin login');
+    const key = crypto.randomBytes(18).toString('base64url');
+    const until = new Date(Date.now() + 7 * 864e5).toISOString();
+    await r.mutate(user.name, (s) => {
+      s.users.find((u) => u.id === target.id).invite = { hash: sha(key), until, by: user.name };
+      s.audit.unshift(logLine(user, 'Made a first-login link', target.username, 'Works once, for 7 days'));
+    });
+    return { url: `${originOf(req)}/#welcome=${target.id}.${key}`, until, username: target.username };
+  }],
+  ['POST', '/auth/invite', async ({ body }) => {
+    const r = await repo();
+    const [id, key] = String(body.token || '').split('.');
+    const target = (await r.users()).find((u) => u.id === id && !u.deleted);
+    const ok = target?.active && target.invite && target.invite.until > new Date().toISOString() && safeEqual(sha(String(key || '')), target.invite.hash);
+    if (!ok) throw httpError(410, 'This link was used already or has expired. Ask Hawas for a new one.');
+    if (body.password === undefined) return { name: target.name, username: target.username };
+    const pw = String(body.password);
+    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
+    await r.mutate(target.name, (s) => {
+      const u = s.users.find((x) => x.id === id);
+      if (!u.invite || u.invite.hash !== target.invite.hash) throw httpError(410, 'This link was used already. Ask Hawas for a new one.');
+      delete u.invite;
+      delete u.firstLogin;
+      Object.assign(u, { pass: hashPassword(pw), passwordSet: new Date().toISOString() });
+      s.audit.unshift(logLine(target, 'Chose the own password', target.username, 'With the first-login link'));
+    });
+    const auth = (await r.storage.read('auth')) || { challenges: {} };
+    if (auth.fails?.[id]) {
+      delete auth.fails[id];
+      await r.storage.write('auth', auth);
+    }
+    return { username: target.username };
+  }],
+
   ['GET', '/auth/me', async ({ req }) => {
     const user = await currentUser(req, await repo());
     return { user: publicUser(user) };
@@ -560,7 +609,8 @@ const routes = [
     const r = await repo();
     await currentUser(req, r);
     const meta = await r.meta();
-    return { rev: meta?.rev || 0, app: DATA_VERSION, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
+    if (meta?.settings?.priceSheet) later(kickPriceSync(r), '[prices]'); // prices changed in the Google Sheet arrive while the app is open
+    return { rev: meta?.rev || 0, app: DATA_VERSION, build: BUILD, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
   }],
 
   ['POST', '/sync', async ({ req, body }) => {
@@ -663,7 +713,7 @@ const routes = [
     const user = await currentUser(req, r);
     if (!['owner', 'admin', 'accountant'].includes(user.role)) throw httpError(403, 'Only owners and the accountant can download all data');
     const { state, rev } = await r.loadState();
-    const buffer = await buildWorkbook(state, { company: state.settings?.company, rev });
+    const buffer = await buildWorkbook(redactFor(state, user), { company: state.settings?.company, rev });
     return { file: { name: `MARCX-ERP-${new Date().toISOString().slice(0, 10)}.xlsx`, mime: XLSX, buffer } };
   }],
 
@@ -715,6 +765,55 @@ const routes = [
     if (!buf.length || buf.length > MAX_PHOTO) throw httpError(400, 'Send one photo');
     const text = await r.storage.readPicture(buf, 'image/jpeg').catch((e) => (console.error('[ocr]', e.message), ''));
     return { text: String(text).slice(0, 8000) };
+  }],
+
+  // "Read with AI": fills a form from a photo. It saves nothing (server/ai.js).
+  ['POST', '/ai/read', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role === 'investor') throw httpError(403, 'Not allowed');
+    const buffer = Buffer.from(String(body.data || ''), 'base64');
+    if (!buffer.length || buffer.length > MAX_PHOTO) throw httpError(400, 'Send one photo');
+    const { state } = await r.loadState();
+    return readPhoto(r, state, { kind: String(body.kind || ''), buffer, mime: ['image/png', 'image/webp'].includes(body.mime) ? body.mime : 'image/jpeg', masked: body.masked === true, aadhaar: !!body.aadhaar }, aiToken(req));
+  }],
+  ['GET', '/ai/status', async ({ req }) => {
+    const r = await repo();
+    if (!isAdmin(await currentUser(req, r))) throw httpError(403, 'Not allowed');
+    return aiStatus(aiToken(req));
+  }],
+
+  // ---- automatic WhatsApp messages (server/whatsapp.js). Only the owner connects and changes them ----
+  ['GET', '/whatsapp', async ({ req }) => {
+    const r = await repo();
+    if ((await currentUser(req, r)).role !== 'owner') throw httpError(403, 'Only Hawas can see the WhatsApp settings');
+    await wa.refresh(r).catch((e) => console.error('[whatsapp]', e.message));
+    return wa.status(r, originOf(req));
+  }],
+  ['POST', '/whatsapp', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can change the WhatsApp settings');
+    if (body.do === 'connect') return wa.connect(r, user, body, originOf(req));
+    if (body.do === 'disconnect') await wa.disconnect(r, user);
+    else if (body.do === 'save') await wa.saveText(r, user, body);
+    else if (body.do === 'submit') await wa.submitText(r, user, String(body.key || ''));
+    else if (body.do === 'test') await wa.sendTest(r, user, body.phone);
+    else if (body.do !== 'refresh') throw httpError(400, 'Unknown');
+    if (body.do === 'refresh') await wa.refresh(r);
+    return wa.status(r, originOf(req));
+  }],
+  ['GET', '/whatsapp/hook/:secret', async ({ req, params }) => ({ html: String(await wa.hookCheck(params.secret, new URL(req.url, 'http://local').searchParams)).replace(/[^\w.-]/g, '') })],
+  ['POST', '/whatsapp/hook/:secret', async ({ params, body }) => {
+    await wa.hookNews(await repo(), params.secret, body);
+    return { ok: true };
+  }],
+  // Every morning at 10 in India: reminders to dealers whose payment is late.
+  ['GET', '/cron/morning', async ({ req }) => {
+    if (!process.env.CRON_SECRET || !safeEqual(String(req.headers.authorization || ''), `Bearer ${process.env.CRON_SECRET}`)) throw httpError(401, 'Not allowed');
+    const r = await repo();
+    if (!(await r.meta())?.settings?.whatsapp?.connected) return { skipped: 'WhatsApp is not connected' };
+    return { reminders: await wa.sendReminders(r) };
   }],
 
   // ---- PDFs: invoice, challan, receipt, note, statement ----
@@ -801,7 +900,9 @@ const routes = [
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 100);
     if (!ids.length) throw httpError(400, 'Choose a request');
     const mail = await mailAvailable();
-    return r.mutate(user.name, (s) => {
+    const made = [];
+    const answer = await r.mutate(user.name, (s) => {
+      made.length = 0; // the save may run again when two people save at once
       const results = [];
       for (const id of ids) {
         const c = (s.changes || []).find((x) => x.id === id);
@@ -809,7 +910,7 @@ const routes = [
           if (body.approve && c?.action === 'deleteMany' && c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list, or ask the other admin');
           // In "Live" nobody approves his own change here: that is what the e-mail is for.
           if (body.approve && isLive(s.settings) && mail && c?.by === user.id && c.action !== 'confirmDraft') throw new Error(`Your own request is approved in the e-mail sent to ${approvalMails(s).map(maskEmail).join(', ')}`);
-          decideOne(s, { id, approve: !!body.approve, comment: String(body.comment || '') }, user);
+          made.push(...decideOne(s, { id, approve: !!body.approve, comment: String(body.comment || '') }, user).made);
           results.push({ id, ok: true });
         } catch (e) {
           results.push({ id, ok: false, error: e.message });
@@ -817,6 +918,8 @@ const routes = [
       }
       return { results };
     });
+    if (made.length) later(wa.onSaved(r, made), '[whatsapp]');
+    return answer;
   }],
   // Settings → Reset all demo data: owner, e-mailed code and the word RESET. A backup is made and opened again first.
   ['POST', '/reset', async ({ req, body }) => {
@@ -830,7 +933,10 @@ const routes = [
   }],
   // The links in the approval e-mail. Opening the page changes nothing; the button on it does.
   ['GET', '/decide/:token', async ({ req, params }) => decidePage(await repo(), params.token, new URL(req.url, 'http://local').searchParams.get('a') || '')],
-  ['POST', '/decide/:token', async ({ params, body }) => decideByMail(await repo(), params.token, body || {})],
+  ['POST', '/decide/:token', async ({ params, body }) => {
+    const r = await repo();
+    return decideByMail(r, params.token, body || {}, (made) => made?.length && later(wa.onSaved(r, made), '[whatsapp]'));
+  }],
   // Check in / check out: the time is the server's.
   ['POST', '/attendance', async ({ req, body }) => {
     const r = await repo();
@@ -895,6 +1001,21 @@ const routes = [
       return { on: true, backup };
     });
   }],
+  // ---- the daily price list as a Google Sheet (server/pricesheet.js) ----
+  ['GET', '/prices/sheet', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can use the price sheet');
+    return sheetStatus(r);
+  }],
+  ['POST', '/prices/sheet', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can use the price sheet');
+    if (body.do === 'create') return makePriceSheet(r, user);
+    if (body.do === 'unlink') return unlinkPriceSheet(r, user);
+    return syncPrices(r, { choose: body.choose || {}, force: true, by: user.name });
+  }],
   // ---- monthly reports ----
   ['GET', '/reports', async ({ req }) => {
     const r = await repo();
@@ -949,6 +1070,34 @@ const routes = [
     const { state: after } = await r.loadState();
     if (saved.fileId === old) await placeAgain(r, after, saved).catch((e) => console.error('[move]', e.message));
     else await r.storage.trash(old).catch((e) => console.error('[bin]', e.message)); // the uncovered photo must not stay
+    return { ok: true };
+  }],
+
+  // A file gets another name, or a better photo in its place (delete: POST /remove with the e-mailed code).
+  ['POST', '/documents/:id/edit', async ({ req, params, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const { state } = await r.loadState();
+    const d = (state.docs || []).find((x) => x.id === params.id && x.status !== 'removed');
+    if (!d || !visibleDocs(state, user).some((x) => x.id === d.id) || !canUseDeal(state, user, { ...d, contact: docParty(state, d) })) throw httpError(404, 'File not found or not yours to change');
+    if (isKycType(d.type) && !canOpenKyc(user)) throw httpError(403, 'Only the owner, an admin or the CA can change ID files');
+    let drop = '';
+    try {
+      await r.mutate(user.name, (s) => {
+        const deal = d.pb || d.sale || d.rcpt || '';
+        if (body.title !== undefined) {
+          const n = renameDocument(s, { id: d.id, title: body.title });
+          s.audit.unshift(logLine(user, 'Renamed a file', deal, `${n.was} → ${n.now}`));
+        }
+        if (body.file?.id) {
+          drop = replaceDocument(s, { id: d.id, file: body.file }, user).drop;
+          s.audit.unshift(logLine(user, 'Replaced a file', deal, docLabel(d)));
+        }
+      });
+    } catch (e) {
+      throw e.status ? e : httpError(400, e.message);
+    }
+    if (drop) await r.storage.trash(drop).catch((e) => console.error('[bin]', e.message)); // the uncovered photo must not stay
     return { ok: true };
   }],
 

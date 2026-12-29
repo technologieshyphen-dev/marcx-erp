@@ -63,7 +63,6 @@ import {
   confirmPriceNote,
   convertProforma,
   needsEway,
-  retailFor,
   setEway,
   createNote,
   createSalesReturn,
@@ -74,6 +73,8 @@ import {
   setLineHold,
   shipSale,
 } from '../lib/actions.js';
+import { listPrice, offList } from '../lib/prices.js';
+import { ReadWithAi } from '../components/ai.jsx';
 import { requestChange } from '../lib/approvals.js';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { GSTIN_RE, TODAY, daysBetween, fmtDate, inr, stateFromGstin } from '../lib/format.js';
@@ -90,6 +91,13 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let [billOk, setBillOk] = useState(false);
   let [floorReason, setFloorReason] = useState('');
   let needBill = +a.settings.billRequiredAbove || 0;
+  let admin = isAdmin(user);
+  // Another price than the retail price of the list: only a request, for logins that are not admins.
+  let [asking, setAsking] = useState(false);
+  let [ai, setAi] = useState({});
+  let listOf = (unit) => listPrice(a, unit, { admin, team: user.team });
+  /** null = the price of today's list; '' = there is none, type it. */
+  let startPrice = (id) => (listOf(c.U(id)).price > 0 ? null : '');
   let [l, u] = useState(() => {
     let e = preset && c.U(preset);
     let t =
@@ -109,11 +117,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       buyer: t,
       bill: taxOnly ? 'gst' : '', // 'gst' | 'normal' — chosen with the big switch
       scheme: 'margin', // for a GST bill: 'margin' | 'full'
-      picked: preset
-        ? {
-            [preset]: '',
-          }
-        : {},
+      picked: preset ? { [preset]: startPrice(preset) } : {},
       exp: '',
       comm: '',
       recvNow: '',
@@ -143,19 +147,20 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       if (e in n) {
         delete n[e];
       } else {
-        n[e] = '';
+        n[e] = startPrice(e);
       }
       return {
         ...t,
         picked: n,
       };
     });
-  let g = Object.entries(l.picked).map(([e, t]) => ({
-    unit: e,
-    price: t,
-  }));
   let tax = l.bill === 'normal' ? 'bos' : l.bill === 'gst' ? l.scheme : '';
   let onTop = tax === 'full';
+  // The list says what the buyer pays. With GST on top, the price before GST is typed, so 18% is taken out first.
+  let shown = (id) => l.picked[id] ?? String(onTop ? Math.round((listOf(c.U(id)).price / 1.18) * 100) / 100 : listOf(c.U(id)).price);
+  let g = Object.keys(l.picked).map((e) => ({ unit: e, price: shown(e) }));
+  let others = offList(a, g.map((x) => ({ unit: x.unit, price: onTop ? x.price * 1.18 : +x.price })), { admin, team: user.team });
+  let mustAsk = !admin && others.length > 0;
   let _ = g.reduce((e, t) => e + (+t.price || 0), 0); // before tax
   let top = onTop ? Math.round(_ * 18) / 100 : 0;
   let total = _ + top;
@@ -180,11 +185,34 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     if (!(hit.id in l.picked)) h(hit.id);
     f('');
   };
-  /** Staff cannot sell below the minimum price: the whole sale goes to Hawas / Rifan as a request. */
+  /** A photo fills the buyer and ticks the items with these serial numbers. Fields that are filled already stay. */
+  let fillFrom = ({ fields: r, by }) => {
+    let mark = {};
+    let buyer = { ...l.buyer };
+    if (r.buyerPhone && !buyer.phone) (buyer.phone = r.buyerPhone), (mark.phone = true);
+    for (let [k, v] of [['name', r.buyerName], ['place', r.buyerPlace], ['gstin', r.gstin]]) if (v && !buyer[k]) (buyer[k] = v), (mark[k] = true);
+    let picked = { ...l.picked };
+    let lost = [];
+    for (let x of r.items.filter((i) => i.serial)) {
+      let unit = S0.find((q) => q.serial.toUpperCase().replace(/\s/g, '') === x.serial);
+      if (!unit) lost.push(x.serial);
+      else if (!(unit.id in picked)) picked[unit.id] = admin && x.price > 0 ? String(x.price) : startPrice(unit.id);
+    }
+    p({ buyer, picked });
+    setAi(mark);
+    let found = Object.keys(picked).length - Object.keys(l.picked).length;
+    toast(`${by === 'ai' ? 'Read by AI' : 'Read by the simple reader'}. ${found ? `${found} item${found === 1 ? '' : 's'} ticked. ` : ''}${lost.length ? `Not in stock: ${lost.join(', ')}. ` : ''}Check every field before you save`, lost.length && !found ? 'neg' : 'ok');
+  };
+  /** Another price than the list, or below the minimum price: the whole sale goes to Hawas / Rifan as a request. */
   let askApproval = () => {
+    // the button is never dead: it says what is missing
+    if (!tax) return toast('Choose GST bill or Normal bill at the top', 'neg');
+    if (!g.length) return toast('Choose the item first', 'neg');
+    if (!l.buyer.use && !String(l.buyer.name || '').trim()) return toast('Type the name of the buyer', 'neg');
+    if (floorReason.trim().length < 4) return toast('Write the reason for the lower price', 'neg');
     let ok = act(
-      (t) => requestChange(t, { action: 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
-      { action: 'Asked approval: sale below minimum price', detail: `${l.buyer.name} · ${inr(total)}` },
+      (t) => requestChange(t, { action: mustAsk ? 'saleBelowList' : 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: mustAsk ? others.map((x) => `${x.name} (${x.serial}): retail ${inr(x.list)}, asked ${inr(x.price)}`).join(' · ') : `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
+      { action: mustAsk ? 'Asked approval: another price than the list' : 'Asked approval: sale below minimum price', detail: `${l.buyer.name} · ${inr(total)}` },
       'Sent to Hawas / Rifan — the bill is made when they approve'
     );
     if (ok) onClose();
@@ -195,7 +223,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     let data = base();
     let ok =
       l.kind === 'proforma'
-        ? act((t) => (e = createProforma(t, data)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(total)}` }, 'Quotation saved. Turn it into a bill when it is confirmed')
+        ? act((t) => (e = createProforma(t, data, user.id)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(total)}` }, 'Quotation saved. Turn it into a bill when it is confirmed')
         : act(
             (t) => (e = createSale(t, data, user.id)),
             { action: tax === 'bos' ? 'Created Normal bill' : 'Created GST bill', detail: `${g.length} item(s) · ${inr(total)}${low.length ? ` · below minimum price: ${floorReason}` : ''}` },
@@ -230,11 +258,11 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             Cancel
           </Button>
           {l.kind === 'invoice' && !isAdmin(user) && (low.length > 0 || !costs) && (
-            <Button variant={low.length ? 'primary' : 'secondary'} disabled={!tax || !g.length || floorReason.trim().length < 4} onClick={askApproval}>
+            <Button variant={low.length || mustAsk ? 'primary' : 'secondary'} onClick={askApproval}>
               Send for approval
             </Button>
           )}
-          {!(low.length > 0 && !isAdmin(user) && l.kind === 'invoice') && (
+          {!((low.length > 0 || mustAsk) && !admin && l.kind === 'invoice') && (
             <Button variant="ok" disabled={!tax} onClick={doSave}>
               {l.kind === 'proforma' ? 'Save quotation' : l.bill === 'gst' ? 'Save GST bill' : l.bill === 'normal' ? 'Save Normal bill' : 'Save bill'}
             </Button>
@@ -274,10 +302,12 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           </Callout>
         )}
         {l.kind === 'invoice' && <CreditHelp>Sending goods now, money later? This is a credit sale — save the bill with “Received now” 0.</CreditHelp>}
+        <ReadWithAi kinds={['sale']} onRead={fillFrom} />
         <section>
           <StepRow n={1}>Buyer</StepRow>
           <ContactPicker
             kind="buyer"
+            ai={ai}
             showGstin
             showType
             value={l.buyer}
@@ -367,7 +397,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {e.serial}
                         {e.noSerial ? ' · serial number missing' : ''}
                         {costs && ` · cost ${inr(c.unitCost(e))}`}
-                        {retailFor(a, { item: e.item, cond: e.cond, team: user.team }) > 0 && <b className="text-ok">{` · retail ${inr(retailFor(a, { item: e.item, cond: e.cond, team: user.team }))}`}</b>}
+                        {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${inr(listOf(e).wholesale)}`}</b>}
+                        {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${inr(listOf(e).retail)}`}</b>}
                         {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
                         {' · '}
                         {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
@@ -387,11 +418,14 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                     </span>
                   </button>
                   {t && (
+                   <span className="flex w-full shrink-0 flex-col gap-1 sm:w-44">
                     <Input
                       type="number"
                       inputMode="decimal"
-                      autoFocus={!l.picked[e.id]}
-                      value={l.picked[e.id]}
+                      aria-label={`Price of ${c.uname(e)}`}
+                      readOnly={!admin && !asking && listOf(e).price > 0}
+                      autoFocus={l.picked[e.id] === ''}
+                      value={shown(e.id)}
                       onChange={(t) =>
                         u((n) => ({
                           ...n,
@@ -402,14 +436,24 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         }))
                       }
                       placeholder={onTop ? 'Price before GST ₹' : 'Sell price ₹'}
-                      className={cx('h-10 !py-0 sm:w-40', low.some((x) => x.unit === e.id) && '!border-neg')}
+                      className={cx('h-10 !py-0', !admin && !asking && listOf(e).price > 0 && 'bg-surface2', low.some((x) => x.unit === e.id) && '!border-neg')}
                     />
+                    <PriceNote list={listOf(e)} admin={admin} own={others.find((x) => x.unit === e.id)} asking={asking} onList={() => u((n) => ({ ...n, picked: { ...n.picked, [e.id]: null } }))} />
+                   </span>
                   )}
                 </li>
               );
             })}
             {!m.length && <li className="p-6 text-center text-[13px] text-muted">Nothing in stock fits.</li>}
           </ul>
+          {!admin && g.some((x) => listOf(c.U(x.unit)).price > 0) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : 'The price is the retail price of today’s list.'}
+              <Button size="sm" variant="ghost" onClick={() => (setAsking(!asking), asking && u((n) => ({ ...n, picked: Object.fromEntries(Object.keys(n.picked).map((id) => [id, startPrice(id)])) })))}>
+                {asking ? 'Back to the retail price' : 'Ask for a lower price'}
+              </Button>
+            </div>
+          )}
         </section>
         <section>
           <StepRow n={4}>Expenses & payment</StepRow>
@@ -468,7 +512,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           )}
         </section>
         <RemarksField remark={l.remark} remarkPrint={l.remarkPrint} onChange={p} label={l.kind === 'invoice' ? 'Remarks on the bill' : 'Remarks'} />
-        {(low.length > 0 || (!costs && g.length > 0)) && l.kind === 'invoice' && (
+        {(low.length > 0 || mustAsk || (!costs && g.length > 0)) && l.kind === 'invoice' && (
           <div className={cx('rounded-2xl border p-3', low.length ? 'border-neg/40 bg-neg-soft' : 'border-line')}>
             {low.length > 0 && (
               <>
@@ -482,7 +526,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                 </ul>
               </>
             )}
-            <Field label={low.length ? 'Reason' : 'Reason, if the price is below the minimum'} required={low.length > 0} className="mt-2" hint={isAdmin(user) ? 'Kept on the bill and in the audit log' : 'Hawas or Rifan approves; the bill is made then'}>
+            <Field label={low.length || mustAsk ? 'Reason' : 'Reason, if the price is below the minimum'} required={low.length > 0 || mustAsk} className="mt-2" hint={isAdmin(user) ? 'Kept on the bill and in the audit log' : 'Hawas or Rifan approves; the bill is made then'}>
               <Input value={floorReason} onChange={(e) => setFloorReason(e.target.value)} placeholder="Old model, no remote" />
             </Field>
           </div>
@@ -519,6 +563,20 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       </div>
     </Modal>
   );
+}
+/** Under the price of an item: where it comes from, and what the list says beside it. */
+function PriceNote({ list, admin, own, asking, onList }) {
+  if (!(list.price > 0)) return <span className="text-[11.5px] text-warn">No price in the list. Type it</span>;
+  if (own)
+    return (
+      <span className="text-[11.5px] text-warn">
+        List {inr(own.list)}{admin && list.retail > 0 && list.retail !== own.list ? ` · retail ${inr(list.retail)}` : ''}{' '}
+        <button type="button" className="font-semibold text-brand underline" onClick={onList}>
+          Use the list
+        </button>
+      </span>
+    );
+  return <span className="text-[11.5px] text-muted">{admin ? (list.wholesale > 0 ? `Wholesale${list.retail > 0 ? ` · retail ${inr(list.retail)}` : ''}` : 'Retail, no wholesale price') : asking ? 'Retail price' : 'Retail price, fixed'}</span>;
 }
 /** Big switch at the top of every sale: GST bill or Normal bill. */
 function BillSwitch({ value, onChange, taxOnly }) {
@@ -1508,7 +1566,7 @@ function ProformaDetail({ id, onClose, onConverted }) {
   );
 }
 function ProformaPrices({ s, onClose }) {
-  let { c, act } = useStore();
+  let { c, act, user } = useStore();
   let [lines, setLines] = useState(() => s.lines.map((x) => ({ unit: x.unit, price: String(x.base ?? x.price) })));
   let [note, setNote] = useState(s.note || '');
   return (
@@ -1523,7 +1581,7 @@ function ProformaPrices({ s, onClose }) {
           </Button>
           <Button
             onClick={() =>
-              act((t) => createProforma(t, { id: s.id, date: s.date, buyer: { ...c.C(s.contact) }, tax: s.tax, gstOnTop: true, lines, note }), { action: 'Edited proforma', ref: s.id }, 'Proforma updated') && onClose()
+              act((t) => createProforma(t, { id: s.id, date: s.date, buyer: { ...c.C(s.contact) }, tax: s.tax, gstOnTop: true, lines, note, byAdmin: isAdmin(user) }, user.id), { action: 'Edited proforma', ref: s.id }, 'Proforma updated') && onClose()
             }
           >
             Save

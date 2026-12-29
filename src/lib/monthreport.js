@@ -65,7 +65,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
         ['Profit from sales', r2(pl.gross)],
         ['Delivery and commission written on the bills', r2(-pl.sexp)],
         ...Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => [`Expense: ${k}`, r2(-v)]),
-        ['Salaries', r2(-pl.sal)],
+        ['Salaries and advances paid', r2(-pl.sal)],
         ...(pl.oinc ? [['Other income (bank interest …)', r2(pl.oinc)]] : []),
         ['Profit after expenses', r2(pl.final)],
         ...(m ? [...m.investors.map((r) => [`Share of ${r.p.name} (outside investor)`, r2(-r.share)]), ['Profit for partners', r2(m.partnersProfit)], ...m.partners.map((r) => [`${r.p.name} ${r.pct}%`, r2(r.share)])] : []),
@@ -120,7 +120,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
         return [...mine.map((x) => [cat, x.date, x.desc, c.acctOf(x), x.spentBy ? c.staffName(x.spentBy) : '', r2(x.amount), x.exclude ? 'not in the profit' : '']), [`Total ${cat}`, '', '', '', '', r2(sum(mine, (x) => x.amount)), '']];
       });
       if (pl.sexp) rows.push(['Delivery and commission written on the sale bills', '', '', '', '', r2(pl.sexp), 'from the sale bills']);
-      if (pl.sal) rows.push(['Salaries', '', '', '', '', r2(pl.sal), 'from Payroll']);
+      if (pl.sal) rows.push(['Salaries', '', '', '', '', r2(pl.sal), 'salary and advances paid']);
       return { head: ['Category', 'Date', 'For', 'Paid from', 'Spent by', 'Amount', 'Note'], rows, right: [5], strong: [...cats.map((x) => `Total ${x}`), 'Salaries'], foot: ['All expenses of the profit', '', '', '', '', r2(pl.opex + pl.sexp + pl.sal), ''] };
     },
     payroll() {

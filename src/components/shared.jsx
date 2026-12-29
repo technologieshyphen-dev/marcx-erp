@@ -4,14 +4,28 @@ import { useEffect, useState } from 'react';
 import { startVia, AccountField } from './money.jsx';
 import { GSTIN_RE, MOBILE_RE, STATE_CODES, TODAY, inr, stateFromGstin } from '../lib/format.js';
 import { maskId } from '../lib/kyc.js';
+import { AiMark } from './ai.jsx';
 import { KycBadge } from './documents.jsx';
 import { useStore } from '../store.jsx';
 import { Button, Field, Input, Select, Sheet, cx } from './ui.jsx';
-export function ContactPicker({ value, onChange, kind, showGstin, showType, noPhone }) {
+export function ContactPicker({ value, onChange, kind, showGstin, showType, noPhone, ai = {}, children }) {
   let { S } = useStore();
+  let [looking, setLooking] = useState(false); // a name is being typed: show who is in the list already
   // "No mobile – old record": the name alone, for the bills of December without a number
   let without = !!noPhone && !!value.noPhone;
-  let same = without && String(value.name || '').trim().length > 2 ? S.contacts.filter((k) => !k.deleted && k.name.toLowerCase().includes(value.name.trim().toLowerCase())).slice(0, 4) : [];
+  let words = String(value.name || '').trim().toLowerCase();
+  let same =
+    (without || looking) && words.length > 1 && !value._filled && !value.use
+      ? S.contacts
+          .filter((k) => !k.deleted && k.name.toLowerCase().includes(words))
+          .sort((a, b) => (kind === 'seller' ? b.types.includes('seller') - a.types.includes('seller') : a.types.includes('seller') - b.types.includes('seller')) || a.name.toLowerCase().indexOf(words) - b.name.toLowerCase().indexOf(words) || a.name.localeCompare(b.name))
+          .slice(0, 6)
+      : [];
+  let choose = (k) => {
+    setLooking(false);
+    // with a number: the number fills the rest. Without one: the old entry itself is taken.
+    onChange(k.phone ? { phone: k.phone, type: value.type } : { ...value, use: k.id, noPhone: !!noPhone, phone: '', name: k.name, place: k.place || '', idno: k.idno || '', pan: k.pan || '', gstin: k.gstin || '', state: k.state || value.state });
+  };
   let o = (n, r) =>
     onChange({
       ...value,
@@ -24,8 +38,10 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType, noPh
       onChange({
         ...value,
         id: c.id,
+        use: undefined,
         name: c.name,
         place: c.place,
+        address: c.address || '',
         state: c.state,
         gstin: c.gstin,
         idno: c.idno || '',
@@ -42,6 +58,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType, noPh
         state: S.settings.state,
         gstin: '',
         idno: '',
+        pan: '',
         type: value.type,
       });
     }
@@ -53,7 +70,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType, noPh
         label="Mobile number"
         required={!without}
         error={l ? '10 digits starting 6–9' : ''}
-        hint={c ? '' : 'Typing a known number fills the details'}
+        hint={c ? '' : 'Typing a known number fills everything'}
       >
         <div className="relative">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-muted">
@@ -84,24 +101,29 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType, noPh
           </label>
         )}
       </Field>
-      <Field label="Name" required>
+      <Field label="Name" mark={<AiMark on={ai.name} />} required hint={kind === 'seller' && !c && !words ? 'Or search an old seller by name' : ''}>
         <Input
           value={value.name || ''}
-          onChange={(e) => o('name', e.target.value)}
+          onChange={(e) => {
+            setLooking(true);
+            onChange({ ...value, name: e.target.value, ...(value.use ? { use: undefined } : {}) });
+          }}
           placeholder={kind === 'seller' ? 'Seller name' : 'Buyer / dealer name'}
+          autoComplete="off"
         />
         {same.length > 0 && (
-          <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted">
-            In the list already:
+          <span className="mt-1.5 flex flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
             {same.map((k) => (
-              <button key={k.id} type="button" className="min-h-8 rounded-full border border-line px-3 font-semibold text-brand" onClick={() => onChange(k.phone ? { phone: k.phone, type: value.type } : { ...value, name: k.name, place: k.place || '' })}>
-                {k.name}{k.phone ? ` · ${k.phone}` : ''}
+              <button key={k.id} type="button" className="flex min-h-10 items-baseline gap-2 px-3 py-2 text-left text-[13px] hover:bg-brand-soft/50" onClick={() => choose(k)}>
+                <b className="text-brand">{k.name}</b>
+                <span className="text-[12px] text-muted">{[k.phone || 'no mobile', k.place].filter(Boolean).join(' · ')}</span>
               </button>
             ))}
           </span>
         )}
       </Field>
-      <Field label="Place">
+      {children && <div className="sm:col-span-2 empty:hidden">{children}</div>}
+      <Field label="Place" mark={<AiMark on={ai.place} />}>
         <Input
           value={value.place || ''}
           onChange={(e) => o('place', e.target.value)}
@@ -109,7 +131,7 @@ export function ContactPicker({ value, onChange, kind, showGstin, showType, noPh
         />
       </Field>
       {kind === 'seller' ? (
-        <Field label="Aadhaar (last 4 digits) or PAN" hint="Only the last 4 digits of an Aadhaar number are kept. The ID photo goes in step 5.">
+        <Field label="Aadhaar (last 4 digits) or PAN" mark={<AiMark on={ai.idno} />} hint="Only the last 4 digits of an Aadhaar number are kept. The ID photo goes in step 5.">
           <Input value={c && value.idno === c.idno ? maskId(value.idno || value.pan) : value.idno || ''} onChange={(e) => onChange({ ...value, idno: e.target.value, pan: '' })} placeholder="1234" autoComplete="off" />
         </Field>
       ) : (

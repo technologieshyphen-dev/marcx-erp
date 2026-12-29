@@ -258,11 +258,6 @@ export function attachCapital(e, api) {
     const credit = sum(e.credits || [], (c) => c.amount - sum(c.returns || [], (r) => r.amount));
     const kuri = sum((e.expenses || []).filter((x) => x.exclude), (x) => x.amount);
     const plAll = api.bookMonths().map((m) => api.monthPL(m));
-    const salaryCost = sum(plAll, (m) => m.sal);
-    const salaryPaid = sum(e.salPay || [], (x) => x.amount) + sum(e.advances || [], (x) => x.amount);
-    // Advances given before the books began are part of the opening position, not a debt of ours.
-    const oldAdvance = sum(e.staff || [], (x) => +x.openingAdvance || 0);
-    const salaryDue = salaryCost - salaryPaid - oldAdvance;
     const capOf = (list) => sum(list, (p) => balance(p.id));
     // The office manager gets this money without names (see server/policy.js).
     const partnersCap = capOf(partners()) + sum(entries().filter((x) => !x.who), signed);
@@ -270,7 +265,7 @@ export function attachCapital(e, api) {
     const profitAll = sum(plAll, (m) => m.final);
     const posted = sum(entries().filter((x) => x.kind === 'profit_credit'), (x) => +x.amount) - sum(entries().filter((x) => x.kind === 'loss_debit'), (x) => +x.amount);
     const retained = profitAll - posted;
-    const opening = api.openingMoney() + contactOpening + oldAdvance + oldCredit - oldCapital;
+    const opening = api.openingMoney() + contactOpening + oldCredit - oldCapital;
     const assets = [
       ['Cash in hand', cash],
       ['Bank', bank],
@@ -279,13 +274,11 @@ export function attachCapital(e, api) {
       ['Receivable from buyers / dealers', receivables],
       ['Refund due from sellers', sellerOwes],
       ['Credit given (Kadam)', credit],
-      ['Salary advances (paid ahead)', Math.max(0, -salaryDue)],
       ['Non-business payments (Kuri etc.)', kuri],
     ];
     const liabilities = [
       ['Payable to sellers', payables],
       ['Advances received from buyers / dealers', advancesReceived],
-      ['Salaries payable', Math.max(0, salaryDue)],
       ['GST collected on full-price GST bills, to be paid', api.gstCollectedDue()],
     ];
     const equity = [
@@ -316,7 +309,7 @@ export function attachCapital(e, api) {
       retained,
       opening,
       profitAll,
-      parts: { cash, bank, stock, paidNotReceived, receivables, sellerOwes, credit, salaryAhead: Math.max(0, -salaryDue), kuri, payables, advancesReceived, salaryDue: Math.max(0, salaryDue), gstCollected: api.gstCollectedDue() },
+      parts: { cash, bank, stock, paidNotReceived, receivables, sellerOwes, credit, kuri, payables, advancesReceived, gstCollected: api.gstCollectedDue() },
     };
   }
 

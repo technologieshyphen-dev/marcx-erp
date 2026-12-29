@@ -16,7 +16,7 @@ import {
 } from '../components/ui.jsx';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { maskId } from '../lib/kyc.js';
-import { amountInWords, finYear, fmtDate, inr, inr2, stateCode } from '../lib/format.js';
+import { amountInWords, companyPhone, finYear, fmtDate, inr, inr2, stateCode } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -30,7 +30,7 @@ function DocHeader({ title, subtitle, no, date, extra }) {
         <div className="mt-2 text-[11.5px] leading-relaxed text-ink/80">
           <b className="text-ink">{a_settings.company}</b>
           <br />
-          {[a_settings.address, [a_settings.phone && `Ph ${a_settings.phone}`, a_settings.email].filter(Boolean).join(' · ')].filter(Boolean).map((line) => (
+          {[a_settings.address, [companyPhone(a_settings) && `Ph ${companyPhone(a_settings)}`, a_settings.email].filter(Boolean).join(' · ')].filter(Boolean).map((line) => (
             <span key={line} className="block">
               {line}
             </span>

@@ -297,7 +297,7 @@ export const filesProblem = (files) => {
  * Files waiting to be saved. value: [{ key, type, typeName, file, unclear }]
  * Every file gets its own "What is this?"; an Aadhaar photo goes through the cover editor when that type is chosen.
  */
-export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, suggest, hint }) {
+export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, suggest, hint, onRead }) {
   const { toast, user } = useStore();
   const [busy, setBusy] = useState(false);
   const [mask, setMask] = useState(null); // { key, type, source }
@@ -335,11 +335,17 @@ export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, sugges
     patch(f.key, { type });
   };
   const admin = isAdmin(user);
+  const [reading, setReading] = useState('');
+  const read = async (f) => {
+    setReading(f.key);
+    await onRead(f);
+    setReading('');
+  };
   return (
     <div className="flex flex-col gap-3">
       {kycOnFile && (
         <div className="inline-flex items-center gap-2 self-start rounded-xl bg-ok-soft px-3 py-2 text-[13px] font-bold text-ok">
-          <ShieldCheckIcon className="h-4 w-4" /> KYC on file ✓ — no need to take the ID again
+          <ShieldCheckIcon className="h-4 w-4" /> Seller ID already on file ✓ No new photo needed
         </div>
       )}
       <FileButtons onFiles={add} busy={busy} />
@@ -369,6 +375,11 @@ export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, sugges
                     {Math.max(1, Math.round(f.file.blob.size / 1024))} KB
                     {f.file.masked && <Badge tone="ok">Number covered</Badge>}
                     {!f.type && suggest?.(f)}
+                    {onRead && !bad && f.type && !f.read && !['photo', 'payment', 'other'].includes(f.type) && (
+                      <button type="button" className="min-h-8 font-semibold text-brand underline disabled:opacity-50" disabled={!!reading} onClick={() => read(f)}>
+                        {reading === f.key ? 'Reading…' : 'Read with AI'}
+                      </button>
+                    )}
                   </div>
                   {bad && (
                     <div role="alert" className="mt-1.5 text-[12.5px] font-semibold text-neg">

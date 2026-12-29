@@ -53,14 +53,14 @@ function place(state, user, { target = {}, type, typeName, mime, name, masked })
   const home = { pb: target.pb || '', sale: target.sale || '', rcpt: target.rcpt || '', contact: target.contact || '' };
   if (!canUseDeal(state, user, home)) throw httpError(403, home.pb ? 'You cannot add files to this purchase' : 'You cannot add files here');
   const [kind, id] = docHome(home);
-  const live = (state.docs || []).filter((d) => d.status !== 'removed' && docHome(d)[0] === kind && docHome(d)[1] === id).length;
-  if (live >= MAX_DOCS_PER_PURCHASE) throw httpError(400, `${kind === 'contact' ? 'A customer' : 'A deal'} can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
+  const here = (state.docs || []).filter((d) => d.status !== 'removed' && docHome(d)[0] === kind && docHome(d)[1] === id);
+  if (here.length >= MAX_DOCS_PER_PURCHASE && !here.some((d) => d.id === target.replace)) throw httpError(400, `${kind === 'contact' ? 'A customer' : 'A deal'} can keep ${MAX_DOCS_PER_PURCHASE} files — remove one first`);
   const original = clean(String(name || '').replace(/\.[^.]+$/, '')).slice(0, 40);
   return { folder: dealFolder(state, home, party), name: `${fileType({ type, typeName })}${original ? ` - ${original}` : ''} ${rand()}.${ext}` };
 }
 
 /** Name of a type inside a file name (no slash). */
-const fileType = (d) => clean(d.type === 'bill' ? 'Original purchase bill' : docLabel(d));
+const fileType = (d) => clean(d.type === 'bill' && !d.title ? 'Original purchase bill' : docLabel(d));
 function dealFolder(state, home, party) {
   const [kind, id] = docHome(home);
   if (kind === 'pb') return purchaseFolder(state, find(state.purchases, id));
@@ -121,7 +121,7 @@ export async function uploadPiece(r, user, body) {
 export async function openFile(r, user, id, { download = false } = {}) {
   const { state } = await r.loadState();
   if (user.role === 'investor') throw httpError(404, 'Not found');
-  const doc = (state.docs || []).find((d) => d.fileId === id && d.status !== 'removed');
+  const doc = (state.docs || []).find((d) => d.status !== 'removed' && (d.fileId === id || (d.versions || []).some((v) => v.fileId === id)));
   let what = null;
   if (doc) {
     if (isKycType(doc.type)) {

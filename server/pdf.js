@@ -1,11 +1,11 @@
 // Invoice, delivery challan, receipt, note and statement PDFs made on the server: saved in the month's
 // Drive folder and shared with buyers. Same figures as the screens (createEngine).
 import PDFDocument from 'pdfkit';
-import { amountInWords, finYear, fmtDate, stateCode } from '../src/lib/format.js';
-import { QC_ITEMS } from '../src/lib/actions.js';
+import { amountInWords, companyPhone, finYear, fmtDate, stateCode } from '../src/lib/format.js';
+import { QC_ITEMS, docLabel } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
-import { maskId } from '../src/lib/kyc.js';
+import { isKycType, maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
 import { BOLD, LOGO, ML_BOLD, ML_REGULAR, REGULAR } from './assets/pdf-assets.js';
 import { purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
@@ -39,7 +39,7 @@ function header(doc, S, { title, sub, no, date, extra = [] }) {
   let y = top + 38;
   doc.font('b').fontSize(9.5).text(text(s.company), M, y, { width: 290 });
   doc.font('r').fontSize(8.5).fillColor(MUTED);
-  const lines = [s.address, [s.phone && `Ph ${s.phone}`, s.email].filter(Boolean).join(' · '), `${s.gstin ? `GSTIN: ${s.gstin} · ` : ''}State: ${s.state} (${stateCode(s.state)})`].filter(Boolean);
+  const lines = [s.address, [companyPhone(s) && `Ph ${companyPhone(s)}`, s.email].filter(Boolean).join(' · '), `${s.gstin ? `GSTIN: ${s.gstin} · ` : ''}State: ${s.state} (${stateCode(s.state)})`].filter(Boolean);
   doc.text(text(lines.join('\n')), M, doc.y + 1, { width: 290, lineGap: 1 });
   const left = doc.y;
   doc.fillColor(INK).font('b').fontSize(17).text(text(title), 320, top, { width: W + M - 320, align: 'right' });
@@ -280,7 +280,7 @@ const signatures = (doc, left, right) => {
 /** Purchase voucher: goes to the seller on WhatsApp. ID numbers only as their last 4 characters. */
 export async function voucherPdf(S, pb) {
   const c = createEngine(S);
-  const k = c.C(pb.contact);
+  const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
   const { doc, finish } = open(pb.id.replace(/^PB/, 'PV'));
   header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: pb.id.replace(/^PB/, 'PV'), date: pb.date, extra: [`Bill: ${pb.id}`] });
   const box = partyBox('Seller', k);
@@ -375,6 +375,27 @@ export async function checklistPdf(S, pb) {
     doc.moveDown(0.4);
     table(doc, [{ label: 'Check', w: 60 }, { label: 'Result', w: 40 }], [...QC_ITEMS.map(([key, label]) => [label, mark(u.qc[key])]), ['Damage', u.qc.damage || 'None noted'], ...(u.qc.note ? [['Note', u.qc.note]] : []), ['Checked by', `${u.qc.by || ''} · ${fmtDate(String(u.qc.at || '').slice(0, 10))}`]]);
   });
+  return finish();
+}
+
+/** First page of "Download all as one file": what was bought from whom, and the list of the papers behind it. */
+export async function coverPdf(S, pb) {
+  const c = createEngine(S);
+  const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
+  const { doc, finish } = open(`Papers ${pb.id}`);
+  header(doc, S, { title: 'PURCHASE PAPERS', sub: 'For the company only', no: pb.id, date: pb.date });
+  const box = partyBox('Seller', k);
+  box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
+  boxes(doc, [box, { label: 'Bought by', name: c.staffName(pb.staff), lines: [`Total ${money(pb.total)}`, `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`, pb.status === 'cancelled' && 'CANCELLED'].filter(Boolean) }]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 42 }, { label: 'Serial / IMEI', w: 30 }, { label: 'Condition', w: 16 }, { label: 'Price', w: 17, right: true }],
+    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), sn(u), u.cond, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
+  const docs = [...c.docsOf(pb.id).filter((d) => !isKycType(d.type)), ...c.kycOf(pb.contact)];
+  doc.moveDown(1);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Paper', w: 55 }, { label: 'For', w: 24 }, { label: 'Added', w: 26 }], docs.length ? docs.map((d, i) => [i + 1, docLabel(d), d.unit ? sn(c.U(d.unit)) : isKycType(d.type) ? 'Seller' : 'Whole bill', `${fmtDate(String(d.at).slice(0, 10))} · ${d.byName || ''}`]) : [['', 'No files yet', '', '']]);
+  if (docs.some((d) => isKycType(d.type))) {
+    doc.moveDown(0.8);
+    doc.font('b').fontSize(9).fillColor(INK).text('The seller ID is private. Do not send it to anybody outside the company.', M, doc.y, { width: W });
+  }
   return finish();
 }
 
@@ -552,6 +573,7 @@ export async function pdfFor(S, kind, id) {
   if (kind === 'preturn') return find(S.purchaseReturns) && { name: id, buffer: await purchaseReturnPdf(S, find(S.purchaseReturns)) };
   if (kind === 'proforma') return find(S.proformas) && { name: id, buffer: await proformaPdf(S, find(S.proformas)) };
   if (kind === 'approval') return find(S.units)?.challan ? { name: find(S.units).challan, buffer: await approvalChallanPdf(S, find(S.units)) } : null;
+  if (kind === 'cover') return find(S.purchases) && { name: `Papers ${id}`, buffer: await coverPdf(S, find(S.purchases)) };
   if (kind === 'checklist') {
     const pb = find(S.purchases);
     return pb && pb.lines.some((u) => (S.units || []).find((x) => x.id === u)?.qc) ? { name: `Checklist ${id}`, buffer: await checklistPdf(S, pb) } : null;

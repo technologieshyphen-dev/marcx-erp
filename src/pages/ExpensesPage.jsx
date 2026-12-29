@@ -339,7 +339,7 @@ export function ExpensesPage() {
                   <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-surface2 ring-1 ring-line">
                     <span className="block h-full rounded-full bg-gradient-to-r from-accent to-neg/80" style={{ width: `${(salaries / m) * 100}%` }} />
                   </span>
-                  <span className="mt-1 block text-[12px] text-muted">From Payroll, advances included</span>
+                  <span className="mt-1 block text-[12px] text-muted">Paid in this month, advances included</span>
                 </button>
               </li>
             )}

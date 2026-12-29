@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { isAdmin } from '../src/lib/access.js';
 import { ENTRIES } from '../src/lib/live.js';
+import { offList } from '../src/lib/prices.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { diffState } from '../src/sync/diff.js';
 import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
@@ -315,6 +316,7 @@ export class Repo {
       const docs = await this.storage.readMany(names);
       const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
       if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
+      if (!isAdmin(user)) await this.#checkListPrice(user, [...newSales, ...(byCollection.get('proformas') || []).filter((o) => o.op !== 'delete' && o.record?.status !== 'converted')], docs);
       const writes = {};
       const applied = [];
       for (const name of names) {
@@ -335,6 +337,7 @@ export class Repo {
           if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
           // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
           if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
+          if (name === 'users' && op.op !== 'delete') existing?.invite ? (op.record.invite = existing.invite) : delete op.record.invite; // first-login links are made and used on the server only
           if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows);
           const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };
           putRow(rows, row);
@@ -382,6 +385,21 @@ export class Repo {
     }
   }
 
+  /** Logins that are not admins sell at the retail price of the list. A quotation keeps the price it was made with. */
+  async #checkListPrice(user, docsToCheck, docs) {
+    const units = docsToCheck.flatMap((o) => (o.record?.lines || []).map((l) => l.unit));
+    if (!units.length) return;
+    const more = await this.storage.readMany(['priceList', 'proformas', ...(docs.units ? [] : ['units'])]);
+    if (!(more.priceList || []).length) return;
+    const book = { priceList: more.priceList, units: docs.units || more.units || [] };
+    const quoted = new Set((more.proformas || []).filter((p) => p.status !== 'cancelled').flatMap((p) => (p.lines || []).map((l) => `${l.unit}|${+(l.base ?? l.price)}`)));
+    for (const o of docsToCheck) {
+      const lines = (o.record.lines || []).filter((l) => !quoted.has(`${l.unit}|${+(l.base ?? l.price)}`));
+      const [bad] = offList(book, lines, { team: user.team });
+      if (bad) throw httpError(403, `${bad.serial}: the retail price of the list is ₹${bad.list}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
+    }
+  }
+
   authorizeMeta(user, patch, meta = {}) {
     if (!patch || typeof patch !== 'object') return null;
     const out = {};
@@ -395,7 +413,7 @@ export class Repo {
     if (out.settings) {
       const base = patch.settingsWas || meta.settings || {};
       for (const k of ['live', 'openingFinal']) if (!same(base[k], out.settings[k]) && !(k === 'openingFinal' && !base[k] && user.role === 'owner')) throw httpError(403, '“Live” and the final opening position are changed on their own page only');
-      for (const k of ['importUntil', 'approvalMail', 'saleNo']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
+      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'priceSheet', 'whatsapp']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
       authorizeSettings(user, meta.settings || {}, out.settings);
       const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.

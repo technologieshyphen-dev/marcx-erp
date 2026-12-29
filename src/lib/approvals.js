@@ -46,7 +46,8 @@ export const REQUESTS = {
   moveAdvances: { label: 'Move salary advances into Payroll', run: (s, a) => moveAdvances(s, a, { name: a.approvedBy || '' }), target: () => null },
   correctAttendance: { label: 'Correct attendance', run: (s, a) => correctAttendance(s, a, { name: a.askedBy || a.approvedBy || '' }), target: (a) => ['attendance', attendanceId(a.staff, a.date)] },
   accountOpening: { label: 'Opening balance of an account', run: (s, a) => saveAccount(s, a.account), target: (a) => ['accounts', a.account.id] },
-  saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
+  saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
+  saleBelowList: { label: 'Sale below the list price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
   deleteRecord: { label: 'Delete a record', run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
   // Runs on the server only (POST /changes/decide): the browser is never allowed to take records out of the book.
   deleteMany: { label: 'Delete / cancel records', run: (s, a) => removeMany(s, a, { name: a.approvedBy || '', id: a.approvedById || '' }), target: () => null, onServer: true },

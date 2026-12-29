@@ -37,6 +37,8 @@ import {
 import { can, canAdd, seesCost } from '../lib/access.js';
 import { alive, locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
+import { ModelList, rateText } from '../components/prices.jsx';
+import { pricesFor } from '../lib/prices.js';
 import { ScanButton } from '../components/scan.jsx';
 import { AddSerialSheet, ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList, SerialTag } from '../components/unitExtras.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
@@ -46,6 +48,11 @@ import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+/** Today's prices of an item, for its details. The wholesale price is in the data only when this login may see it. */
+const priceLines = (st, u) => {
+  const p = pricesFor(st, { item: u.item, cond: u.cond });
+  return [p.max > 0 && ['Buying rate today', rateText(p)], p.wholesale > 0 && ['Wholesale price today', inr(p.wholesale)], p.retail > 0 && ['Retail price today', inr(p.retail)]].filter(Boolean);
+};
 function SendToDealerDialog({ unit, onClose }) {
   let { S, act } = useStore();
   let i = alive(S.contacts).filter((e) => e.types.includes('dealer'));
@@ -234,6 +241,7 @@ function UnitDetail({ id, onClose, onSend }) {
                 ...(r.repairCost(s.id) ? [['Repair cost added', inr(r.repairCost(s.id))]] : []),
               ]
             : []),
+          ...priceLines(st, s),
           ['Location', locationOf(s, st.settings)],
           ['Original bill', <BillBadge unit={s} />],
           ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
@@ -470,8 +478,10 @@ export function StockPage() {
               ['nobill', 'Bill pending', x.nobill.length, 'neg'],
               ['noserial', 'Serial pending', x.noserial.length, 'neg'],
               ['returned', 'Returned', x.returned.length],
+              ['models', 'All models', t.items.filter((q) => !q.deleted).length],
             ]}
           />
+          {a === 'models' && <ModelList q={s} cat={l} />}
           {S.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
               {b && ['in_stock', 'damaged', 'nobill'].includes(a) && (
@@ -482,7 +492,7 @@ export function StockPage() {
               <LabelButton units={S.slice(0, 60)}>{`Print labels (${Math.min(S.length, 60)})`}</LabelButton>
             </div>
           )}
-          <DataTable
+          {a !== 'models' && <DataTable
             rows={S}
             pick={del.pick}
             exportName="stock"
@@ -671,7 +681,7 @@ export function StockPage() {
                 <span className="num">{inr(S.reduce((t, n) => t + e.unitCost(n), 0))}</span>
               </div>
             }
-          />
+          />}
           <Hint>
             Items enter the Stock room only when the purchase is marked received. Tap a unit on the phone to
             see its actions and history.

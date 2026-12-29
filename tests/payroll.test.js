@@ -46,7 +46,7 @@ test('salary sheet: attendance, incentive, advance → draft, approved (fixed), 
   assert.equal(s.audit[0].action, 'Paid salary');
   const eng = createEngine(s);
   assert.equal(eng.accountBalances().Bank, 200000 - 17800);
-  assert.equal(eng.monthPL(P).sal, 18000 + 2500 + 700 - 1200 - 200, 'the full cost is an expense of the period');
+  assert.equal(eng.monthPL(P).sal, 6000 + 17800, 'what was paid in the period is its cost: the advances and the salary');
   tally(s);
   assert.throws(() => A.reopenSalary(s, { period: P, staff: id }, hawas), /already paid/);
   const l = eng.staffLedger(id);
@@ -70,7 +70,7 @@ test('December from Excel: approved, posted as expense of the period, money out,
   A.importSalaries(s, { period: P, rows }, hawas);
   const eng = createEngine(s);
   assert.deepEqual(eng.payroll(P).map((l) => [l.st.name, l.net, l.paid, l.status]), [['Nimisha', 16900, 16900, 'Paid'], ['New Person', 12000, 12000, 'Paid']]);
-  assert.equal(eng.monthPL(P).sal, 16900 + 2000 + 12000, 'the advance that was taken back is part of the cost');
+  assert.equal(eng.monthPL(P).sal, 16900 + 12000, 'what was paid in this month; the advance was given before the books began');
   assert.deepEqual(eng.accountBalances(), { Cash: -12000, Bank: 200000 - 16900 });
   tally(s);
   assert.match(A.checkSalaryRows(s, P, rows)[0].bad.join(), /already paid/);

@@ -27,7 +27,7 @@ export const ROLES = {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Attendance, leave and pay of their own; adds purchases and sales; price list. No other sales, no cost, profit or cash',
+    desc: 'Attendance, leave and pay of their own; adds purchases and sales; sees the price list. No other sales, no cost, profit or cash',
   },
   billing: {
     label: 'Billing – GST bills only',
@@ -167,6 +167,7 @@ export const PERMISSIONS = {
     docs: ACCESS_VIEW,
     returns: ACCESS_FULL,
     approvals: ACCESS_OWN,
+    prices: ACCESS_OWN,
     followups: ACCESS_OWN,
     custdocs: ACCESS_VIEW,
   },
@@ -184,6 +185,8 @@ export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
 /** Staff logins do not carry the receipts, so what a dealer paid or still owes is not shown to them (it would be wrong). */
 export const seesDues = (u) => !!u && !['staff', 'investor'].includes(u.role);
 export const seesCost = (u) => !!u && !['staff', 'billing', 'investor'].includes(u.role);
+/** May this login see the wholesale price? The owner and the admins always; for everybody else Hawas ticks it in Users & roles. */
+export const seesWholesale = (u) => isAdmin(u) || (!!u && u.role !== 'investor' && u.wholesale === true);
 /** Pages whose "New / Add" button the owner can switch on or off for each login. */
 export const ADD_AREAS = [
   ['purchases', 'Purchases'],
@@ -236,7 +239,7 @@ export const AREAS = [
   ['users', 'Users & roles'],
   ['audit', 'Audit log'],
   ['approvals', 'Approvals'],
-  ['prices', 'Purchase price ranges'],
+  ['prices', 'Prices'],
   ['partners', 'Profit'],
   ['attendance', 'Attendance'],
   ['staffprofit', 'Staff profit report'],

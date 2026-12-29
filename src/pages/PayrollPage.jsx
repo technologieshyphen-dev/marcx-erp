@@ -290,7 +290,7 @@ function AdvanceForm({ onClose, staff }) {
             {inr(over)} will be taken off the next salary.
           </Callout>
         )}
-        <Hint>An advance is a part of the salary. It is not counted again as an expense.</Hint>
+        <Hint>An advance is a part of the salary. The profit goes down on the day the money is paid.</Hint>
       </div>
     </Sheet>
   );
@@ -889,10 +889,10 @@ export function PayrollPage() {
       )}
       {!own && lines.length > 0 && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="Salary cost of the month" value={inr(sum('earned'))} icon={BadgeIndianRupeeIcon} />
+          <Stat label="Salary of the month" value={inr(sum('earned'))} icon={BadgeIndianRupeeIcon} />
           <Stat label="Advance taken off" value={inr(sum('deduct'))} icon={HandCoinsIcon} tone="warn" />
           <Stat label="Net pay" value={inr(sum('net'))} sub={`Due ${fmtDate(range.end)}`} tone="brand" />
-          <Stat label="Still to pay" value={inr(sum('balance'))} tone={sum('balance') > 0 ? 'neg' : 'ok'} />
+          <Stat label="Salary still to pay" value={inr(sum('balance'))} sub="For information. The profit changes only when it is paid" tone={sum('balance') > 0 ? 'neg' : 'ok'} />
         </div>
       )}
       {future && <Callout tone="info">This month has not started. The figures fill in by themselves.</Callout>}

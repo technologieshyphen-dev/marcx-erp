@@ -24,7 +24,7 @@ import { leaveBalance, leaveOk, leaveTypes } from '../lib/attendance.js';
 import { MyLeave } from '../components/attendance.jsx';
 import { HolidayCard } from '../components/settings.jsx';
 import { LeaveRequests } from './AttendancePage.jsx';
-import { TODAY, amountInWords, fmtDate, inr, waLink } from '../lib/format.js';
+import { TODAY, amountInWords, companyPhone, fmtDate, inr, waLink } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
@@ -134,10 +134,7 @@ function LetterDialog({ draft, onClose }) {
               <br />
               {S.settings.address}
               <br />
-              {'Ph '}
-              {S.settings.phone}
-              {' · '}
-              {S.settings.email}
+              {[companyPhone(S.settings) && `Ph ${companyPhone(S.settings)}`, S.settings.email].filter(Boolean).join(' · ')}
             </div>
           </div>
           <div className="text-right text-[12px]">

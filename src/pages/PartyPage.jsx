@@ -1,5 +1,6 @@
 import { ArrowLeftIcon, BellPlusIcon, DownloadIcon, HandCoinsIcon, ImageIcon, PencilIcon, PhoneIcon, PrinterIcon, TrashIcon, Undo2Icon } from 'lucide-react';
-import { DocsPanel, KycCard } from '../components/documents.jsx';
+import { DocsPanel, DownloadAll, KycCard } from '../components/documents.jsx';
+import { papersOf } from '../sync/bundle.js';
 import { ContactForm } from './ContactsPage.jsx';
 import { FollowupForm, FollowupsTable } from './FollowupsPage.jsx';
 import { useState } from 'react';
@@ -78,6 +79,7 @@ export function PartyPage() {
   const B = partyBook(c, S, id, from, to);
   const partyDocs = (S.docs || []).filter((d) => d.status !== 'removed' && B.bills.some((b) => b.id === d.pb));
   const partyFollow = (S.followups || []).filter((f) => f.party === id).sort((a, b) => a.due.localeCompare(b.due));
+  const papers = c.purchases().filter((p) => p.contact === id).sort((a, b) => a.date.localeCompare(b.date)).map((pb) => ({ pb, docs: papersOf(S, pb, { withId: false }) }));
   const both = B.sales.length > 0 && B.bills.length > 0;
   const openLines = dues ? c.dealerLines(id) : [];
   const oweLines = dues ? c.sellerLines(id) : [];
@@ -156,6 +158,11 @@ export function PartyPage() {
       {(k.types || []).includes('seller') && user.role !== 'billing' && (
         <div className="mb-4">
           <KycCard contact={id} />
+          {papers.length > 0 && (
+            <div className="mt-2.5">
+              <DownloadAll name={`${k.name} all papers`} bills={papers} extra={c.kycOf(id).filter((d) => d.fileId)} />
+            </div>
+          )}
         </div>
       )}
       {dues && (openLines.length > 0 || oweLines.length > 0 || +k.opening !== 0) && (

@@ -51,7 +51,7 @@ export const REQUESTS = {
   deleteRecord: { label: 'Delete a record', run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
   // Runs on the server only (POST /changes/decide): the browser is never allowed to take records out of the book.
   deleteMany: { label: 'Delete / cancel records', run: (s, a) => removeMany(s, a, { name: a.approvedBy || '', id: a.approvedById || '' }), target: () => null, onServer: true },
-  confirmDraft: { label: 'Confirm entry made via Claude', run: (s, a) => A.runDraft(s, a), target: () => null },
+  confirmDraft: { label: 'Confirm entry made by AI', run: (s, a) => A.runDraft(s, a), target: () => null },
 };
 
 /** Records the request after a dry run, so impossible requests are refused at once. */

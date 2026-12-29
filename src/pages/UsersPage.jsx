@@ -3,6 +3,7 @@ import {
   CopyIcon,
   EyeIcon,
   KeyRoundIcon,
+  MailIcon,
   MinusIcon,
   PencilIcon,
   PowerIcon,
@@ -11,7 +12,7 @@ import {
   Undo2Icon,
   UserPlusIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -91,7 +92,7 @@ function UserForm({ user, onClose }) {
                     ref: a.username,
                     detail: ROLES[a.role].label,
                   },
-                  user ? 'User updated' : own ? 'User created. Press “First login” and let the person scan the code' : 'User created — they can sign in now'
+                  user ? 'User updated' : own ? 'User created. Press “First login” to send the link' : 'User created — they can sign in now'
                 )
               ) {
                 onClose();
@@ -235,7 +236,7 @@ function UserForm({ user, onClose }) {
         {!['investor', 'owner', 'admin'].includes(a.role) && i.role === 'owner' && (
           <Toggle checked={!!a.wholesale} onChange={(v) => d({ wholesale: v })} label="Can see wholesale price" hint="Off: only the retail price, everywhere. Prices are changed by Hawas only." />
         )}
-        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They choose the password themselves" hint="You give them a first-login link. Nobody else knows the password." />}
+        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by e-mail with the button “First login”. No password to think of." />}
         {(user || !own) && <Field
           label={user ? 'New password (leave empty to keep)' : 'Password'}
           required={!user}
@@ -306,37 +307,91 @@ function RoleMatrix() {
     </div>
   );
 }
-/** The first-login link of one person: a QR code to scan with their own phone, or a link to copy. No password is sent to anybody. */
-function InviteSheet({ user: who, onClose }) {
-  let { toast, saveNow, syncNow } = useStore();
-  let [link, setLink] = useState(null);
-  let [qr, setQr] = useState('');
-  useEffect(() => {
-    let on = true;
-    (async () => {
+const mailOf = (S, u) => u.email || S.staff.find((x) => x.id === u.staffId)?.email || '';
+const goodMail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v).trim());
+
+/** First login for one or several people: the link goes to each e-mail address. For somebody beside you there is a QR code. */
+function InviteSheet({ people, onClose }) {
+  let { S, toast, saveNow, syncNow } = useStore();
+  let [mails, setMails] = useState(() => Object.fromEntries(people.map((u) => [u.id, mailOf(S, u)])));
+  let [state, setState] = useState({}); // id → 'busy' | 'sent' | error text
+  let [qr, setQr] = useState(null); // { url, img } | 'busy'
+  let one = people.length === 1 ? people[0] : null;
+  let ready = people.filter((u) => goodMail(mails[u.id]) && state[u.id] !== 'sent');
+  let working = Object.values(state).includes('busy');
+  let send = async () => {
+    let saved = await saveNow();
+    if (saved.error) return toast(saved.error, 'neg');
+    let sent = 0;
+    for (let u of ready) {
+      setState((x) => ({ ...x, [u.id]: 'busy' }));
+      try {
+        await api.invite(u.id, mails[u.id].trim());
+        setState((x) => ({ ...x, [u.id]: 'sent' }));
+        sent++;
+      } catch (e) {
+        setState((x) => ({ ...x, [u.id]: e.message }));
+      }
+    }
+    if (sent) (toast(`${sent} e-mail${sent === 1 ? '' : 's'} sent`), syncNow());
+  };
+  let showQr = async () => {
+    setQr('busy');
+    try {
       let saved = await saveNow();
       if (saved.error) throw new Error(saved.error);
-      let r = await api.invite(who.id);
+      let r = await api.invite(one.id);
       let QR = (await import('qrcode')).default;
-      let img = await QR.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' });
-      if (on) (setLink(r), setQr(img), syncNow());
-    })().catch((e) => (toast(e.message, 'neg'), onClose()));
-    return () => (on = false);
-  }, [who.id]); // eslint-disable-line react-hooks/exhaustive-deps
+      setQr({ url: r.url, img: await QR.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' }) });
+      syncNow();
+    } catch (e) {
+      setQr(null);
+      toast(e.message, 'neg');
+    }
+  };
   return (
-    <Sheet open onClose={onClose} title={`First login of ${who.name}`} footer={<Button onClick={onClose}>Done</Button>}>
-      <div className="grid gap-3 text-[13.5px]">
-        <p>
-          User name: <b className="font-mono">{who.username}</b>
-        </p>
-        <p>{who.name} scans this with their own phone and chooses a password. It works once, for 7 days.</p>
-        {qr ? <img src={qr} alt={`QR code for the first login of ${who.name}`} className="mx-auto w-60 rounded-2xl border border-line" /> : <Hint>Making the link…</Hint>}
-        {link && (
-          <Button variant="secondary" icon={CopyIcon} onClick={() => navigator.clipboard.writeText(link.url).then(() => toast('Link copied. Give it only to this person'))}>
-            Copy the link
+    <Sheet
+      open
+      onClose={onClose}
+      title={one ? `First login of ${one.name}` : 'Send the login links by e-mail'}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
           </Button>
+          <Button icon={MailIcon} disabled={!ready.length || working} onClick={send}>
+            {working ? 'Sending…' : one ? 'Send the link' : `Send ${ready.length || ''} link${ready.length === 1 ? '' : 's'}`}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 text-[13.5px]">
+        <p>{one ? one.name : 'Each person'} gets an e-mail with a button. One press and they are in, no password needed. The link works once, for 7 days.</p>
+        {people.map((u) => (
+          <Field key={u.id} label={`E-mail of ${u.name}`} error={state[u.id] && !['busy', 'sent'].includes(state[u.id]) ? state[u.id] : ''} hint={state[u.id] === 'sent' ? 'Sent ✓' : state[u.id] === 'busy' ? 'Sending…' : `User name: ${u.username}`}>
+            <Input type="email" inputMode="email" autoComplete="off" autoCapitalize="none" placeholder="name@gmail.com" value={mails[u.id]} disabled={['busy', 'sent'].includes(state[u.id])} onChange={(e) => setMails({ ...mails, [u.id]: e.target.value })} />
+          </Field>
+        ))}
+        {one && !qr && state[one.id] !== 'sent' && (
+          <div className="border-t border-line pt-3">
+            <p className="text-muted">
+              Is {one.name} beside you, without e-mail? Show a QR code: a square picture. {one.name} points the phone camera at it, and the page to choose a password opens.
+            </p>
+            <Button size="sm" variant="ghost" icon={QrCodeIcon} className="mt-2" onClick={showQr}>
+              Show the QR code
+            </Button>
+          </div>
         )}
-        <Hint>Whoever opens the link first gets this login, so show it only to {who.name}. If it was used by somebody else, make a new one here; the old one stops.</Hint>
+        {qr === 'busy' && <Hint>Making the QR code…</Hint>}
+        {qr?.img && (
+          <div className="grid gap-3 border-t border-line pt-3">
+            <img src={qr.img} alt={`QR code for the first login of ${one.name}`} className="mx-auto w-60 rounded-2xl border border-line" />
+            <Button variant="secondary" icon={CopyIcon} onClick={() => navigator.clipboard.writeText(qr.url).then(() => toast('Link copied. Give it only to this person'))}>
+              Copy the link
+            </Button>
+            <Hint>Whoever opens it first gets this login, so show it only to {one.name}. An older link of {one.name} stops working.</Hint>
+          </div>
+        )}
       </div>
     </Sheet>
   );
@@ -349,6 +404,7 @@ export function UsersPage() {
   let [removing, setRemoving] = useState(null);
   let [invite, setInvite] = useState(null);
   let missing = staffWithoutLogin(S);
+  let waiting = S.users.filter((u) => u.firstLogin && u.active && !u.deleted);
   let s = can(user, 'users', 'full');
   let gone = S.users.filter((e) => e.deleted);
   let live = S.users.filter((e) => !e.deleted);
@@ -386,12 +442,25 @@ export function UsersPage() {
           tone="warn"
           title={`${missing.map((x) => x.name).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no login yet`}
           action={
-            <Button size="sm" onClick={() => act((t) => makeStaffLogins(t, missing.map((x) => x.id), user.id), { action: 'Created user', ref: missing.map((x) => x.name).join(', '), detail: 'Staff, password by themselves' }, 'Logins made. Now give each one the first-login link')}>
+            <Button size="sm" onClick={() => act((t) => makeStaffLogins(t, missing.map((x) => x.id), user.id), { action: 'Created user', ref: missing.map((x) => x.name).join(', '), detail: 'Staff, password by themselves' }, 'Logins made. Now send the links by e-mail')}>
               Make {missing.length === 1 ? 'the login' : `${missing.length} logins`}
             </Button>
           }
         >
-          Role “Staff”. Each one chooses their own password with a first-login link.
+          Role “Staff”. After that you send each one a login link by e-mail.
+        </Callout>
+      )}
+      {s && mode === 'server' && waiting.length > 0 && (
+        <Callout
+          tone="info"
+          title={`${waiting.map((x) => x.name).join(', ')}: not signed in yet`}
+          action={
+            <Button size="sm" icon={MailIcon} onClick={() => setInvite(waiting)}>
+              Send the login {waiting.length === 1 ? 'link' : 'links'} by e-mail
+            </Button>
+          }
+        >
+          Each one gets an e-mail with a button and is in with one press.
         </Callout>
       )}
       <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>
@@ -457,7 +526,7 @@ export function UsersPage() {
               label: 'Status',
               render: (e) =>
                 e.active && e.firstLogin ? (
-                  <Badge tone="warn">No password yet</Badge>
+                  <Badge tone={e.firstLogin === 'sent' ? 'info' : 'warn'}>{e.firstLogin === 'sent' ? 'Link sent' : 'Not signed in yet'}</Badge>
                 ) : e.active ? (
                   <Badge tone="ok" dot>
                     Active
@@ -481,7 +550,7 @@ export function UsersPage() {
                       onClick={() => i(e)}
                     />
                     {mode === 'server' && e.id !== user.id && (
-                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={QrCodeIcon} aria-label={`First-login link of ${e.name}`} onClick={() => setInvite(e)}>
+                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={MailIcon} aria-label={`First-login link of ${e.name}`} onClick={() => setInvite([e])}>
                         {e.firstLogin ? 'First login' : ''}
                       </Button>
                     )}
@@ -556,7 +625,7 @@ export function UsersPage() {
         <RoleMatrix />
       </Card>
       {r !== undefined && <UserForm user={r} onClose={() => i(undefined)} />}
-      {invite && <InviteSheet user={invite} onClose={() => setInvite(null)} />}
+      {invite && <InviteSheet people={invite} onClose={() => setInvite(null)} />}
       <PromptDialog
         open={!!a}
         onClose={() => o(null)}

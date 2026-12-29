@@ -62,7 +62,8 @@ function ChangePasswordDialog({ open, onClose }) {
           <Button
             onClick={async () => {
               s('');
-              if ((await hashPassword(i.old)) !== user.pass) {
+              // a login that uses e-mail links has no password yet
+              if (user.pass && (await hashPassword(i.old)) !== user.pass) {
                 return s('Current password is wrong');
               }
               let e = passwordProblem(i.a);
@@ -100,7 +101,7 @@ function ChangePasswordDialog({ open, onClose }) {
       }
     >
       <div className="flex flex-col gap-3">
-        <Field label="Current password">
+        {user.pass && <Field label="Current password">
           <Input
             type="password"
             value={i.old}
@@ -112,7 +113,7 @@ function ChangePasswordDialog({ open, onClose }) {
             }
             autoComplete="current-password"
           />
-        </Field>
+        </Field>}
         <Field label="New password" hint="At least 8 characters, letters and numbers">
           <Input
             type="password"

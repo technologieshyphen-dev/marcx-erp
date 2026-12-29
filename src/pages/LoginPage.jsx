@@ -286,36 +286,50 @@ function Recover({ onBack }) {
   );
 }
 
-/** The secret of a first-login link. It stands behind the # of the address, so it is never sent to a server log. */
-const welcomeToken = () => (window.location.hash.match(/^#welcome=([\w.-]+)$/) || [])[1] || '';
-export const isWelcome = () => !!welcomeToken();
+/** The secret of a link stands behind the # of the address, so it is never sent to a server log. */
+const linkIn = (kind) => (window.location.hash.match(new RegExp(`^#${kind}=([\\w.-]+)$`)) || [])[1] || '';
+export const isWelcome = () => !!(linkIn('welcome') || linkIn('enter'));
 
-/** First login: the person chooses the own password. */
+const Stay = ({ on, set }) => (
+  <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
+    <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => set(e.target.checked)} /> Stay signed in on this phone for 30 days
+  </label>
+);
+const Wrong = ({ text }) =>
+  text ? (
+    <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
+      {text}
+    </p>
+  ) : null;
+
+/** Opened from an e-mail (or a QR code): the first login, or a sign-in link. One press and the person is in. */
 export function WelcomePage({ onDone }) {
-  const [token] = useState(welcomeToken);
+  const { enterSession } = useStore();
+  const [first] = useState(() => linkIn('welcome'));
+  const [key] = useState(() => linkIn('enter'));
   const [who, setWho] = useState(null);
+  const [withPass, setWithPass] = useState(false);
   const [password, setPassword] = useState('');
   const [again, setAgain] = useState('');
   const [show, setShow] = useState(false);
+  const [stay, setStay] = useState(true);
   const [error, setError] = useState('');
   const [bad, setBad] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api.welcome(token).then(setWho, (e) => setBad(e.message));
-  }, [token]);
+    (first ? api.welcome(first) : api.useLink(key)).then(setWho, (e) => setBad(e.message));
+  }, [first, key]);
   const leave = (name = '') => {
     window.history.replaceState(null, '', '/');
     onDone(name);
   };
-  const save = async (e) => {
-    e.preventDefault();
-    const wrong = passwordProblem(password) || (password !== again ? 'The two passwords are not the same' : '');
-    if (wrong) return setError(wrong);
+  const go = async (job) => {
     setBusy(true);
     setError('');
     try {
-      const r = await api.welcome(token, password);
-      leave(r.username);
+      const r = await job();
+      if (r.token) enterSession(r);
+      leave(r.token ? '' : r.username);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -332,9 +346,43 @@ export function WelcomePage({ onDone }) {
       </AuthShell>
     );
   if (!who) return <AuthShell>{<p className="text-[14px] text-muted">Opening…</p>}</AuthShell>;
+  if (key || (who.direct && !withPass))
+    return (
+      <AuthShell>
+        <div className="animate-fade-up">
+          <h2 className="text-[28px] font-bold">{key ? `Hello, ${who.name}` : `Welcome, ${who.name}`}</h2>
+          <p className="mt-1 text-[14px] text-muted">{key ? 'Press the button to go in.' : 'Your login is ready. Press the button to go in; you need no password.'}</p>
+          <div className="mt-6 grid gap-4">
+            <Stay on={stay} set={setStay} />
+            <Wrong text={error} />
+            <Button size="lg" iconRight={ArrowRightIcon} disabled={busy} className="w-full" onClick={() => go(() => (key ? api.useLink(key, { go: true, stay }) : api.welcome(first, { enter: true, stay })))}>
+              {busy ? 'Opening…' : 'Go in'}
+            </Button>
+            {!key && (
+              <>
+                <p className="text-[13px] text-muted">
+                  Next time: type <b className="break-all text-ink">{who.email}</b> on the sign-in page and press “Get a sign-in link by e-mail”.
+                </p>
+                <button type="button" className="min-h-10 text-[13.5px] font-semibold text-brand underline" onClick={() => setWithPass(true)}>
+                  I want to choose a password
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </AuthShell>
+    );
   return (
     <AuthShell>
-      <form className="animate-fade-up" onSubmit={save}>
+      <form
+        className="animate-fade-up"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const wrong = passwordProblem(password) || (password !== again ? 'The two passwords are not the same' : '');
+          if (wrong) return setError(wrong);
+          go(() => api.welcome(first, { password, stay }));
+        }}
+      >
         <h2 className="text-[28px] font-bold">Welcome, {who.name}</h2>
         <p className="mt-1 text-[14px] text-muted">
           Your user name is <b className="text-ink">{who.username}</b>. Choose your own password. Nobody else sees it.
@@ -353,13 +401,10 @@ export function WelcomePage({ onDone }) {
           <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
             <input type="checkbox" className="h-5 w-5" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the password
           </label>
-          {error && (
-            <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
-              {error}
-            </p>
-          )}
+          <Stay on={stay} set={setStay} />
+          <Wrong text={error} />
           <Button type="submit" size="lg" disabled={busy || !password} className="w-full">
-            {busy ? 'Saving…' : 'Save my password'}
+            {busy ? 'Saving…' : 'Save my password and go in'}
           </Button>
         </div>
       </form>
@@ -367,8 +412,50 @@ export function WelcomePage({ onDone }) {
   );
 }
 
+/** After "Get a sign-in link by e-mail". It never says whether the login exists. */
+function LinkSent({ login, onBack }) {
+  const [wait, setWait] = useState(60);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!wait) return;
+    const t = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+  return (
+    <div className="animate-fade-up">
+      <button type="button" onClick={onBack} className="mb-6 inline-flex min-h-10 items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+        <ArrowLeftIcon className="h-4 w-4" /> Back
+      </button>
+      <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-soft text-brand">
+        <MailIcon className="h-7 w-7" />
+      </span>
+      <h2 className="mt-5 text-[26px] font-bold">Look in your e-mail</h2>
+      <p className="mt-2 text-[14px] text-muted">
+        If <b className="break-all text-ink">{login}</b> has an e-mail address with us, a link is on its way. Open it on this phone and press the button. It works for 15 minutes.
+      </p>
+      <p className="mt-3 text-[14px] text-muted">Nothing there after two minutes? Look in Spam. If it is not there either, ask Hawas to add your e-mail address. Owner, admin and CA sign in with the password.</p>
+      <div className="mt-6 grid gap-3">
+        <Wrong text={error} />
+        <Button
+          size="lg"
+          variant="secondary"
+          className="w-full"
+          disabled={wait > 0}
+          onClick={() => {
+            setWait(60);
+            setError('');
+            api.mailLink(login).catch((e) => setError(e.message));
+          }}
+        >
+          {wait > 0 ? `Send again in ${wait} s` : 'Send again'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function LoginPage({ name = '' }) {
-  const { login, startSession, S } = useStore();
+  const { login, startSession, S, health } = useStore();
   const [username, setUsername] = useState(name);
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
@@ -376,6 +463,7 @@ export function LoginPage({ name = '' }) {
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(null);
   const [recovering, setRecovering] = useState(false);
+  const [mailed, setMailed] = useState('');
   const { mode } = useStore();
   const [people, setPeople] = useState([]);
   useEffect(() => {
@@ -393,6 +481,8 @@ export function LoginPage({ name = '' }) {
             setError('');
           }}
         />
+      ) : mailed ? (
+        <LinkSent login={mailed} onBack={() => setMailed('')} />
       ) : pending ? (
         <TwoStep pending={pending} onBack={() => setPending(null)} />
       ) : (
@@ -460,6 +550,35 @@ export function LoginPage({ name = '' }) {
             <Button type="submit" size="lg" iconRight={ArrowRightIcon} disabled={busy} className="mt-1 w-full">
               {busy ? 'Checking…' : 'Sign in'}
             </Button>
+            {mode === 'server' && health?.mail && (
+              <>
+                <div className="flex items-center gap-3 text-[12px] font-semibold text-muted">
+                  <span className="h-px flex-1 bg-line" /> or without a password <span className="h-px flex-1 bg-line" />
+                </div>
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="secondary"
+                  icon={MailIcon}
+                  disabled={busy}
+                  className="w-full"
+                  onClick={async () => {
+                    setError('');
+                    if (!username.trim()) return setError('Type your e-mail address above first');
+                    setBusy(true);
+                    try {
+                      await api.mailLink(username.trim());
+                      setMailed(username.trim());
+                    } catch (e) {
+                      setError(e.message);
+                    }
+                    setBusy(false);
+                  }}
+                >
+                  Get a sign-in link by e-mail
+                </Button>
+              </>
+            )}
           </div>
           {people.length > 0 && (
             <div className="mt-9">

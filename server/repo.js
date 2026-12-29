@@ -337,6 +337,8 @@ export class Repo {
           if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
           // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
           if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
+          // a password that somebody else resets ends the old sign-ins
+          if (name === 'users' && op.op === 'update' && existing && op.id !== user.id && op.record.pass !== existing.pass) op.record.since = new Date().toISOString();
           if (name === 'users' && op.op !== 'delete') existing?.invite ? (op.record.invite = existing.invite) : delete op.record.invite; // first-login links are made and used on the server only
           if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows);
           const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };

@@ -92,8 +92,13 @@ export async function fetchMoneySheet(link) {
 export const api = {
   health: () => request('GET', '/health', { token: '', timeout: 20000 }),
   login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
-  invite: (id) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: {}, timeout: 60000 }),
-  welcome: (token, password) => request('POST', '/auth/invite', { body: { token, ...(password !== undefined ? { password } : {}) }, token: '', timeout: 60000 }),
+  /** email: the link goes there; without it the link comes back, for a QR code. */
+  invite: (id, email) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: email === undefined ? {} : { email }, timeout: 60000 }),
+  welcome: (token, more = {}) => request('POST', '/auth/invite', { body: { token, ...more }, token: '', timeout: 60000 }),
+  mailLink: (login) => request('POST', '/auth/link', { body: { login }, token: '', timeout: 60000 }),
+  useLink: (key, more = {}) => request('POST', '/auth/link/use', { body: { key, ...more }, token: '', timeout: 60000 }),
+  museClient: () => request('POST', '/ai-apps/client', { body: {} }),
+  stopAi: () => request('POST', '/ai-apps/stop', { body: {}, timeout: 60000 }),
   people: () => request('GET', '/auth/people', { token: '', timeout: 20000 }),
   recover: (payload) => request('POST', '/auth/recover', { body: payload, token: '' }),
   verify: (challenge, code) => request('POST', '/auth/verify', { body: { challenge, code }, token: '' }),

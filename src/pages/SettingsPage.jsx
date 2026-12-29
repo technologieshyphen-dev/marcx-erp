@@ -34,6 +34,7 @@ import { MoneyAccountsCard } from '../components/money.jsx';
 import { ResetDemoCard } from '../components/remove.jsx';
 import { StorageCard } from '../components/storage.jsx';
 import { AiCard } from '../components/ai.jsx';
+import { AssistantsCard } from '../components/assistants.jsx';
 import { WhatsAppCard } from '../components/whatsapp.jsx';
 import { STATE_CODES, TODAY, fmtDate, isDemoPhone } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
@@ -94,7 +95,7 @@ export function SettingsPage() {
           </Card>,
     ] },
     { id: 'attendance', label: 'Staff & leave', cards: [<OfficeTimesCard key="office" />, <HolidayCard key="hol" />, <VisibilityCard key="see" />] },
-    { id: 'smart', label: 'AI & WhatsApp', wide: true, show: admin, cards: [<AiCard key="ai2" />, <WhatsAppCard key="wa" />] },
+    { id: 'smart', label: 'AI & WhatsApp', wide: true, show: admin, cards: [<AssistantsCard key="chat" />, <AiCard key="ai2" />, <WhatsAppCard key="wa" />] },
     { id: 'accounts', label: 'Money accounts', wide: true, cards: [<MoneyAccountsCard key="money" />] },
     { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
     { id: 'company', label: 'Company', cards: [
@@ -234,21 +235,6 @@ export function SettingsPage() {
                 Issued bills are cancelled with a reason, never deleted. Other records can be deleted by an admin with
                 an e-mailed code and wait 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
-            </div>
-          </Card>,
-          <Card key="ai" title="Claude (AI) connection" icon={ShieldCheckIcon}>
-            <div className="flex flex-col gap-2 text-[13px]">
-              <p>
-                Work by chat: “add purchase: Daikin 1 ton 3 star from Anil Thrissur ₹25,800 cash”, “what does this dealer still owe?”, “export this month&apos;s sales”.
-              </p>
-              <ol className="list-decimal pl-5 text-muted">
-                <li>In Claude: Settings → Connectors → Add custom connector.</li>
-                <li>
-                  Paste this URL: <b className="select-all font-mono text-ink">{window.location.origin}/api/mcp</b>
-                </li>
-                <li>Sign in with your MARCX login. Claude can do only what your role can do.</li>
-              </ol>
-              <Hint>Everything Claude enters waits as a draft (Approvals → Confirm & post) or a proforma. The audit log marks it “via Claude”.</Hint>
             </div>
           </Card>,
     ] },

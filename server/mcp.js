@@ -1,4 +1,4 @@
-// Claude connection: an MCP server at /api/mcp (Streamable HTTP, JSON responses) with OAuth 2.1 sign-in
+// AI connection (Claude, Muse and others): an MCP server at /api/mcp (Streamable HTTP, JSON responses) with OAuth 2.1 sign-in
 // using the same ERP logins and permissions. Every write becomes a draft / proforma / pending entry that
 // the user confirms in the app (Approvals → Confirm); nothing is posted to the books directly.
 import crypto from 'node:crypto';
@@ -37,7 +37,7 @@ function rateLimit(key) {
   const now = Date.now();
   const list = (hits.get(key) || []).filter((t) => now - t < 60_000);
   if (list.length >= RATE.perMinute) {
-    const e = new Error('Too many requests from this Claude connection — wait a minute.');
+    const e = new Error('Too many requests from this AI connection — wait a minute.');
     e.status = 429;
     throw e;
   }
@@ -75,6 +75,21 @@ function readClient(clientId) {
   return c && c.typ === 'client' ? c : null;
 }
 
+/** Which assistant it is, by the address the sign-in goes back to: a name alone can be made up. */
+const APPS = [[/(^|\.)claude\.(ai|com)$/, 'Claude'], [/(^|\.)(muse\.ai|agent\.meta\.ai)$/, 'Muse'], [/(^|\.)(chatgpt|openai)\.com$/, 'ChatGPT']];
+function appOf(uri, name = '') {
+  const host = new URL(uri).hostname;
+  const known = APPS.find(([re]) => re.test(host))?.[1];
+  if (known) return known;
+  const own = String(name).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 30);
+  return ['localhost', '127.0.0.1'].includes(host) ? own || 'AI app' : `${own || 'AI app'} (${host})`;
+}
+/** The client id is a signed copy of what was registered (RFC 7591), so nothing has to be stored. It is not a secret. */
+export function makeClient(name, uris) {
+  const clientId = signData({ typ: 'client', cid: crypto.randomBytes(8).toString('hex'), name, redirect_uris: uris }, 5 * 365 * 24 * 3600_000);
+  return { client_id: clientId, client_name: name, redirect_uris: uris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
+}
+
 function page(title, body) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><style>
@@ -87,7 +102,7 @@ button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:12px;backg
 ul{padding-left:18px;color:#596180;font-size:12.5px}</style></head><body><div class="card">${body}</div></body></html>`;
 }
 
-function loginPage(q, { error = '', challenge = '', sentTo = '', clientName = 'Claude' } = {}) {
+function loginPage(q, { error = '', challenge = '', sentTo = '', clientName = 'AI app' } = {}) {
   const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'scope']
     .map((k) => `<input type="hidden" name="${k}" value="${esc(q[k] || '')}">`)
     .join('');
@@ -95,9 +110,10 @@ function loginPage(q, { error = '', challenge = '', sentTo = '', clientName = 'C
     ? `<input type="hidden" name="challenge" value="${esc(challenge)}"><label>Code sent to ${esc(sentTo)}</label><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" autofocus required>`
     : `<label>Username / email / mobile</label><input name="login" autocomplete="username" autofocus required><label>Password</label><input name="password" type="password" autocomplete="current-password" required>`;
   return page(
-    'Connect Claude to MARCX ERP',
+    `Connect ${clientName} to MARCX ERP`,
     `<div class="brand">MARCX ERP</div><h1>Connect ${esc(clientName)}</h1>
 <p>Sign in with your ERP login. ${esc(clientName)} will be able to do only what your role can do. Every entry it makes waits as a draft until you confirm it in the app.</p>
+<p>After this you go back to <b>${esc(new URL(q.redirect_uri).host)}</b>. Go on only if you started this yourself.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}<form method="post">${hidden}${fields}<button type="submit">${challenge ? 'Verify and connect' : 'Sign in and connect'}</button></form>
 <ul><li>Read: search, statements, price ranges, period summary, exports</li><li>Write: drafts only (purchase, proforma, receipt, return)</li></ul>`
   );
@@ -105,18 +121,18 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}<form method="post">${hidd
 
 function validAuthorizeQuery(q) {
   const client = readClient(q.client_id);
-  if (!client) return 'Unknown client — remove the connector in Claude and add it again.';
+  if (!client) return 'Unknown client. Remove the connection in your AI app and add it again.';
   if (!client.redirect_uris.includes(q.redirect_uri)) return 'This redirect address is not registered for the client.';
   if (q.response_type && q.response_type !== 'code') return 'Only response_type=code is supported.';
   if (!q.code_challenge || (q.code_challenge_method || 'S256') !== 'S256') return 'PKCE (S256) is required.';
   return '';
 }
 
-export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromToken, httpError }) {
+export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromToken, endedBefore, httpError }) {
   const html = (body, status = 200) => ({ html: body, status });
   const finish = (q, user) => {
     const code = signData(
-      { typ: 'code', uid: user.id, cid: readClient(q.client_id).cid, ru: q.redirect_uri, cc: q.code_challenge },
+      { typ: 'code', uid: user.id, cid: readClient(q.client_id).cid, ru: q.redirect_uri, cc: q.code_challenge, via: appOf(q.redirect_uri, readClient(q.client_id).name) },
       5 * 60_000
     );
     const u = new URL(q.redirect_uri);
@@ -133,23 +149,19 @@ export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromTok
     ['GET', '/.well-known/oauth-protected-resource/:a', async ({ req }) => resourceMeta(req)],
     ['GET', '/.well-known/oauth-protected-resource/:a/:b', async ({ req }) => resourceMeta(req)],
 
-    // Dynamic client registration (RFC 7591): the client id is a signed copy of what was registered.
     ['POST', '/oauth/register', async ({ body }) => {
       const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
       if (!uris.length || !uris.every((u) => /^https:\/\//.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(u))) {
         throw httpError(400, 'redirect_uris must be https addresses');
       }
-      const name = String(body.client_name || 'Claude').slice(0, 60);
-      const cid = crypto.randomBytes(8).toString('hex');
-      const clientId = signData({ typ: 'client', cid, name, redirect_uris: uris }, 5 * 365 * 24 * 3600_000);
-      return { status: 201, body: { client_id: clientId, client_name: name, redirect_uris: uris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' } };
+      return { status: 201, body: makeClient(String(body.client_name || 'AI app').slice(0, 60), uris.slice(0, 10)) };
     }],
 
     ['GET', '/oauth/authorize', async ({ req }) => {
       const q = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
       const bad = validAuthorizeQuery(q);
       if (bad) return html(page('Cannot connect', `<h1>Cannot connect</h1><p>${esc(bad)}</p>`), 400);
-      return html(loginPage(q, { clientName: readClient(q.client_id).name }));
+      return html(loginPage(q, { clientName: appOf(q.redirect_uri, readClient(q.client_id).name) }));
     }],
 
     ['POST', '/oauth/authorize', async ({ req, body }) => {
@@ -157,7 +169,7 @@ export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromTok
       const q = { ...qs, ...body };
       const bad = validAuthorizeQuery(q);
       if (bad) return html(page('Cannot connect', `<h1>Cannot connect</h1><p>${esc(bad)}</p>`), 400);
-      const clientName = readClient(q.client_id).name;
+      const clientName = appOf(q.redirect_uri, readClient(q.client_id).name);
       const r = await repo();
       try {
         if (body.challenge) {
@@ -174,15 +186,18 @@ export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromTok
       }
     }],
 
-    ['POST', '/oauth/token', async ({ body }) => {
+    ['POST', '/oauth/token', async ({ req, body: sent }) => {
+      // some apps send the client id as "Basic" sign-in instead of in the form
+      const basic = /^Basic (.+)$/i.exec(req.headers.authorization || '');
+      const body = { ...sent, ...(!sent.client_id && basic ? { client_id: decodeURIComponent(Buffer.from(basic[1], 'base64').toString().split(':')[0]) } : {}) };
       const oauthError = (error, description) => ({ status: 400, body: { error, error_description: description } });
       const r = await repo();
       const users = await r.users();
-      const issue = (user, cid) => ({
-        access_token: issueAccessToken(user, { cid, via: 'claude' }, 3600_000),
+      const issue = (user, cid, via) => ({
+        access_token: issueAccessToken(user, { cid, via }, 3600_000),
         token_type: 'Bearer',
         expires_in: 3600,
-        refresh_token: signData({ typ: 'refresh', uid: user.id, cid }, 30 * 24 * 3600_000),
+        refresh_token: signData({ typ: 'refresh', uid: user.id, cid, via }, 30 * 24 * 3600_000),
         scope: 'erp',
       });
       if (body.grant_type === 'authorization_code') {
@@ -195,14 +210,15 @@ export function mcpRoutes({ repo, checkLogin, spendChallenge, currentUserFromTok
         if (b64url(crypto.createHash('sha256').update(verifier).digest()) !== c.cc) return oauthError('invalid_grant', 'PKCE check failed');
         const user = users.find((u) => u.id === c.uid && u.active);
         if (!user) return oauthError('invalid_grant', 'Login switched off');
-        return issue(user, c.cid);
+        return issue(user, c.cid, c.via || 'Claude');
       }
       if (body.grant_type === 'refresh_token') {
         const t = readData(String(body.refresh_token || ''));
         if (!t || t.typ !== 'refresh') return oauthError('invalid_grant', 'Refresh token expired — connect again');
         const user = users.find((u) => u.id === t.uid && u.active);
         if (!user) return oauthError('invalid_grant', 'Login switched off');
-        return issue(user, t.cid);
+        if (endedBefore(user.since, t) || endedBefore(user.aiSince, t)) return oauthError('invalid_grant', 'Disconnected in MARCX ERP. Connect again');
+        return issue(user, t.cid, t.via || 'Claude');
       }
       return oauthError('unsupported_grant_type', 'Use authorization_code or refresh_token');
     }],
@@ -278,7 +294,10 @@ async function load(user, ctx) {
   return { r, state, view, c: createEngine(view) };
 }
 
-/** Runs an action on a copy of the book and saves the difference as the user (with an audit entry "via Claude"). */
+/** The assistant this request comes from (old connections: Claude). */
+const via = (user) => (user.via && user.via !== 'claude' ? user.via : 'Claude');
+
+/** Runs an action on a copy of the book and saves the difference as the user (with an audit entry "via Claude", "via Muse"). */
 async function write(user, ctx, fn, audit) {
   const r = await ctx.repo();
   const { state } = await r.loadState();
@@ -288,8 +307,8 @@ async function write(user, ctx, fn, audit) {
   next.audit.unshift({
     id: `L${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`,
     at: new Date().toISOString(),
-    user: `${user.name} (via Claude)`,
-    action: `${audit.action} · via Claude`,
+    user: `${user.name} (via ${via(user)})`,
+    action: `${audit.action} · via ${via(user)}`,
     ref: audit.ref || (typeof result === 'string' ? result : ''),
     detail: audit.detail || '',
   });
@@ -321,7 +340,7 @@ const draft = (user, ctx, name, args, summary) =>
     (s) =>
       requestChange(
         s,
-        { action: 'confirmDraft', args: { draft: name, args, by: user.id, reason: 'Entered via Claude — confirm to post', via: 'Claude' }, ref: summary.ref, summary: summary.text },
+        { action: 'confirmDraft', args: { draft: name, args, by: user.id, reason: `Entered via ${via(user)} — confirm to post`, via: via(user) }, ref: summary.ref, summary: summary.text },
         user
       ),
     { action: `Draft ${name}`, ref: summary.ref, detail: summary.text }
@@ -567,7 +586,7 @@ const TOOLS = [
         ...(a.remark ? { remark: String(a.remark), remarkPrint: true } : {}),
         rangeReason: a.above_range_reason || '',
         kycReason: a.no_id_reason || '',
-        notes: 'Entered via Claude',
+        notes: `Entered via ${via(user)}`,
       };
       const total = lines.reduce((s, l) => s + l.price, 0);
       return draft(user, ctx, 'createPurchase', args, { ref: a.seller_name, text: `${lines.length} item(s) from ${a.seller_name} · ₹${total.toLocaleString('en-IN')}${args.payNow ? ` · paid ${args.mode} ₹${args.payNow.toLocaleString('en-IN')}` : ''}` });
@@ -602,7 +621,7 @@ const TOOLS = [
       const id = await write(
         user,
         ctx,
-        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || 'Made via Claude', byAdmin: isAdmin(user) }, user.id),
+        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || `Made via ${via(user)}`, byAdmin: isAdmin(user) }, user.id),
         { action: 'Created proforma', detail: `${lines.length} item(s) for ${a.buyer_name}` }
       );
       return { proforma: id, status: 'draft — open Sales → Proformas to convert it to an invoice', total: lines.reduce((s, l) => s + l.price, 0) };
@@ -619,7 +638,7 @@ const TOOLS = [
       const { view: S, c } = await load(user, ctx);
       const k = findParty(c, S, a.dealer);
       need(+a.amount > 0, 'Amount must be more than zero');
-      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', ...accountArg(S, a.account), utr: a.utr || a.reference || '', payer: a.payer || '', app: a.app || '', date: a.date || TODAY, note: 'Entered via Claude' }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}${a.utr ? ` · UTR ${a.utr}` : ''}` });
+      return draft(user, ctx, 'recordDealerReceipt', { contact: k.id, amount: +a.amount, mode: a.mode || 'Bank', ...accountArg(S, a.account), utr: a.utr || a.reference || '', payer: a.payer || '', app: a.app || '', date: a.date || TODAY, note: `Entered via ${via(user)}` }, { ref: k.name, text: `₹${(+a.amount).toLocaleString('en-IN')} from ${k.name} by ${a.mode || 'Bank'}${a.utr ? ` · UTR ${a.utr}` : ''}` });
     },
   },
   {
@@ -724,7 +743,7 @@ TOOLS.push(
           file: { id: saved.id, name: saved.name, mime, size: saved.size },
           original: { shop: a.original_shop, billNo: a.original_bill_no, billDate: a.original_bill_date, price: a.original_price, warrantyTill: a.warranty_till },
           warrantyTill: a.warranty_till,
-          note: 'Attached via Claude',
+          note: `Attached via ${via(user)}`,
         },
         { ref: pbId, text: `${A.DOC_TYPES[a.type]} for ${pbId}${unit ? ` · ${unit.serial}` : ''}` }
       );

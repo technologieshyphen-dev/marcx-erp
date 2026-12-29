@@ -394,7 +394,7 @@ test('server: first-login link, AI reading, file changes, automatic WhatsApp fro
     const key = made.body.url.split('#welcome=')[1];
     assert.ok(!JSON.stringify(await data()).includes('"invite"'), 'the link is not in the book that a browser gets');
     assert.equal((await api.call('POST', '/auth/invite', { token: 'U2.wrong' })).status, 410);
-    assert.deepEqual((await api.call('POST', '/auth/invite', { token: key })).body, { name: 'Asha', username: 'asha' });
+    assert.deepEqual((await api.call('POST', '/auth/invite', { token: key })).body, { name: 'Asha', username: 'asha', email: '', direct: false });
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'short' })).status, 400);
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'My-own-pass-7' })).status, 200);
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'Other-pass-8' })).status, 410, 'once only');

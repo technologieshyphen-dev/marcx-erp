@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import { startApi } from './helpers.js';
 
 let api;
-let token;
+let token; // of the AI connection
+let own; // of the owner in the app
 before(async () => {
   api = await startApi();
   await api.call('POST', '/setup', { company: { company: 'INMARKX DIGI HUB PRIVATE LIMITED' }, owner: { name: 'Hawas', username: 'hawas', email: 'h@example.com', password: 'Strong#Pass1' } });
@@ -56,6 +57,10 @@ test('OAuth: register → sign in with the ERP login → code → token (PKCE)',
   const again = await (await raw('POST', '/oauth/token', form({ grant_type: 'refresh_token', refresh_token: tok.refresh_token }), { 'Content-Type': 'application/x-www-form-urlencoded' })).json();
   assert.ok(again.access_token);
   token = tok.access_token;
+  own = (await api.call('POST', '/auth/login', { login: 'hawas', password: 'Strong#Pass1' })).body.token;
+  // it opens the AI connection and nothing else: it cannot read the whole book or write past the drafts
+  assert.equal((await api.call('GET', '/data', undefined, token)).status, 401);
+  assert.equal((await api.call('POST', '/sync', { ops: [] }, token)).status, 401);
 });
 
 test('MCP: initialize, list tools, read and draft', async () => {
@@ -67,12 +72,12 @@ test('MCP: initialize, list tools, read and draft', async () => {
   const names = list.body.result.tools.map((t) => t.name);
   for (const n of ['search', 'get_party_statement', 'get_investor_statement', 'create_purchase', 'create_sale_proforma', 'record_dealer_receipt', 'create_return', 'get_price_range', 'export_report', 'period_summary']) assert.ok(names.includes(n), n);
   // an item to buy
-  const s0 = (await api.call('GET', '/data', undefined, token)).body.state;
-  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'AcDAI1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, token);
+  const s0 = (await api.call('GET', '/data', undefined, own)).body.state;
+  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'AcDAI1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, own);
   const call = (name, args) => rpc('tools/call', { name, arguments: args });
   const d = await call('create_purchase', { seller_name: 'Shibin', seller_phone: '9847000111', seller_id_number: '1234 5678 9012', no_id_reason: 'Will send by WhatsApp', seller_place: 'Kannur', items: [{ model: 'Daikin 1 ton 3 star', serial: 'DK-777', price: 25800 }], paid_now: 25800, mode: 'Cash' });
   assert.equal(d.body.result.isError, false, d.body.result.content[0].text);
-  const st = (await api.call('GET', '/data', undefined, token)).body.state;
+  const st = (await api.call('GET', '/data', undefined, own)).body.state;
   assert.equal(st.purchases.length, 0); // nothing posted yet
   assert.equal(st.changes[0].action, 'confirmDraft');
   assert.equal(st.changes[0].via, 'Claude');
@@ -91,7 +96,7 @@ test('MCP: initialize, list tools, read and draft', async () => {
 test('MCP v3: units_without_bill and attach_purchase_document', async () => {
   const call = (name, args) => rpc('tools/call', { name, arguments: args });
   // post the drafted purchase first (owner confirms the draft in the app)
-  const st = (await api.call('GET', '/data', undefined, token)).body.state;
+  const st = (await api.call('GET', '/data', undefined, own)).body.state;
   assert.ok(st.changes.length);
   await api.call('POST', '/sync', {
     ops: [
@@ -99,7 +104,7 @@ test('MCP v3: units_without_bill and attach_purchase_document', async () => {
       { op: 'create', collection: 'units', id: 'UX', record: { id: 'UX', pb: 'PBX', serial: 'SN-X1', brand: 'LG', model: 'T1', price: 9000, status: 'in_stock' } },
       { op: 'create', collection: 'contacts', id: 'KX', record: { id: 'KX', name: 'Seller X', phone: '9847000222', types: ['seller'] } },
     ],
-  }, token);
+  }, own);
   const list = await call('units_without_bill', {});
   assert.equal(list.body.result.isError, false, list.body.result.content[0].text);
   assert.ok(list.body.result.structuredContent.units.some((u) => u.serial === 'SN-X1'));
@@ -107,7 +112,7 @@ test('MCP v3: units_without_bill and attach_purchase_document', async () => {
   const at = await call('attach_purchase_document', { serial: 'SN-X1', type: 'bill', file_base64: png, mime: 'image/png', original_shop: 'Flipkart', original_bill_no: 'FK-1' });
   assert.equal(at.body.result.isError, false, at.body.result.content[0].text);
   // the file is a draft until it is confirmed in the app
-  const st2 = (await api.call('GET', '/data', undefined, token)).body.state;
+  const st2 = (await api.call('GET', '/data', undefined, own)).body.state;
   const ch = st2.changes[0];
   assert.equal(ch.args.draft, 'addDocument');
   assert.equal(st2.docs.length, 0);
@@ -116,7 +121,7 @@ test('MCP v3: units_without_bill and attach_purchase_document', async () => {
   const next = structuredClone(st2);
   decideChange(next, { id: ch.id, approve: true }, next.users[0]);
   const d = diffState(st2, next);
-  assert.equal((await api.call('POST', '/sync', { ops: d.ops, meta: d.meta }, token)).status, 200);
+  assert.equal((await api.call('POST', '/sync', { ops: d.ops, meta: d.meta }, own)).status, 200);
   const bad = await call('attach_purchase_document', { serial: 'SN-X1', type: 'aadhaar_front', file_base64: png, mime: 'image/png' });
   assert.equal(bad.body.result?.isError ?? true, true);
   const kyc = await call('seller_kyc_status', { party: '9847000222' });

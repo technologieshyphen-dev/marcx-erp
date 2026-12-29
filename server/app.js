@@ -7,14 +7,14 @@ import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
 import { waitUntil } from '@vercel/functions';
 import { EXCEL_NAME, buildWorkbook } from './excel.js';
-import { codeMail, mailAvailable, maskEmail, sendMail } from './mail.js';
+import { codeMail, linkMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
 import { can, isAdmin } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { BUILD } from '../src/lib/build.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
-import { mcpRoutes } from './mcp.js';
+import { makeClient, mcpRoutes } from './mcp.js';
 import { canSeePurchase, canUseDeal, redactFor, visibleDocs } from './policy.js';
 import { SHAREABLE_DOCS, changeDocType, docLabel, docParty, renameDocument, replaceDocument } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
@@ -129,15 +129,24 @@ async function repo() {
   return new Repo(storage, { onChange: scheduleExcel });
 }
 
-async function currentUser(req, r) {
+async function currentUser(req, r, { ai = false } = {}) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   const session = verifyToken(token);
-  if (!session || (session.typ && session.typ !== 'access')) throw httpError(401, 'Your session has ended. Please sign in again.');
+  // the token of an AI connection opens /api/mcp and nothing else, so its entries always wait as drafts
+  if (!session || session.typ !== (ai && session.typ ? 'access' : undefined)) throw httpError(401, 'Your session has ended. Please sign in again.');
   const user = (await r.users()).find((u) => u.id === session.uid);
   if (!user || !user.active) throw httpError(401, 'This login is switched off.');
-  return user;
+  if (endedBefore(user.since, session) || (session.typ && endedBefore(user.aiSince, session))) throw httpError(401, 'Your session has ended. Please sign in again.');
+  return ai ? { ...user, via: session.typ ? session.via : '' } : user;
 }
+/** Was this token made before the sign-ins of the login were ended (new link, password reset, "Disconnect")? */
+export const endedBefore = (since, token) => !!since && (token.iat || 0) < Date.parse(since);
+/** They sign in with the password and an e-mailed code, never with a link alone. */
+const STRONG = ['owner', 'admin', 'accountant'];
+const LINK_TTL = 15 * 60_000;
+const LONG_HOURS = 30 * 24;
+const siteOf = (req) => config.siteUrl || originOf(req);
 
 const publicUser = ({ pass, invite, ...u }) => u;
 
@@ -191,7 +200,7 @@ async function checkLogin(r, login, password) {
   );
   if (!user) throw httpError(401, 'No user with that username, email or mobile');
   if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
-  if (!user.pass) throw httpError(403, 'This login has no password yet. Open the first-login link that Hawas gives you, and choose your own password there.');
+  if (!user.pass) throw httpError(403, 'This login has no password. Press “Get a sign-in link by e-mail”, or open the first-login link from Hawas.');
   // Too many wrong passwords lock the login for a while (stops password guessing).
   const auth = (await r.storage.read('auth')) || { challenges: {} };
   const fail = auth.fails?.[user.id];
@@ -222,8 +231,8 @@ async function checkLogin(r, login, password) {
   return { user, state, rev };
 }
 
-function session(user, state, rev) {
-  return { token: issueToken(user), user: publicUser(user), state: sanitize(state, user), rev };
+function session(user, state, rev, hours) {
+  return { token: issueToken(user, hours), user: publicUser(user), state: sanitize(state, user), rev };
 }
 
 /** Sends the 6-digit code an admin must type before records are deleted or the book is reset. */
@@ -549,20 +558,44 @@ const routes = [
   }],
 
   // ---- first login: the person chooses the password himself. The link works once, for 7 days, and nobody else learns the password ----
-  ['POST', '/users/:id/invite', async ({ req, params }) => {
+  ['POST', '/users/:id/invite', async ({ req, params, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
     if (!isAdmin(user)) throw httpError(403, 'Only an admin can make a first-login link');
     const target = (await r.users()).find((u) => u.id === params.id && !u.deleted);
     if (!target) throw httpError(404, 'Login not found');
     if (user.role !== 'owner' && ['owner', 'admin'].includes(target.role)) throw httpError(403, 'Only the super admin can do this for an owner / admin login');
+    // by e-mail: the address is saved with the login, the link goes there and is not shown here
+    const mail = body?.email === undefined ? '' : String(body.email).trim();
+    if (body?.email !== undefined) {
+      if (!EMAIL_RE.test(mail)) throw httpError(400, `${target.name}: the e-mail address looks wrong`);
+      if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Turn it on in Settings → Security, then try again.');
+    }
     const key = crypto.randomBytes(18).toString('base64url');
-    const until = new Date(Date.now() + 7 * 864e5).toISOString();
+    const now = Date.now();
+    const until = new Date(now + 7 * 864e5).toISOString();
     await r.mutate(user.name, (s) => {
-      s.users.find((u) => u.id === target.id).invite = { hash: sha(key), until, by: user.name };
-      s.audit.unshift(logLine(user, 'Made a first-login link', target.username, 'Works once, for 7 days'));
+      const other = mail && s.users.find((u) => u.id !== target.id && !u.deleted && String(u.email || '').toLowerCase() === mail.toLowerCase());
+      if (other) throw httpError(409, `${mail} belongs to the login of ${other.name} already`);
+      const u = s.users.find((x) => x.id === target.id);
+      if (mail) u.email = mail;
+      u.invite = { hash: sha(key), until, by: user.name, ...(mail ? { mail } : {}) };
+      if (u.firstLogin) u.firstLogin = mail ? 'sent' : 'waiting';
+      else u.since = new Date(now).toISOString(); // a new link for somebody who had one (lost phone): the old sign-ins end
+      s.audit.unshift(logLine(user, mail ? 'Sent a first-login link by e-mail' : 'Made a first-login link', target.username, `${mail ? `To ${maskEmail(mail)}. ` : ''}Works once, for 7 days`));
     });
-    return { url: `${originOf(req)}/#welcome=${target.id}.${key}`, until, username: target.username };
+    const url = `${siteOf(req)}/#welcome=${target.id}.${key}`;
+    if (!mail) return { url, until, username: target.username };
+    try {
+      await sendMail({ to: mail, ...linkMail({ name: target.name, url, company: (await r.meta())?.settings?.company || 'MARCX ERP', first: true }) });
+    } catch (e) {
+      await r.mutate(user.name, (s) => {
+        const u = s.users.find((x) => x.id === target.id);
+        if (u.firstLogin) u.firstLogin = 'waiting';
+      });
+      throw e;
+    }
+    return { sentTo: mail, until, username: target.username };
   }],
   ['POST', '/auth/invite', async ({ body }) => {
     const r = await repo();
@@ -570,23 +603,94 @@ const routes = [
     const target = (await r.users()).find((u) => u.id === id && !u.deleted);
     const ok = target?.active && target.invite && target.invite.until > new Date().toISOString() && safeEqual(sha(String(key || '')), target.invite.hash);
     if (!ok) throw httpError(410, 'This link was used already or has expired. Ask Hawas for a new one.');
-    if (body.password === undefined) return { name: target.name, username: target.username };
-    const pw = String(body.password);
-    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
+    // a link that came by e-mail proves the address, so staff may go in without a password and use e-mail links from now on
+    const direct = !STRONG.includes(target.role) && !!target.invite.mail && target.invite.mail === target.email;
+    if (body.password === undefined && !body.enter) return { name: target.name, username: target.username, email: target.email || '', direct };
+    if (body.enter && !direct) throw httpError(400, 'Choose a password');
+    const pw = String(body.password || '');
+    if (!body.enter && (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw))) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
     await r.mutate(target.name, (s) => {
       const u = s.users.find((x) => x.id === id);
       if (!u.invite || u.invite.hash !== target.invite.hash) throw httpError(410, 'This link was used already. Ask Hawas for a new one.');
       delete u.invite;
       delete u.firstLogin;
-      Object.assign(u, { pass: hashPassword(pw), passwordSet: new Date().toISOString() });
-      s.audit.unshift(logLine(target, 'Chose the own password', target.username, 'With the first-login link'));
+      if (!body.enter) Object.assign(u, { pass: hashPassword(pw), passwordSet: new Date().toISOString() });
+      s.audit.unshift(logLine(target, body.enter ? 'Opened the first-login link' : 'Chose their own password', target.username, body.enter ? 'Signs in with e-mail links' : 'With the first-login link'));
     });
     const auth = (await r.storage.read('auth')) || { challenges: {} };
     if (auth.fails?.[id]) {
       delete auth.fails[id];
       await r.storage.write('auth', auth);
     }
-    return { username: target.username };
+    if (STRONG.includes(target.role)) return { username: target.username };
+    const { state, rev } = await r.loadState();
+    return session(state.users.find((u) => u.id === id), state, rev, body.stay ? LONG_HOURS : undefined);
+  }],
+
+  // ---- "Get a sign-in link by e-mail", for staff, office and billing logins and investors ----
+  // The answer is the same whether the login exists or not.
+  ['POST', '/auth/link', async ({ req, body }) => {
+    const r = await repo();
+    const needle = String(body.login || '').trim().toLowerCase();
+    if (!needle) throw httpError(400, 'Type your e-mail, user name or mobile first');
+    if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Sign in with the password, or ask Hawas.');
+    const site = siteOf(req);
+    later(
+      (async () => {
+        const user = (await r.users()).find((u) => !u.deleted && u.active && [u.username, u.email, u.phone].filter(Boolean).some((v) => String(v).toLowerCase() === needle));
+        if (!user?.email || STRONG.includes(user.role)) return;
+        const auth = (await r.storage.read('auth')) || { challenges: {} };
+        const now = Date.now();
+        auth.links = Object.fromEntries(Object.entries(auth.links || {}).filter(([, x]) => now - x.at < 3600_000));
+        const mine = Object.values(auth.links).filter((x) => x.uid === user.id);
+        if (mine.length >= 5 || mine.some((x) => now - x.at < 60_000)) return; // the last one still works
+        const key = crypto.randomBytes(24).toString('base64url');
+        auth.links[sha(key)] = { uid: user.id, at: now, exp: now + LINK_TTL };
+        await r.storage.write('auth', auth);
+        await sendMail({ to: user.email, ...linkMail({ name: user.name, url: `${site}/#enter=${key}`, company: (await r.meta())?.settings?.company || 'MARCX ERP' }) });
+      })(),
+      '[sign-in link]'
+    );
+    return { ok: true };
+  }],
+  // Without `go` it only says whose link it is: programs that check e-mails open links too, and must not use it up.
+  ['POST', '/auth/link/use', async ({ body }) => {
+    const r = await repo();
+    const auth = (await r.storage.read('auth')) || { challenges: {} };
+    const link = auth.links?.[sha(String(body.key || ''))];
+    const gone = httpError(410, 'This link was used already or is older than 15 minutes. Ask for a new one.');
+    if (!link || link.exp < Date.now()) throw gone;
+    const { state, rev } = await r.loadState();
+    const user = (state.users || []).find((u) => u.id === link.uid && u.active && !u.deleted);
+    if (!user || STRONG.includes(user.role)) throw gone;
+    if (!body.go) return { name: user.name, username: user.username };
+    link.exp = 0;
+    await r.storage.write('auth', auth);
+    if (user.firstLogin || user.invite) {
+      await r.mutate(user.name, (s) => {
+        const u = s.users.find((x) => x.id === user.id);
+        delete u.firstLogin;
+        delete u.invite;
+      });
+      const now = await r.loadState();
+      return session(now.state.users.find((u) => u.id === user.id), now.state, now.rev, body.stay ? LONG_HOURS : undefined);
+    }
+    return session(user, state, rev, body.stay ? LONG_HOURS : undefined);
+  }],
+
+  // ---- AI assistants (Claude, Muse): the client ID some of them ask for, and "Disconnect" ----
+  ['POST', '/ai-apps/client', async ({ req }) => {
+    await currentUser(req, await repo());
+    return { clientId: makeClient('Muse', ['https://agent.meta.ai/api/hatch/oauth/callback', 'https://muse.ai/api/hatch/oauth/callback']).client_id };
+  }],
+  ['POST', '/ai-apps/stop', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    await r.mutate(user.name, (s) => {
+      s.users.find((u) => u.id === user.id).aiSince = new Date().toISOString();
+      s.audit.unshift(logLine(user, 'Disconnected the AI assistants', user.username, 'They have to sign in again'));
+    });
+    return { ok: true };
   }],
 
   ['GET', '/auth/me', async ({ req }) => {
@@ -1236,7 +1340,8 @@ routes.push(
     repo,
     checkLogin,
     spendChallenge,
-    currentUserFromToken: async (req) => currentUser(req, await repo()),
+    currentUserFromToken: async (req) => currentUser(req, await repo(), { ai: true }),
+    endedBefore,
     httpError,
   })
 );

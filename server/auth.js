@@ -12,9 +12,9 @@ const secret = () => {
 
 const sign = (payload) => crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
 
-export function issueToken(user) {
+export function issueToken(user, hours = config.sessionHours) {
   const payload = Buffer.from(
-    JSON.stringify({ uid: user.id, role: user.role, iat: Date.now(), exp: Date.now() + config.sessionHours * 3600_000 })
+    JSON.stringify({ uid: user.id, role: user.role, iat: Date.now(), exp: Date.now() + hours * 3600_000 })
   ).toString('base64url');
   return `${payload}.${sign(payload)}`;
 }
@@ -45,7 +45,7 @@ export function signData(data, ttlMs) {
 }
 export const readData = verifyToken;
 
-/** Session token for a Claude connection (typ access, shorter life). */
+/** Token of an AI connection such as Claude or Muse (typ access, shorter life). It works for /api/mcp only. */
 export function issueAccessToken(user, extra = {}, ttlMs = 3600_000) {
   return signData({ uid: user.id, role: user.role, typ: 'access', ...extra }, ttlMs);
 }

@@ -30,13 +30,13 @@ export function ChangeDiff({ r }) {
   );
 }
 
-/** What a draft made through Claude will post. */
+/** What a draft made through an AI assistant will post. */
 function DraftView({ r }) {
   const a = r.args?.args || {};
   const rows = Object.entries(a).filter(([, v]) => v !== '' && v != null && !(Array.isArray(v) && !v.length));
   return (
     <div className="text-[12.5px]">
-      <b className="block text-[13px]">Draft from Claude · {r.args?.draft}</b>
+      <b className="block text-[13px]">Draft from {r.args?.via || 'Claude'} · {r.args?.draft}</b>
       <p className="text-muted">{r.summary}</p>
       <dl className="mt-2 grid grid-cols-[140px_1fr] gap-x-3 gap-y-1">
         {rows.map(([k, v]) => (

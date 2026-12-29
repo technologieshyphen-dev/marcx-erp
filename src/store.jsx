@@ -549,6 +549,16 @@ export function StoreProvider({ children }) {
     setState(next);
   }, []);
 
+  /** Signs in with the answer of the server to a link from an e-mail. */
+  const enterSession = useCallback(
+    (res) => {
+      tokenStore.set(res.token);
+      adoptServerState(res.state, res.rev);
+      startSession(res.user);
+    },
+    [adoptServerState, startSession]
+  );
+
   const logout = useCallback(() => {
     if (modeRef.current === 'server') flush();
     writeSession('');
@@ -641,6 +651,7 @@ export function StoreProvider({ children }) {
     taxOk: useCallback((rec) => taxView === 'all' || (taxView === 'tax' ? rec.tax !== 'bos' : rec.tax === 'bos'), [taxView]),
     login,
     startSession,
+    enterSession,
     logout,
     toast,
     toasts,

@@ -26,6 +26,13 @@ All new collections and settings are optional, so the version of the data stays 
 - **Read with AI** fills a form and saves nothing. An Aadhaar photo is read only after its number was covered, and never more than 4 digits come back. Without credit on Vercel AI Gateway the text reader of Google Drive does the work.
 - **WhatsApp**: nothing is sent before the account is connected, the text is approved by WhatsApp and its switch is on. Only entries of today send a message. The access token is in the encrypted vault, never in the book.
 
+## Added the same evening: links by e-mail, Muse
+
+- **Login links by e-mail** (Users & roles): the owner types the addresses once and presses “Send”. The link (7 days, once) lets a staff, office, billing or investor login in with one press, without a password. Files: `server/app.js` (`/users/:id/invite`, `/auth/invite`), `server/mail.js` (`linkMail`, English and Malayalam), `src/pages/UsersPage.jsx`, `src/pages/LoginPage.jsx`.
+- **“Get a sign-in link by e-mail”** on the sign-in page (`/auth/link`, `/auth/link/use`): 15 minutes, once, one a minute, five an hour. The answer is the same whether the login exists or not. Owner, admin and CA always use the password and the code. “Stay signed in” is 30 days; a new link from the owner or a password reset ends the older sign-ins (`users[].since`).
+- **Claude or Muse** (Settings → AI & WhatsApp, `src/components/assistants.jsx`): the same MCP address and OAuth sign-in for both, no API key. Muse builds its connector from a message that is copied there. The audit log and the drafts name the assistant by the address the sign-in goes back to. The token of an assistant works for `/api/mcp` only, so it cannot write past the drafts. “Disconnect my assistants” ends them all (`users[].aiSince`).
+- Tests: `tests/update4.test.js`.
+
 ## Optional environment variables
 
 `AI_MODEL` (another model of Vercel AI Gateway), `AI_GATEWAY_API_KEY` (only outside Vercel). `CRON_SECRET` is used by the reminders at 10:00 in India (`/api/cron/morning`) too.

@@ -30,6 +30,10 @@ export const config = {
   get sessionSecret() {
     return env('SESSION_SECRET');
   },
+  /** The address of the site for links in e-mails. On Vercel it does not come from the request, so nobody can put another one in. */
+  get siteUrl() {
+    return env('VERCEL_ENV') === 'production' && env('VERCEL_PROJECT_PRODUCTION_URL') ? `https://${env('VERCEL_PROJECT_PRODUCTION_URL')}` : '';
+  },
   get sessionHours() {
     return Number(env('SESSION_HOURS', '12')) || 12;
   },

@@ -31,7 +31,7 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { ADD_AREAS, AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, roleAdds, teamsOf } from '../lib/access.js';
-import { deleteRecord, makeStaffLogins, restoreRecord, saveUser, toggleUser } from '../lib/actions.js';
+import { deleteRecord, makeStaffLogins, restoreRecord, saveUser, staffWithoutLogin, toggleUser } from '../lib/actions.js';
 import { api } from '../sync/client.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
@@ -348,7 +348,7 @@ export function UsersPage() {
   let [a, o] = useState(null);
   let [removing, setRemoving] = useState(null);
   let [invite, setInvite] = useState(null);
-  let missing = S.staff.filter((x) => !x.office && !x.left && !S.users.some((u) => u.staffId === x.id && !u.deleted));
+  let missing = staffWithoutLogin(S);
   let s = can(user, 'users', 'full');
   let gone = S.users.filter((e) => e.deleted);
   let live = S.users.filter((e) => !e.deleted);
@@ -364,7 +364,7 @@ export function UsersPage() {
     <>
       <PageHeader
         title="Users"
-        sub="Every person has an own login. The role decides what they see, the ticks what they may add."
+        sub="Every person has their own login. The role decides what they see, the ticks what they may add."
         actions={
           s && (
             <Button icon={UserPlusIcon} onClick={() => i(null)}>
@@ -391,7 +391,7 @@ export function UsersPage() {
             </Button>
           }
         >
-          Role “Staff”. Each one chooses the own password with a first-login link.
+          Role “Staff”. Each one chooses their own password with a first-login link.
         </Callout>
       )}
       <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>

@@ -285,6 +285,8 @@ test('staff logins: made in one step, no password in the book, the owner alone d
   const { S } = shop();
   S.staff.push({ id: 'ST2', name: 'Nimi', phone: '9847044444' }, { id: 'ST3', name: 'Asha' }, { id: 'ST4', name: 'Al' });
   S.users.push({ id: 'U9', name: 'Partner', username: 'partner', role: 'admin', active: true });
+  S.staff.push({ id: 'ST5', name: 'HAWAS' }, { id: 'ST6', name: 'OFFICE', office: true });
+  assert.deepEqual(A.staffWithoutLogin(S).map((x) => x.id), ['ST2', 'ST3', 'ST4'], 'not the owner himself, not OFFICE');
   A.makeStaffLogins(S, ['ST2', 'ST3', 'ST4'], 'USR1');
   const [n, a, l] = S.users.slice(-3);
   assert.deepEqual([n.username, n.phone, n.role, n.staffId, n.pass, n.firstLogin, n.wholesale], ['nimi', '9847044444', 'staff', 'ST2', '', 'waiting', false]);

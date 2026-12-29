@@ -1447,6 +1447,12 @@ export function saveUser(e, t, n, r) {
   });
   return o;
 }
+/** Staff members without a login. The owner in the staff list is left out when his own login (not linked to staff) has the same name. */
+export function staffWithoutLogin(e) {
+  let same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  let users = (e.users || []).filter((u) => !u.deleted);
+  return (e.staff || []).filter((x) => !x.office && !x.left && !users.some((u) => u.staffId === x.id || (!u.staffId && (same(u.name, x.name) || same(u.username, x.name)))));
+}
 /** Staff members who have no login yet get one: role staff, user name from the first name, password by themselves. → ids */
 export function makeStaffLogins(e, staffIds, by) {
   let actor = byId(e.users, by);

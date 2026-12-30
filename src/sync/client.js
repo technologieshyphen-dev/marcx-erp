@@ -127,6 +127,7 @@ export const api = {
   saveReport: (period) => request('POST', '/reports', { body: { period }, timeout: 110000 }),
   sendCode: (purpose) => request('POST', '/codes', { body: { purpose }, timeout: 60000 }),
   deletedSheet: () => request('GET', '/deleted-sheet'),
+  makeDeletedSheet: () => request('POST', '/deleted-sheet', { body: {}, timeout: 90000 }),
   mailInfo: () => request('GET', '/mail-info'),
   /** { staff, period } or { advance: id } → { sentTo } */
   mailSlip: (payload) => request('POST', '/mail/slip', { body: payload, timeout: 60000 }),

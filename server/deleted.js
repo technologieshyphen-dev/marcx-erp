@@ -119,6 +119,7 @@ async function intoSheet(r, rows) {
     // the first time, or the sheet was thrown away: a new one with everything that is known
     const wb = new ExcelJS.Workbook();
     put(wb, log.length ? log : rows);
+    if (!wb.worksheets.length) head(wb.addWorksheet(TABS.purchases)); // nothing deleted yet
     const f = await r.storage.makeSheet(NAME, await bytes(wb), 'deleted-records');
     sheet = { id: f.id, link: f.link };
     const now = await readSystem(r);
@@ -178,6 +179,20 @@ async function note(r, rows, text) {
   } catch (e) {
     console.error('[deleted]', e.message);
   }
+}
+
+/** The sheet before the first delete (button on the Deleted page): with what waits in the recycle bin. */
+export async function makeDeletedSheet(r, state) {
+  const log = (await r.storage.read(LOG))?.rows || [];
+  const rows = log.length ? log : oldBin(state, createEngine(state));
+  try {
+    if (!log.length && rows.length) await r.storage.write(LOG, { rows: rows.slice(-KEEP) });
+    await intoSheet(r, rows.slice(-KEEP));
+  } catch (e) {
+    console.error('[deleted]', e.message);
+    throw httpError(502, `The Google Sheet “${NAME}” could not be made (${e.message}). Please try again`);
+  }
+  return deletedSheet(r);
 }
 
 /** For the Deleted page: where the sheet is. */

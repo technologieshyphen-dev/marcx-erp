@@ -105,7 +105,7 @@ export function InvestorProfit({ id }) {
               })}
             </ul>
             <Hint>
-              {fmtDate(from)} to {fmtDate(to)}: {bd.days} day{bd.days === 1 ? '' : 's'}, on average {inr(bd.average)} in the business. Balance of each day × rate ÷ 365{bd.steps.length > 1 ? ` (${bd.steps.map((x) => `${x.days} days ${inr(x.balance)}`).join(', ')})` : ''}.
+              {fmtDate(from)} to {fmtDate(to)}: {bd.days} day{bd.days === 1 ? '' : 's'}, on average {inr(bd.average)} in the business. Balance of each day × rate ÷ 365{bd.steps.length > 1 ? ` (${bd.steps.map((x) => `${x.days} day${x.days === 1 ? '' : 's'} ${inr(x.balance)}`).join(', ')})` : ''}.
             </Hint>
             {earned && (
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-2xl bg-surface2 px-4 py-3">

@@ -37,13 +37,28 @@ export function BinPage() {
       setBusy('');
     }
   };
+  const make = async () => {
+    setBusy('sheet');
+    try {
+      setSheet(await api.makeDeletedSheet());
+      toast('The Google Sheet is ready');
+    } catch (e) {
+      toast(e.message, 'neg');
+    } finally {
+      setBusy('');
+    }
+  };
   return (
     <>
       <PageHeader
         title="Recycle bin"
         sub={`Deleted records stay here for ${BIN_DAYS} days and can be put back with everything that belonged to them.`}
         actions={
-          sheet?.link && (
+          sheet && !sheet.link ? (
+            <Button variant="secondary" icon={SheetIcon} disabled={!!busy} onClick={make}>
+              {busy === 'sheet' ? 'Making the sheet…' : 'Make the Google Sheet of deleted records'}
+            </Button>
+          ) : sheet?.link && (
             <a href={sheet.link} target="_blank" rel="noreferrer">
               <Button variant="secondary" icon={SheetIcon}>
                 Google Sheet of all deleted records

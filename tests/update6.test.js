@@ -11,13 +11,14 @@ import { TODAY, addDays } from '../src/lib/format.js';
 import { mailOn } from '../src/lib/mails.js';
 import { DATA_VERSION } from '../src/lib/migrate.js';
 import { refPath } from '../src/lib/refpath.js';
+import { removeMany } from '../src/lib/remove.js';
 import { billName, buyName, lastBuyNo, nextBuyName, oldBuyNo, renameTemps, setBuySeries, setSaleSeries, startBuySeries, withoutSheetNo } from '../src/lib/series.js';
 import { wordsIn } from '../src/lib/stocklist.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { diffState } from '../src/sync/diff.js';
 import { renameText, shiftsFor } from '../src/sync/renumber.js';
 import { hashPassword } from '../server/auth.js';
-import { keepCopies } from '../server/deleted.js';
+import { keepCopies, makeDeletedSheet } from '../server/deleted.js';
 import { redactFor } from '../server/policy.js';
 import { startDriveMock } from './drive-mock.js';
 import { startApi } from './helpers.js';
@@ -154,6 +155,28 @@ test('10.2: without the row in the sheet there is no copy, and the caller gets a
   assert.deepEqual(docs.deletedlog.rows, []);
 });
 
+test('10.2: the sheet can be made before the first delete, with what waits in the recycle bin', async () => {
+  const make = async (s) => {
+    const docs = {};
+    let file;
+    const storage = {
+      read: async (k) => structuredClone(docs[k] ?? null), write: async (k, v) => void (docs[k] = v),
+      makeSheet: async (name, b) => { file = b; return { id: 'S1', link: 'https://sheet' }; }, sheetInfo: async () => (file ? { trashed: false } : null), readSheet: async () => file, writeSheet: async (id, b) => void (file = b),
+    };
+    const out = await makeDeletedSheet({ storage }, s);
+    const again = await makeDeletedSheet({ storage }, s);
+    assert.deepEqual(again, out);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file);
+    return [out, wb.worksheets.map((w) => [w.name, w.rowCount - 1])];
+  };
+  const s = book();
+  assert.deepEqual(await make(s), [{ name: 'MARCX deleted records', link: 'https://sheet', rows: 0 }, [['Purchases', 0]]]);
+  const e = A.addExpense(s, { date: TODAY, cat: 'Office', desc: 'Pens', amount: 50, mode: 'Cash', byAdmin: true });
+  removeMany(s, { items: [{ collection: 'expenses', id: e }], reason: 'Twice' }, hawas);
+  assert.deepEqual(await make(s), [{ name: 'MARCX deleted records', link: 'https://sheet', rows: 1 }, [['Expenses', 1]]]);
+});
+
 // ---- on the server -------------------------------------------------------------------------------------------------------
 let drive;
 let api;
@@ -269,6 +292,12 @@ test('API 10.2: a delete with the code writes the row first; when Google refuses
   assert.equal((await rowsOf('Purchases')).length, 1, 'the older rows are in the new sheet');
   assert.equal((await api.call('GET', '/deleted-sheet', undefined, tok.hawas)).body.rows, 3);
   assert.equal((await api.call('GET', '/deleted-sheet', undefined, tok.rifan)).status, 403);
+  // the button on the Deleted page: only for the owner, and never a second sheet
+  assert.equal((await api.call('POST', '/deleted-sheet', {}, tok.rifan)).status, 403);
+  const was = sheetFile().id;
+  assert.equal((await api.call('POST', '/deleted-sheet', {}, tok.hawas)).body.rows, 3);
+  assert.equal(sheetFile().id, was);
+  assert.equal((await rowsOf('Expenses')).length, 2, 'no row twice');
 });
 
 test('API 10: items and logins are hidden with a copy; a person without entries can be deleted', async () => {

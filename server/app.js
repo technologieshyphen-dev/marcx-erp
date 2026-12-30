@@ -35,7 +35,7 @@ import { applyOpening, openingTotals } from '../src/lib/opening.js';
 import { hasOldTemps, renameTemps, startBuySeries, startSaleSeries } from '../src/lib/series.js';
 import { deletedBy, isDelete } from '../src/lib/approvals.js';
 import { mailOn } from '../src/lib/mails.js';
-import { deletedSheet, keepCopies } from './deleted.js';
+import { deletedSheet, keepCopies, makeDeletedSheet } from './deleted.js';
 import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailPeople, mailRequests, salaryMail, sendLogged, sendNow, staffMail } from './notify.js';
 import * as wa from './whatsapp.js';
 import { aiStatus, aiToken, readPhoto } from './ai.js';
@@ -1037,6 +1037,12 @@ const routes = [
     const user = await currentUser(req, r);
     if (user.role !== 'owner') throw httpError(403, 'Only Hawas can open this');
     return deletedSheet(r);
+  }],
+  ['POST', '/deleted-sheet', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can do this');
+    return makeDeletedSheet(r, (await r.loadState()).state);
   }],
   // Where the e-mails come from and where the owner's codes go (Settings → E-mails).
   ['GET', '/mail-info', async ({ req }) => {

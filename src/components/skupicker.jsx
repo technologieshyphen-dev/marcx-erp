@@ -47,6 +47,8 @@ export function SkuPicker({ id, value, onPick, onNew, autoFocus, placeholder = '
       input.current?.focus();
       // on a phone the keyboard takes half of the screen: the box goes up, the list stays visible
       if (window.innerWidth < 768) box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      // on a computer: down far enough to see the whole list with "+ New SKU"
+      else box.current?.querySelector('[role=listbox]')?.parentElement.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }, 30);
   };
   const pick = (r) => {

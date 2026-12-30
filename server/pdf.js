@@ -416,19 +416,19 @@ export async function statementPdf(S, contact, from, to) {
   return finish();
 }
 
-/** One money account for some dates: date, details, in, out, running balance. id 'all' = every account together. */
+/** The money book for some dates: date, details, how it was paid, in, out, running balance. how 'all' = every entry; Cash, Bank or UPI = only those, without a balance. */
 export async function accountPdf(S, id, from, to) {
   const c = createEngine(S);
-  const all = id === 'all';
-  const a = (S.accounts || []).find((x) => x.id === id);
-  const st = c.accountStatement(all ? '' : id, from || '', to || '9999-12-31');
-  const name = all ? 'All accounts' : c.accountName(id);
-  const { doc, finish } = open(`Account ${name}`);
+  const how = ['Cash', 'Bank', 'UPI'].includes(id) ? id : '';
+  const st = c.accountStatement(how, from || '', to || '9999-12-31');
+  const name = how ? `Paid by ${how}` : 'Cash and bank';
+  const { doc, finish } = open(`Money ${name}`);
   header(doc, S, { title: 'STATEMENT', sub: from ? `${fmtDate(from)} – ${fmtDate(to)}` : 'All entries', no: name, date: to && to < '9999' ? to : st.rows.at(-1)?.date || S.settings.openingDate });
-  boxes(doc, [{ label: 'Money account', name, lines: [a?.kind === 'cash' ? 'Cash' : a ? 'Bank account' : 'Cash and banks'] }, { label: 'Closing balance', name: money(st.closing), lines: [`Opening ${money(st.opening)}`, `In ${money(st.inn)} · out ${money(st.out)}`] }]);
+  boxes(doc, [{ label: 'Money', name, lines: [how ? 'Only the entries with this label' : 'One balance for the business'] }, how ? { label: 'In these dates', name: `In ${money(st.inn)}`, lines: [`Out ${money(st.out)}`] } : { label: 'Closing balance', name: money(st.closing), lines: [`Opening ${money(st.opening)}`, `In ${money(st.inn)} · out ${money(st.out)}`] }]);
   const num = (v) => (v ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(v) : '');
-  table(doc, [{ label: 'Date', w: 13 }, { label: 'Details', w: 41 }, { label: 'In', w: 15, right: true }, { label: 'Out', w: 15, right: true }, { label: 'Balance', w: 16, right: true }],
-    [...(st.opening ? [['', 'Opening balance', '', '', num(st.opening)]] : []), ...st.rows.map((r) => [fmtDate(r.date), `${r.desc}${/\//.test(r.ref) ? ` · ${r.ref}` : ''}${all ? `\n${r.acct}` : ''}`, num(r.inn), num(r.out), num(Math.round(r.bal * 100) / 100) || '0'])], ['', 'Total', num(st.inn), num(st.out), num(st.closing) || '0']);
+  const cols = [{ label: 'Date', w: 13 }, { label: 'Details', w: how ? 57 : 41 }, { label: 'In', w: 15, right: true }, { label: 'Out', w: 15, right: true }, ...(how ? [] : [{ label: 'Balance', w: 16, right: true }])];
+  const cut = (r) => (how ? r.slice(0, 4) : r);
+  table(doc, cols, [...(!how && st.opening ? [['', 'Opening balance', '', '', num(st.opening)]] : []), ...st.rows.map((r) => cut([fmtDate(r.date), `${r.desc}${/\//.test(r.ref) ? ` · ${r.ref}` : ''}${how ? '' : `\n${r.acct}`}`, num(r.inn), num(r.out), num(Math.round(r.bal * 100) / 100) || '0']))], cut(['', 'Total', num(st.inn), num(st.out), num(st.closing) || '0']));
   return finish();
 }
 

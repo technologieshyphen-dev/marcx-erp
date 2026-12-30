@@ -91,7 +91,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
   const [date, setDate] = useState(TODAY);
   const [note, setNote] = useState('');
   const movable = S.units.filter((u) => ['in_stock', 'damaged', 'incoming'].includes(u.status) && !unitIds.includes(u.id) && locationOf(u, S.settings) !== to);
-  const found = q.trim() ? movable.filter((u) => textMatch(q, [u.id, u.serial, u.sku, c.uname(u)])).slice(0, 8) : [];
+  const found = q.trim() ? movable.filter((u) => textMatch(q, [u.id, u.serial, c.skuWords(u), c.uname(u)])).slice(0, 8) : [];
   // Goods sent together count as one consignment. Staff logins do not carry the cost, so the bill price is used when it is there.
   const worth = unitIds.reduce((a, id) => a + (+c.unitCost(c.U(id)) || 0), 0);
   const ewayNeeded = needsEway(S, worth) && /transit|chennai/i.test(to);
@@ -209,7 +209,7 @@ export function JobSheet({ unit, job, onClose }) {
             <Field label="Final repair cost">
               <Input type="number" value={f.cost} onChange={(e) => set({ cost: e.target.value })} />
             </Field>
-            <AccountField label="Paid from" use="expense" acct={f.acct} mode={f.mode} onChange={set} />
+            <AccountField label="Paid by" use="expense" acct={f.acct} mode={f.mode} onChange={set} />
             <Field label="Unit goes back to" className="col-span-2">
               <Select value={f.backTo} onChange={(e) => set({ backTo: e.target.value })} options={locationsOf(S.settings).filter((_, i) => i < 3)} />
             </Field>

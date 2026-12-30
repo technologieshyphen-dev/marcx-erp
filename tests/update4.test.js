@@ -115,7 +115,7 @@ test('Muse: registers itself, signs in with the MARCX login, reads, and its entr
   assert.ok(tok.access_token, JSON.stringify(tok));
   const rpc = async (t, method, params) => (await post('/mcp', JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` })).json();
   assert.ok((await rpc(tok.access_token, 'tools/list', {})).result.tools.length > 8);
-  await api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'AcDAI1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, own);
+  await api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'DAI-AC-1T-3S', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, own);
   const d = await rpc(tok.access_token, 'tools/call', { name: 'create_purchase', arguments: { seller_name: 'Anil', seller_phone: '9847000111', no_id_reason: 'Will send it later', items: [{ model: 'Daikin 1 ton 3 star', serial: 'DK-1', price: 25800 }] } });
   assert.equal(d.result.isError, false, d.result.content[0].text);
   const s = await data();

@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { Chip, FilterChip } from '../components/chips.jsx';
 import { UnitStatus } from '../components/status.jsx';
 import { Badge, Button, Callout, Card, DefList, Empty, Field, Hint, Modal, PageHeader, SearchInput, Select, Sheet, TableExport, Tabs, cx } from '../components/ui.jsx';
-import { can, canAdd, seesCost, seesRange, seesWholesale } from '../lib/access.js';
+import { can, canAdd, seesCost, seesRange, seesRetail, seesWholesale } from '../lib/access.js';
 import { alive, locationOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
 import { rateText } from '../components/prices.jsx';
@@ -13,6 +13,7 @@ import { DAY_STEPS, HERE, daysText, groupBySku, wordsIn } from '../lib/stocklist
 import { ScanButton } from '../components/scan.jsx';
 import { AddSerialSheet, ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList } from '../components/unitExtras.jsx';
 import { categoryOf } from '../lib/catalog.js';
+import { codesOf } from '../lib/sku.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -208,6 +209,7 @@ function UnitDetail({ id, onClose, onSend }) {
           ['Category', categoryOf(s.cat).label],
           ['HSN (goods code on GST bills)', s.hsn],
           ['Condition', s.cond],
+          ...(s.color ? [['Colour', s.color]] : []),
           ...(s.tempId ? [['Temporary number before', `${s.tempId}${s.serialAdded ? ` · serial added by ${s.serialAdded.by}` : ''}`]] : []),
           ...(seesCost(user)
             ? [
@@ -304,7 +306,7 @@ function SkuGroup({ g, view, open, onToggle, onUnit, tick, prices, cols }) {
   const value = g.units.reduce((a, u) => a + c.unitCost(u), 0);
   const badge = <Badge tone={!n ? 'muted' : { sold: 'ok', reserved: 'warn', damaged: 'neg', incoming: 'accent', nobill: 'warn', noserial: 'warn', returned: 'muted' }[view] || 'info'}>{n ? `${n} ${QTY[view]}` : 'no stock'}</Badge>;
   const p = pricesFor(S, { item: g.item.id });
-  const price = p.retail > 0 ? inr(p.retail) : '';
+  const price = prices.retail && p.retail > 0 ? inr(p.retail) : '';
   const whole = prices.whole && p.wholesale > 0 ? inr(p.wholesale) : '';
   return (
     <li className={cx('overflow-hidden rounded-2xl border bg-surface transition', open ? 'border-brand/50 shadow-card' : 'border-line')}>
@@ -315,12 +317,11 @@ function SkuGroup({ g, view, open, onToggle, onUnit, tick, prices, cols }) {
             <b className="block break-words font-mono text-[15px] leading-snug">{g.sku || '—'}</b>
             <span className="block text-[14px] leading-snug">{g.name}</span>
             <span className="block text-[12.5px] leading-snug text-muted">{[g.cat, g.conds].filter(Boolean).join(' · ')}</span>
-            {(days.length > 0 || price) && (
+            {(days.length > 0 || price || whole) && (
               <span className="mt-0.5 block text-[12.5px] leading-snug">
                 {days.length > 0 && <span className={old ? 'font-bold text-neg' : 'text-muted'}>{daysText(days)}</span>}
-                {days.length > 0 && price && <span className="text-muted"> · </span>}
-                {price && <span className="font-semibold text-ok">Retail {price}</span>}
-                {whole && <span className="font-semibold text-brand"> · Wholesale {whole}</span>}
+                {price && <span className="font-semibold text-ok">{days.length > 0 && <span className="font-normal text-muted"> · </span>}Retail {price}</span>}
+                {whole && <span className="font-semibold text-brand">{(days.length > 0 || price) && <span className="font-normal text-muted"> · </span>}Wholesale {whole}</span>}
               </span>
             )}
           </span>
@@ -341,7 +342,7 @@ function SkuGroup({ g, view, open, onToggle, onUnit, tick, prices, cols }) {
           <span className={cx('num', old ? 'font-bold text-neg' : 'text-muted')}>{daysText(days) || '—'}</span>
           {prices.range && <span className="num text-right text-muted">{rateText(p) || '—'}</span>}
           {prices.whole && <span className="num text-right">{whole || '—'}</span>}
-          <span className="num text-right font-semibold">{price || '—'}</span>
+          {prices.retail && <span className="num text-right font-semibold">{price || '—'}</span>}
           {seesCost(user) && view !== 'models' && <span className="num text-right font-semibold">{n ? inr(value) : '—'}</span>}
           <span className="justify-self-end">{badge}</span>
           <ChevronDownIcon className={cx('h-4 w-4 text-muted transition', open && 'rotate-180')} />
@@ -405,7 +406,7 @@ export function StockPage() {
   };
   let hit = false; // the search found single units (a serial number), so they are shown at once
   let groups = groupBySku(S, all.filter(fits)).map((g) => {
-    const t = `${g.sku} ${g.name} ${g.cat}`;
+    const t = `${g.words || g.sku} ${g.name} ${g.cat}`;
     if (!q.trim() || wordsIn(q, t)) return g;
     const some = g.units.filter((u) => wordsIn(q, `${t} ${unitWords(u)}`));
     if (some.length) hit = true;
@@ -413,8 +414,8 @@ export function StockPage() {
   }).filter((g) => g.units.length);
   if (view === 'models' && !by.cond && !by.staff && !by.days && !by.place) {
     const there = new Set(groups.map((g) => g.item.id));
-    const none = items.filter((i) => !there.has(i.id) && (!by.cat || i.cat === by.cat) && (!by.brand || i.brand === by.brand)).map((i) => ({ key: i.id, item: i, sku: i.sku, name: `${i.brand} ${i.model}`, cat: categoryOf(i.cat).label, units: [], conds: '' }));
-    groups = [...groups, ...none.filter((g) => !q.trim() || wordsIn(q, `${g.sku} ${g.name} ${g.cat}`))];
+    const none = items.filter((i) => !there.has(i.id) && (!by.cat || i.cat === by.cat) && (!by.brand || i.brand === by.brand)).map((i) => ({ key: i.id, item: i, sku: i.sku, words: codesOf(i).join(' '), name: `${i.brand} ${i.model}`, cat: categoryOf(i.cat).label, units: [], conds: '' }));
+    groups = [...groups, ...none.filter((g) => !q.trim() || wordsIn(q, `${g.words} ${g.name} ${g.cat}`))];
   }
   const oldest = (g) => Math.max(0, ...g.units.map(c.unitAge));
   if (sort === 'many') groups = [...groups].sort((a, b) => b.units.length - a.units.length);
@@ -433,15 +434,15 @@ export function StockPage() {
   const filtered = Object.values(by).some(Boolean) || !!q.trim();
   const extra = MORE.find(([k]) => k === view);
 
-  const prices = { whole: seesWholesale(user), range: view === 'models' && seesRange(user, S.settings) && (S.priceList || []).some((r) => +r.max > 0) };
+  const prices = { whole: seesWholesale(user), retail: seesRetail(user), range: view === 'models' && seesRange(user, S.settings) && (S.priceList || []).some((r) => +r.max > 0) };
   const cost = full && view !== 'models';
-  const cols = ['minmax(150px,2.2fr)', 'minmax(90px,1fr)', 'minmax(70px,1fr)', '80px', prices.range && '118px', prices.whole && '78px', '78px', cost && '86px', '106px', '16px'].filter(Boolean).join(' ');
-  const heads = ['SKU', 'Category', 'Condition', 'Days', prices.range && ['Buying rate'], prices.whole && ['Wholesale'], ['Retail'], cost && ['Cost'], ['Quantity'], ''].filter((x) => x !== false);
+  const cols = ['minmax(150px,2.2fr)', 'minmax(90px,1fr)', 'minmax(70px,1fr)', '80px', prices.range && '118px', prices.whole && '78px', prices.retail && '78px', cost && '86px', '106px', '16px'].filter(Boolean).join(' ');
+  const heads = ['SKU', 'Category', 'Condition', 'Days', prices.range && ['Buying rate'], prices.whole && ['Wholesale'], prices.retail && ['Retail'], cost && ['Cost'], ['Quantity'], ''].filter((x) => x !== false);
   const table = () => [
-    ['SKU', 'Item', 'Category', 'Condition', 'Serial / IMEI', 'Stock no', 'Status', 'Days in stock', 'Place', 'Bought by', 'Retail', ...(prices.whole ? ['Wholesale'] : []), ...(full ? ['Seller', 'Cost'] : [])],
+    ['SKU', 'Item', 'Category', 'Condition', 'Serial / IMEI', 'Stock no', 'Status', 'Days in stock', 'Place', 'Bought by', ...(prices.retail ? ['Retail'] : []), ...(prices.whole ? ['Wholesale'] : []), ...(full ? ['Seller', 'Cost'] : [])],
     ...groups.flatMap((g) => {
       const p = pricesFor(S, { item: g.item.id });
-      const money = [p.retail || '', ...(prices.whole ? [p.wholesale || ''] : [])];
+      const money = [...(prices.retail ? [p.retail || ''] : []), ...(prices.whole ? [p.wholesale || ''] : [])];
       if (!g.units.length) return [[g.sku, g.name, g.cat, '', '', '', 'No stock', '', '', '', ...money, ...(full ? ['', ''] : [])]];
       return g.units.map((u) => {
         const pb = c.P(u.pb) || {};

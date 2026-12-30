@@ -44,7 +44,7 @@ export function StatementBody({ who }) {
   const L = c.capLedger(part || ids, from, to || '9999-12-31');
   // Profit and commission paid as an expense: part of the history, but the money put in stays as it is.
   const paid = c.paidTo(part || ids).filter((x) => x.date >= from && x.date <= (to || '9999-12-31'));
-  const history = [...L.rows, ...paid.map((x) => ({ ...x, isPaid: true, label: x.cat === 'Commission' ? 'Commission paid' : 'Profit paid', credit: 0, debit: 0, remark: [x.span?.from && `${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`, x.remarks].filter(Boolean).join(' · ') }))].sort((a, b) => a.date.localeCompare(b.date) || (a.isPaid ? 1 : 0) - (b.isPaid ? 1 : 0));
+  const history = [...L.rows, ...paid.map((x) => ({ ...x, isPaid: true, label: x.cat === 'Investor profit' ? 'Profit paid' : 'Commission paid', credit: 0, debit: 0, remark: [x.span?.from && `${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`, x.remarks].filter(Boolean).join(' · ') }))].sort((a, b) => a.date.localeCompare(b.date) || (a.isPaid ? 1 : 0) - (b.isPaid ? 1 : 0));
   let run = L.opening;
   history.forEach((r) => (r.isPaid ? (r.bal = run) : (run = r.bal)));
   const mayVoid = user.role === 'owner';
@@ -104,7 +104,7 @@ export function StatementBody({ who }) {
               </div>
             ),
           },
-          { key: 'mode', label: 'Account', render: (r) => c.acctOf(r) },
+          { key: 'mode', label: 'How', render: (r) => c.acctOf(r) },
           { key: 'in', label: 'Plus', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
           { key: 'out', label: 'Minus', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
           ...(paid.length ? [{ key: 'pd', label: 'Paid to them', num: true, render: (r) => (r.isPaid ? inr(r.amount) : '') }] : []),
@@ -190,7 +190,7 @@ export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose
             <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
           </Field>
           <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
-          <AccountField className="col-span-2" label={CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received in' : 'Paid from'} use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          <AccountField className="col-span-2" label={CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received by' : 'Paid by'} use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
           <Field label="Remark" className="col-span-2">
             <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
           </Field>

@@ -1,4 +1,4 @@
-// Bank check: reads the lines of a bank statement and compares them with one money account.
+// Bank check: reads the lines of a bank statement and finds each one in the money book. Balances are not compared: cash and bank are one.
 import { TODAY, inr, uid as newId } from './format.js';
 import { accountLabel } from './money.js';
 
@@ -303,11 +303,11 @@ export function compare(e, eng, { acct, lines, from, to, days = 3 }) {
     const twin = [...free].find((x) => clean(x.utr).length >= 6 && t.includes(clean(x.utr)));
     const elsewhere = twin ? null : others.find((x) => !used.has(x) && same(line, x) && (clean(x.utr).length >= 6 && t.includes(clean(x.utr)) ? true : Math.abs(dayDiff(line.date, x.date)) <= 1));
     if (elsewhere) used.add(elsewhere);
-    return { line, kind: lineKind(line), elsewhere: elsewhere || null, hint: twin ? `The book has ${inr(twin.inn || twin.out)} for the same UTR: correct the amount there` : elsewhere ? `The book has it in ${elsewhere.acct}` : '' };
+    return { line, kind: lineKind(line), elsewhere: elsewhere || null, hint: twin ? `The book has ${inr(twin.inn || twin.out)} for the same UTR: correct the amount there` : elsewhere ? `The book has it as ${elsewhere.acct}` : '' };
   });
   const erpOnly = [...free].filter((x) => x.date >= from && x.date <= to).sort((a, b) => a.date.localeCompare(b.date));
   const bank = lines.at(-1)?.bal ?? null;
-  return { pairs, bankOnly, erpOnly, closing: { bank, erp: r2(eng.accountStatement(acct, '', to).closing) } };
+  return { pairs, bankOnly, erpOnly, closing: { bank } };
 }
 
 /** Saves the check. The lines of the newest check of an account are kept, older checks keep only their result. */
@@ -332,7 +332,7 @@ export function saveBankCheck(e, { acct, file, lines, from, to, result, notes = 
   (e.bankChecks ||= []).push(rec);
   return rec.id;
 }
-export const countsOf = (r) => ({ matched: r.pairs.length, bankOnly: r.bankOnly.length, erpOnly: r.erpOnly.length, bank: r.closing.bank, erp: r.closing.erp });
+export const countsOf = (r) => ({ matched: r.pairs.length, bankOnly: r.bankOnly.length, erpOnly: r.erpOnly.length, bank: r.closing.bank });
 export const linesOf = (rec) => (rec?.lines || []).map((l, id) => ({ id, date: l.d, text: l.t, inn: l.i, out: l.o, bal: l.b }));
 /** A remark on a difference ("cheque not cleared yet") or the new counts after corrections. */
 export function updateBankCheck(e, { id, notes, result }) {

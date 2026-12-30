@@ -15,7 +15,10 @@ const WHERE = { in_stock: 'In stock', at_dealer: 'At dealer', damaged: 'Damaged'
 export function behindTotal(c, S, id) {
   const date = `As on ${fmtDate(c.today())}`;
   const units = (test) => (S.units || []).filter(test);
-  if (id === 'money') return { title: 'Cash and bank', sub: date, rows: c.money().accounts.map((a) => ({ key: a.id, label: a.label, sub: `${a.entries} entries`, amount: a.balance, go: `/banking?acct=${enc(a.id)}` })), page: ['/today?v=all', 'All transactions'] };
+  if (id === 'money') {
+    const st = c.accountStatement();
+    return { title: 'Money now', sub: `${date}. One balance for the business, cash and bank together.`, rows: [{ key: 'o', label: 'What there was on the first day', amount: st.opening, go: '/sheet?t=opening' }, { key: 'i', label: 'Money that came in since', amount: st.inn, go: '/today?v=all&type=in' }, { key: 'u', label: 'Money that went out since', amount: -st.out, go: '/today?v=all&type=out' }], page: ['/banking', 'Every entry'] };
+  }
   if (id === 'credit')
     return {
       title: 'Credit given, still to come back',
@@ -88,7 +91,7 @@ export function PayProfitSheet({ name, what, open, run, onClose }) {
           </Field>
           <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
         </div>
-        <AccountField label="Paid from" use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+        <AccountField label="Paid by" use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
         <Field label="Remark">
           <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
         </Field>

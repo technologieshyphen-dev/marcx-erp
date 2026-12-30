@@ -1,13 +1,14 @@
-import { FileSpreadsheetIcon, PencilIcon, PlusIcon, UploadIcon, UsersIcon } from 'lucide-react';
+import { CheckIcon, DownloadIcon, FileSpreadsheetIcon, PencilIcon, PlusIcon, UploadIcon, UsersIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { NewItemForm, PriceForm, PriceSheetCard, rateText } from '../components/prices.jsx';
-import { Badge, Button, Callout, Card, DataTable, Empty, Hint, Input, PageHeader, SearchInput, Select, Sheet, Stat, Tabs } from '../components/ui.jsx';
-import { isAdmin, seesWholesale, teamsOf } from '../lib/access.js';
+import { Badge, Button, Callout, Card, DataTable, Empty, Hint, Input, Modal, PageHeader, SearchInput, Select, Sheet, Stat, Tabs } from '../components/ui.jsx';
+import { isAdmin, priceShown, seesRetail, seesWholesale, teamsOf } from '../lib/access.js';
 import { saveTeams } from '../lib/actions.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { importPrices, priceRows, priceTable, pricedToday, readPriceTable } from '../lib/prices.js';
+import { applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, readPriceTable } from '../lib/prices.js';
+import { brandList } from '../lib/sku.js';
 import { downloadXlsx, readTable } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useOpenRef } from '../lib/openref.js';
@@ -45,25 +46,80 @@ function TeamsSheet({ onClose }) {
   );
 }
 
-/** Rows of the file that could not be read, and what was done with the others. */
-function ImportResult({ res, onClose }) {
+const show = (v) => (typeof v === 'number' ? (v ? inr(v) : 'none') : v || 'empty');
+const PRICE_WORDS = [['min', 'Buy min'], ['max', 'Buy max'], ['wholesale', 'Wholesale'], ['retail', 'Retail']];
+/** What the file would change. Nothing is saved until "Confirm import". */
+function ImportPreview({ file, plan, onClose, onSave }) {
+  const { added, changed, same, errors } = plan;
+  const first = errors.length ? 'errors' : changed.length ? 'changed' : 'added';
+  const [tab, setTab] = useState(first);
+  const n = added.length + changed.length;
   return (
-    <Sheet open onClose={onClose} title="Prices from Excel" footer={<Button onClick={onClose}>OK</Button>}>
-      <div className="grid gap-3 text-[13.5px]">
-        <p>
-          <b>{res.updated}</b> changed, <b>{res.added}</b> new, <b>{res.same}</b> already the same.
-        </p>
-        {res.errors.length > 0 && (
-          <Callout tone="warn" title={`${res.errors.length} line${res.errors.length === 1 ? '' : 's'} left out`}>
-            <ul className="list-disc pl-4">
-              {res.errors.slice(0, 30).map((x) => (
-                <li key={x}>{x}</li>
-              ))}
-            </ul>
-          </Callout>
-        )}
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title="Look before you save"
+      sub={`${file} · nothing is saved yet`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button icon={CheckIcon} disabled={!n} onClick={onSave}>
+            {n ? `Confirm import (${n})` : 'Nothing to save'}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat label="New SKUs" value={added.length} tone="ok" onClick={() => setTab('added')} />
+          <Stat label="Prices to change" value={changed.length} onClick={() => setTab('changed')} />
+          <Stat label="Mistakes" value={errors.length} tone={errors.length ? 'neg' : 'muted'} valueTone={errors.length ? 'text-neg' : ''} onClick={() => setTab('errors')} />
+          <Stat label="Already the same" value={same} tone="muted" />
+        </div>
+        {errors.length > 0 && n > 0 && <Callout tone="warn">The {errors.length === 1 ? 'line' : `${errors.length} lines`} with a mistake {errors.length === 1 ? 'is' : 'are'} left out. Correct {errors.length === 1 ? 'it' : 'them'} in the file and import it again, the other lines will not be saved twice.</Callout>}
+        <Tabs value={tab} onChange={setTab} items={[['errors', 'Mistakes', errors.length, 'neg'], ['changed', 'Price changes', changed.length], ['added', 'New SKUs', added.length]]} />
+        <ul className="divide-y divide-line rounded-2xl border border-line text-[13.5px]">
+          {tab === 'errors' &&
+            errors.map((x, i) => (
+              <li key={i} className="px-4 py-3">
+                <b>Row {x.row}</b> {x.sku && <span className="font-mono">{x.sku}</span>}
+                <span className="block text-neg">{x.text}</span>
+              </li>
+            ))}
+          {tab === 'changed' &&
+            changed.map((x) => (
+              <li key={x.item} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+                <span className="min-w-0">
+                  <b className="block break-words font-mono">{x.sku}</b>
+                  <span className="text-[12.5px] text-muted">{x.name}</span>
+                </span>
+                <span className="grid gap-0.5">
+                  {x.changes.map((d) => (
+                    <span key={d.label} className="num">
+                      <span className="text-muted">{d.label}: {show(d.was)} → </span>
+                      <b>{show(d.now)}</b>
+                    </span>
+                  ))}
+                </span>
+              </li>
+            ))}
+          {tab === 'added' &&
+            added.map((x) => (
+              <li key={x.sku} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+                <span className="min-w-0">
+                  <b className="block break-words font-mono">{x.sku}</b>
+                  <span className="text-[12.5px] text-muted">{x.name}</span>
+                </span>
+                <span className="num text-muted">{PRICE_WORDS.filter(([k]) => x.prices[k]).map(([k, w]) => `${w} ${inr(x.prices[k])}`).join(' · ') || 'no price yet'}</span>
+              </li>
+            ))}
+          {!{ errors, changed, added }[tab].length && <li className="px-4 py-8 text-center text-muted">{tab === 'errors' ? 'No mistake in the file' : 'None'}</li>}
+        </ul>
       </div>
-    </Sheet>
+    </Modal>
   );
 }
 
@@ -73,6 +129,7 @@ export function PricesPage() {
   const owner = user.role === 'owner';
   const admin = isAdmin(user);
   const whole = seesWholesale(user);
+  const retail = seesRetail(user);
   const [tab, setTab] = useFilterParam('all');
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('');
@@ -82,11 +139,13 @@ export function PricesPage() {
   const [res, setRes] = useState(null);
   const fileRef = useRef(null);
   const searchBox = useRef(null);
-  const all = useMemo(() => priceRows(S), [S]);
-  const none = all.filter((r) => !r.retail);
+  const every = useMemo(() => priceRows(S), [S]);
+  const all = every.filter((r) => !r.item.off);
+  const idle = every.filter((r) => r.item.off);
+  const none = all.filter((r) => !(retail ? r.retail : r.wholesale));
   const today = all.filter(pricedToday);
   const over = useMemo(() => (admin ? c.purchases().filter((p) => p.range?.over?.length) : []), [c, admin]);
-  const list = (tab === 'none' ? none : tab === 'today' ? today : all).filter((r) => (!cat || r.item.cat === cat) && textMatch(q, [r.item.sku, r.item.brand, r.item.model, r.rec?.notes]));
+  const list = (tab === 'none' ? none : tab === 'today' ? today : tab === 'off' && owner ? idle : all).filter((r) => (!cat || r.item.cat === cat) && textMatch(q, [r.item.sku, ...(r.item.codes || []), r.item.brand, r.item.model, r.rec?.notes]));
   const open = (r) => owner && setEdit(r);
   const next = () => {
     const at = list.findIndex((r) => r.id === edit.id);
@@ -97,16 +156,24 @@ export function PricesPage() {
       setTimeout(() => searchBox.current?.querySelector('input')?.focus(), 50);
     } else setEdit(list[at + 1]);
   };
-  const exportList = () => downloadXlsx(`marcx-prices-${TODAY}`, [{ name: 'Prices', rows: priceTable(S, { wholesale: whole, rows: list }) }]);
+  const save = (name, sheets) => downloadXlsx(name, sheets).catch((e) => toast(e.message, 'neg'));
+  // the owner gets every SKU in the columns of the template; everybody else what is on the screen
+  const exportList = () => save(`marcx-prices-${TODAY}`, [{ name: 'Prices', rows: owner ? priceTable(S) : priceTable(S, { shown: priceShown(user), owner: false, rows: list }) }]);
+  const template = () => save('MARCX prices bulk template', priceTemplate(brandList(S.settings.brandCodes, S.items)));
   const importFile = async (file) => {
     try {
       const rows = readPriceTable(await readTable(file));
-      if (!rows.length) throw new Error('The file has no lines with a SKU');
-      let out;
-      if (act((s) => (out = importPrices(s, rows, user.name)), { action: 'Prices from Excel', detail: file.name }, 'Prices saved')) setRes(out);
+      if (!rows.length) throw new Error('The file has no lines to import');
+      setRes({ file: file.name, plan: checkImport(S, rows), rows });
     } catch (e) {
       toast(e.message, 'neg');
     }
+  };
+  const confirm = () => {
+    let out;
+    const { plan, rows, file } = res;
+    const ok = act((s) => (out = applyImport(s, checkImport(s, rows), user.name)), { action: 'Prices from Excel', ref: file, detail: `${plan.changed.length} changed, ${plan.added.length} new${plan.errors.length ? `, ${plan.errors.length} left out` : ''}`, prices: true }, 'Prices saved');
+    if (ok && out) setRes(null);
   };
   return (
     <>
@@ -120,6 +187,15 @@ export function PricesPage() {
               <Button variant="secondary" icon={UsersIcon} onClick={() => setTeamSheet(true)}>
                 Teams
               </Button>
+              <Button variant="secondary" icon={DownloadIcon} onClick={template}>
+                Download template
+              </Button>
+              <Button variant="secondary" icon={UploadIcon} onClick={() => fileRef.current?.click()}>
+                Import
+              </Button>
+              <Button variant="secondary" icon={FileSpreadsheetIcon} onClick={exportList}>
+                Download Excel
+              </Button>
               <Button icon={PlusIcon} onClick={() => setAdding('')}>
                 New SKU
               </Button>
@@ -130,14 +206,14 @@ export function PricesPage() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Items in the list" value={all.length} onClick={() => setTab('all')} />
         <Stat label="Changed today" value={today.length} tone="ok" onClick={() => setTab('today')} />
-        <Stat label="No retail price yet" value={none.length} tone={none.length ? 'warn' : 'ok'} onClick={() => setTab('none')} />
+        <Stat label={retail ? 'No retail price yet' : 'No price yet'} value={none.length} tone={none.length ? 'warn' : 'ok'} onClick={() => setTab('none')} />
         {admin && <Stat label="Bought for more" value={over.length} sub={`${over.filter((p) => p.range.status === 'pending').length} waiting`} tone="warn" onClick={() => setTab('over')} />}
       </div>
       <Card>
         <Tabs
           value={tab}
           onChange={setTab}
-          items={[['all', 'All items', all.length], ['today', 'Changed today', today.length], ['none', 'No retail price', none.length], ...(admin ? [['over', 'Bought for more', over.length, 'neg']] : [])]}
+          items={[['all', 'All items', all.length], ['today', 'Changed today', today.length], ['none', retail ? 'No retail price' : 'No price', none.length], ...(owner && idle.length ? [['off', 'Not active', idle.length]] : []), ...(admin ? [['over', 'Bought for more', over.length, 'neg']] : [])]}
         />
         {tab === 'over' && admin ? (
           <DataTable
@@ -162,28 +238,22 @@ export function PricesPage() {
                 <SearchInput value={q} onChange={setQ} placeholder="SKU or model, e.g. Daikin 1.5" className="[&_input]:h-12 [&_input]:text-[15px]" />
               </form>
               <Select value={cat} onChange={(e) => setCat(e.target.value)} options={[['', 'All categories'], ...CATEGORIES.map((x) => [x.key, x.label])]} className="!w-auto" aria-label="Category" />
-              <Button variant="secondary" size="sm" icon={FileSpreadsheetIcon} onClick={exportList}>
-                Excel
-              </Button>
-              {owner && (
-                <>
-                  <Button variant="secondary" size="sm" icon={UploadIcon} onClick={() => fileRef.current?.click()}>
-                    Prices from Excel
-                  </Button>
-                  <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden aria-label="Excel file with prices" onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />
-                </>
+              {!owner && (
+                <Button variant="secondary" size="sm" icon={FileSpreadsheetIcon} onClick={exportList}>
+                  Excel
+                </Button>
               )}
             </div>
             {list.length ? (
               <DataTable
                 rows={list.slice(0, 400)}
                 onRow={owner ? open : undefined}
-                hide={[!whole && 'w'].filter(Boolean)}
+                hide={[!whole && 'w', !retail && 'r'].filter(Boolean)}
                 columns={[
                   { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px]">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
                   { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
                   { key: 'b', label: 'Buying rate', num: true, mobile: 'sub', render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : <span className="text-muted">no buying rate</span>) },
-                  { key: 'w', label: 'Wholesale', num: true, render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
+                  { key: 'w', label: 'Wholesale', num: true, ...(retail ? {} : { mobile: 'amount' }), render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
                   { key: 'r', label: 'Retail', num: true, mobile: 'amount', render: (r) => (r.retail ? <b>{inr(r.retail)}</b> : '—') },
                   { key: 'u', label: 'Updated', render: (r) => (r.rec ? <span className="whitespace-nowrap text-[12px] text-muted">{r.rec.from === TODAY ? <b className="text-ok">today</b> : fmtDate(r.rec.from)} · {r.rec.by}</span> : <span className="text-[12px] text-muted">never</span>) },
                   ...(owner ? [{ key: 'e', label: '', render: (r) => <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10" icon={PencilIcon} aria-label={`Change the prices of ${r.item.sku}`} onClick={() => open(r)} /> }] : []),
@@ -197,15 +267,16 @@ export function PricesPage() {
               />
             )}
             {list.length > 400 && <Hint>The first 400 are shown. Search to see the others.</Hint>}
-            {owner && <Hint>Excel: download the list, change the prices, upload it again. Items are found by their SKU and updated. A line with a new SKU, category, brand and model becomes a new item.</Hint>}
+            {owner && <Hint>Many prices at once: press Download Excel, change the prices in the file, then Import. You see every change before it is saved. An empty cell changes nothing.</Hint>}
           </div>
         )}
       </Card>
+      {owner && <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden aria-label="Excel file with prices" onChange={(e) => (e.target.files[0] && importFile(e.target.files[0]), (e.target.value = ''))} />}
       {owner && <PriceSheetCard />}
-      {edit && <PriceForm key={edit.id} row={all.find((r) => r.id === edit.id) || edit} onClose={() => setEdit(null)} onNext={next} />}
+      {edit && <PriceForm key={edit.id} row={every.find((r) => r.id === edit.id) || edit} onClose={() => setEdit(null)} onNext={next} />}
       {adding !== null && <NewItemForm start={adding} onClose={() => setAdding(null)} />}
       {teamSheet && <TeamsSheet onClose={() => setTeamSheet(false)} />}
-      {res && <ImportResult res={res} onClose={() => setRes(null)} />}
+      {res && <ImportPreview file={res.file} plan={res.plan} onClose={() => setRes(null)} onSave={confirm} />}
     </>
   );
 }

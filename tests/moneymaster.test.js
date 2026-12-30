@@ -46,7 +46,7 @@ test('opening position: money, investors, credit, old balances of dealers and cu
   assert.equal(c.capBalance('P-RIFAN'), 30000, 'the partner is found by the first name');
   assert.equal(c.capBalance(s.investors.find((p) => p.name === 'Card fund').id), -4000);
   tally(s);
-  assert.equal(s.accounts.find((a) => a.name === 'Bank account').counted, false, 'an account without an amount stays open');
+  assert.deepEqual(openingRows(s).filter((r) => r.type === 'money').map((r) => r.amount), [25000], 'cash and banks are one amount');
   // saved once more without a change: nothing is doubled
   applyOpening(s, { date: START, rows: openingRows(s) }, hawas);
   assert.equal(s.capital.length + s.credits.length + s.contacts.length, 5);
@@ -79,8 +79,8 @@ test('opening position: money, investors, credit, old balances of dealers and cu
 });
 
 test('opening position: rows from Excel are checked', () => {
-  assert.deepEqual(['Cash', 'Federal bank', 'Partner', 'Credit given', 'dealer pending', 'to pay customer', 'xyz'].map(openType), ['cash', 'bank', 'investor', 'credit', 'receivable', 'payable', '']);
-  const bad = checkOpening([{ type: '', name: 'A', amount: 1 }, { type: 'bank', name: '', amount: 1 }, { type: 'credit', name: 'B', amount: '' }, { type: 'receivable', name: 'C', amount: 5 }, { type: 'payable', name: 'c ', amount: 5 }]).map((r) => r.bad);
+  assert.deepEqual(['Cash', 'Federal bank', 'Partner', 'Credit given', 'dealer pending', 'to pay customer', 'xyz'].map(openType), ['money', 'money', 'investor', 'credit', 'receivable', 'payable', '']);
+  const bad = checkOpening([{ type: '', name: 'A', amount: 1 }, { type: 'investor', name: '', amount: 1 }, { type: 'credit', name: 'B', amount: '' }, { type: 'receivable', name: 'C', amount: 5 }, { type: 'payable', name: 'c ', amount: 5 }]).map((r) => r.bad);
   assert.deepEqual(bad, ['Choose the type', 'Name is empty', 'Amount is empty', '', 'This name is in the list twice']);
 });
 
@@ -219,7 +219,7 @@ test('sheet: only from the first day on; expenses can be left out, or deleted la
   assert.deepEqual(old.map((p) => p.sheet), ['mrc-2']);
   assert.equal([...s.sales, ...s.expenses, ...s.advances, ...s.receipts].some((x) => x.date < START), false);
   assert.equal(s.capital.every((x) => x.date >= START), true);
-  assert.deepEqual(s.items.map((i) => i.sku).sort(), ['acdaik1/3', 'newsku', 'tvs43'], 'only items that are used');
+  assert.deepEqual(s.items.map((i) => i.sku).sort(), ['DAI-AC-1T-3S', 'LLY-AC-1.5T-5S', 'SNY-TV-43-S25M2'], 'only items that are used');
   let cmp = check(m, s);
   assert.equal(cmp.ok, true, JSON.stringify(cmp.rows));
   assert.deepEqual(cmp.left.map((x) => x.amount), [6000]);

@@ -143,13 +143,13 @@ export function buildSheets(c, S, f) {
     {
       name: 'Payments',
       rows: [
-        ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Account', 'Ref', 'Amount', 'Status'],
+        ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Cash / bank / UPI', 'Ref', 'Amount', 'Status'],
         ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), c.billNo(docName(p.doc)), party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {
       name: 'Cash & Bank',
-      rows: [['Date', 'Description', 'Source', 'Ref', 'Account', 'Mode', 'In', 'Out', 'Running balance'], ...cash.map((x) => [x.date, x.desc, x.src, x.ref, x.acct, x.mode, x.inn, x.out, r2(x.bal)])],
+      rows: [['Date', 'Description', 'Source', 'Ref', 'Cash / bank / UPI', 'Mode', 'In', 'Out', 'Money now after it'], ...cash.map((x) => [x.date, x.desc, x.src, x.ref, x.acct, x.mode, x.inn, x.out, r2(x.bal)])],
     },
     {
       name: 'Expenses',

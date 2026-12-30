@@ -28,15 +28,17 @@ import {
   PromptDialog,
   Select,
   Sheet,
+  Segmented,
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { ADD_AREAS, AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, roleAdds, teamsOf } from '../lib/access.js';
+import { ADD_AREAS, AREAS, PERMISSIONS, PRICE_SHOWN, ROLES, can, hashPassword, passwordProblem, priceShown, roleAdds, teamsOf } from '../lib/access.js';
 import { makeStaffLogins, restoreRecord, saveUser, staffWithoutLogin, toggleUser } from '../lib/actions.js';
 import { api } from '../sync/client.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useRemove } from '../components/remove.jsx';
 import { useStore } from '../store.jsx';
+const shownWord = (k) => PRICE_SHOWN.find(([x]) => x === k)?.[1] || '';
 function UserForm({ user, onClose }) {
   let { S, act, user: i } = useStore();
   let [a, o] = useState(() =>
@@ -91,7 +93,7 @@ function UserForm({ user, onClose }) {
                   {
                     action: user ? 'Edited user' : 'Created user',
                     ref: a.username,
-                    detail: ROLES[a.role].label,
+                    detail: [ROLES[a.role].label, !['owner', 'admin', 'investor'].includes(a.role) && priceShown(a) !== (user ? priceShown(user) : 'retail') && `price shown: ${user ? `${shownWord(priceShown(user))} → ` : ''}${shownWord(priceShown(a))}`].filter(Boolean).join(' · '),
                   },
                   user ? 'User updated' : own ? 'User created. Press “First login” to send the link' : 'User created — they can sign in now'
                 )
@@ -235,7 +237,9 @@ function UserForm({ user, onClose }) {
           </Field>
         )}
         {!['investor', 'owner', 'admin'].includes(a.role) && i.role === 'owner' && (
-          <Toggle checked={!!a.wholesale} onChange={(v) => d({ wholesale: v })} label="Can see wholesale price" hint="Off: only the retail price, everywhere. Prices are changed by Hawas only." />
+          <Field label="Price shown" hint="The only selling price this login sees, on every page and in every export. A sale starts from it: retail, or wholesale if only that is shown.">
+            <Segmented value={priceShown(a)} onChange={(v) => d({ priceShown: v })} options={PRICE_SHOWN} />
+          </Field>
         )}
         {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by e-mail with the button “First login”. No password to think of." />}
         {(user || !own) && <Field
@@ -519,8 +523,8 @@ export function UsersPage() {
             },
             {
               key: 'w',
-              label: 'Wholesale price',
-              render: (e) => (['owner', 'admin'].includes(e.role) ? 'sees it' : e.role === 'investor' ? '—' : e.wholesale ? <Badge tone="info">sees it</Badge> : <span className="text-muted">no</span>),
+              label: 'Price shown',
+              render: (e) => (e.role === 'investor' ? '—' : priceShown(e) === 'retail' ? <span className="text-muted">Retail only</span> : <Badge tone="info">{shownWord(priceShown(e))}</Badge>),
             },
             {
               key: 's',

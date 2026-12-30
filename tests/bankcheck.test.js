@@ -71,7 +71,7 @@ test('matching: UTR, amount and date, wrong account, only in the bank, only in t
   assert.deepEqual(r.pairs.map((p) => p.by), ['UTR', 'amount and date']);
   assert.deepEqual(r.bankOnly.map((b) => [b.kind, b.elsewhere?.desc || '']), [['out', 'Office · Printer'], ['charge', '']]);
   assert.deepEqual(r.erpOnly.map((x) => x.out), [999]);
-  assert.deepEqual(r.closing, { bank: 216482.3, erp: 200000 + 41000 - 20000 - 999 });
+  assert.deepEqual(r.closing, { bank: 216482.3 });
   const id = saveBankCheck(s, { acct: 'A-BANK', file: 'dec.csv', ...st, result: r }, { name: 'CA' });
   assert.equal(lastCheck(s, 'A-BANK').id, id);
   // the saved lines give the same result later
@@ -107,7 +107,7 @@ test('bank interest: known by its text, entered as other income, matched, part o
   assert.deepEqual([eng.money().total, eng.monthPL(p).oinc, eng.monthPL(p).final, eng.monthPL(p).turnover, eng.monthProfit(p).net], [1312.45, 312.45, 312.45, 0, 312]);
   assert.equal(eng.balanceCheck().difference, 0, 'the books tally');
   const r = compare(s, eng, { acct: 'A-BANK', ...readRows([['Date', 'Narration', 'Debit', 'Credit', 'Balance'], [fmtDate(TODAY), 'INT.PD', '', '312.45', '1,312.45']]) });
-  assert.deepEqual([r.pairs.length, r.bankOnly.length, r.erpOnly.length, r.closing.bank - r.closing.erp], [1, 0, 0, 0]);
+  assert.deepEqual([r.pairs.length, r.bankOnly.length, r.erpOnly.length, r.closing.bank], [1, 0, 0, 1312.45]);
   s.closings.push({ id: p, status: 'closed' });
   assert.throws(() => A.addIncome(s, { cat: 'Bank interest', amount: 1, date: TODAY }), /is closed/);
 });

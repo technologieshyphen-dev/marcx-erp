@@ -23,14 +23,10 @@ const POSTED = new Set(['profit_credit', 'loss_debit']);
 /** The four kinds of capital account. Only partners share the final profit; only outside investors get a share of their own. */
 export const GROUPS = {
   partner: { label: 'Partners', one: 'Partner', hint: 'They share the final profit by %' },
-  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get a share of the profit made with their money: typed by hand, or a fixed %' },
+  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get profit or commission as Hawas decides. He types the amount on their page' },
   separate: { label: 'Separate accounts', one: 'Separate account', hint: 'Can be taken back any time. No profit share' },
   company: { label: 'Company money', one: 'Company money', hint: 'Belongs to the company. No profit share' },
 };
-/** Usual rates of an outside investor (any other % can be typed). */
-export const INVESTOR_RATES = [12, 13, 14, 16, 18];
-/** What the money would earn a year: shown side by side on the investor's page. */
-export const YEAR_RATES = [10, 12, 16, 18];
 
 const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : x), 0);
 const addDays = (d, n) => {
@@ -122,31 +118,6 @@ export function attachCapital(e, api) {
     };
   }
 
-  /**
-   * The balance of an account (or of several together) on every day from–to, for "what would this money earn".
-   * → { days, total: Σ balance × 1 day, average, steps: [{ from, to, days, balance }], since: the day the first money came }
-   */
-  function balanceDays(who, from, to) {
-    const ids = Array.isArray(who) ? who : [who];
-    const mine = entries().filter((x) => ids.includes(x.who)).sort((a, b) => a.date.localeCompare(b.date));
-    const first = mine.find((x) => ['introduced', 'moved_in'].includes(x.kind));
-    const steps = [];
-    if (from && to && from <= to) {
-      const turns = [...new Set(mine.map((x) => x.date).filter((d) => d > from && d <= to))];
-      let at = from;
-      for (const d of [...turns, addDays(to, 1)]) {
-        const days = daysBetween(at, d);
-        // money that came in on a day counts from that day, money that went out no longer
-        if (days > 0) steps.push({ from: at, to: addDays(d, -1), days, balance: Math.max(0, sum(mine.filter((x) => x.date <= at), signed)) });
-        at = d;
-      }
-    }
-    const days = sum(steps, (x) => x.days);
-    const total = sum(steps, (x) => x.days * x.balance);
-    return { days, total, average: days ? total / days : 0, steps, since: first?.date || '', old: !!first?.opening };
-  }
-  /** What a balance earns in these days at a yearly rate. */
-  const earnsAt = (bd, rate) => (bd.total * rate) / 100 / 365;
   /** Profit and commission paid to a partner or investor as an expense of the business. */
   const paidTo = (who) => {
     const ids = Array.isArray(who) ? who : [who];
@@ -257,9 +228,7 @@ export function attachCapital(e, api) {
    * Any difference is shown in red so it can be found and fixed.
    */
   function balanceCheck() {
-    const acc = api.accountBalances();
-    const cash = acc.Cash || 0;
-    const bank = acc.Bank || 0;
+    const cash = api.money().total;
     const owned = (e.units || []).filter((u) => ['in_stock', 'at_dealer', 'damaged'].includes(u.status));
     const stock = sum(owned, (u) => (+u.price || 0) + api.repairCost(u.id));
     let paidNotReceived = 0;
@@ -300,8 +269,7 @@ export function attachCapital(e, api) {
     const retained = profitAll - posted;
     const opening = api.openingMoney() + contactOpening + oldCredit - oldCapital;
     const assets = [
-      ['Cash in hand', cash],
-      ['Bank', bank],
+      ['Money now (cash and bank together)', cash],
       ['Stock at cost (in stock, at dealers, damaged)', stock],
       ['Paid to sellers, goods not received yet', paidNotReceived],
       ['Receivable from buyers / dealers', receivables],
@@ -332,7 +300,7 @@ export function attachCapital(e, api) {
       netAssets: totalAssets - totalLiab,
       totalEquity,
       difference: Math.round(totalAssets - totalLiab - totalEquity),
-      cash: cash + bank,
+      cash,
       stock,
       receivables,
       payables,
@@ -342,9 +310,9 @@ export function attachCapital(e, api) {
       retained,
       opening,
       profitAll,
-      parts: { cash, bank, stock, paidNotReceived, receivables, sellerOwes, credit, kuri, payables, advancesReceived, gstCollected: api.gstCollectedDue() },
+      parts: { cash, stock, paidNotReceived, receivables, sellerOwes, credit, kuri, payables, advancesReceived, gstCollected: api.gstCollectedDue() },
     };
   }
 
-  return { balanceDays, earnsAt, paidTo, partners, investors, outside, groupOf, ownerOf, withParts, putIn, capitalGroups, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
+  return { paidTo, partners, investors, outside, groupOf, ownerOf, withParts, putIn, capitalGroups, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
 }

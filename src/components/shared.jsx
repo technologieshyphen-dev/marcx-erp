@@ -217,7 +217,7 @@ export function PaymentFields({ amount, acct, mode, refNo, onChange, max, label 
           )}
         </div>
       </Field>
-      <AccountField label={from === 'in' ? 'Received in' : 'Paid from'} use={from} acct={acct} mode={mode} onChange={onChange} />
+      <AccountField label={from === 'in' ? 'Received by' : 'Paid by'} use={from} acct={acct} mode={mode} onChange={onChange} />
       <Field label="Reference">
         <Input
           value={refNo || ''}
@@ -281,7 +281,7 @@ export function PaymentDialog({ open, onClose, title, max, onSave, from = 'out' 
           />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <AccountField className="col-span-2" label={from === 'in' ? 'Received in' : 'Paid from'} use={from} acct={a.acct} mode={a.mode} onChange={(v) => o({ ...a, ...v })} />
+          <AccountField className="col-span-2" label={from === 'in' ? 'Received by' : 'Paid by'} use={from} acct={a.acct} mode={a.mode} onChange={(v) => o({ ...a, ...v })} />
           <EntryDate value={a.date} onChange={(date) => o({ ...a, date })} />
         </div>
         <Field label="Reference (optional)">

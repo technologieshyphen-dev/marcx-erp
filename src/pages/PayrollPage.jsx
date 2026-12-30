@@ -11,7 +11,7 @@ import { salaryPaid } from '../lib/salary.js';
 import { can, canAdd, isAdmin, isOwnOnly, teamsOf } from '../lib/access.js';
 import { addAdvance, approveSalaries, checkSalaryRows, importSalaries, payAllSalaries, paySalary, reopenSalary, saveSalarySheet, saveStaff, setAttendance } from '../lib/actions.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { openAccounts, accountLabel } from '../lib/money.js';
+import { HOW } from '../lib/money.js';
 import { PAYSLIP_WORDS, payslipLines } from '../lib/payslip.js';
 import { periodName, periodShort, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
@@ -246,7 +246,7 @@ function AdvanceForm({ onClose, staff }) {
           />
         </Field>
         <EntryDate value={i.date} onChange={(date) => a({ ...i, date })} />
-        <AccountField label="Paid from" use="expense" acct={i.acct} mode={i.mode} onChange={(v) => a({ ...i, ...v })} />
+        <AccountField label="Paid by" use="expense" acct={i.acct} mode={i.mode} onChange={(v) => a({ ...i, ...v })} />
         <Field
           label="Taken off in"
           className="col-span-2"
@@ -346,7 +346,7 @@ function SalaryPaidSheet({ line, onClose }) {
       )}
       <div className="mt-3 grid grid-cols-2 gap-3">
         <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
-        {rest > 0.5 && <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />}
+        {rest > 0.5 && <AccountField className="col-span-2" label="Paid by" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />}
       </div>
     </Sheet>
   );
@@ -366,7 +366,7 @@ function PaySalaryDialog({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={() => act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.accountName(f.acct)}` }, 'Salary paid', { undo: true }) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={() => act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.acctOf(f)}` }, 'Salary paid', { undo: true }) && onClose()}>
             Pay {inr(+f.amount || 0)}
           </Button>
         </>
@@ -380,7 +380,7 @@ function PaySalaryDialog({ line, onClose }) {
           <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} autoFocus />
         </Field>
         <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
-        <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+        <AccountField className="col-span-2" label="Paid by" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
       </div>
       {to && (to.upi || to.account) && (
         <Callout tone="info" title="Send it to">
@@ -398,7 +398,7 @@ function PayAllSheet({ lines, period, onClose }) {
   const [off, setOff] = useState([]);
   const list = lines.filter((l) => !off.includes(l.st.id));
   const total = list.reduce((a, l) => a + l.balance, 0);
-  const have = c.money().accounts.find((a) => a.id === f.acct || a.upi.some((u) => u.id === f.acct))?.balance ?? 0;
+  const have = c.money().total;
   return (
     <Sheet
       open
@@ -409,7 +409,7 @@ function PayAllSheet({ lines, period, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={() => act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.accountName(f.acct)}` }, `${list.length} salaries paid`) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={() => act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.acctOf(f)}` }, `${list.length} salaries paid`) && onClose()}>
             Pay {inr(total)}
           </Button>
         </>
@@ -417,10 +417,10 @@ function PayAllSheet({ lines, period, onClose }) {
     >
       <div className="grid gap-3">
         <div className="grid grid-cols-2 gap-3">
-          <AccountField className="col-span-2" label="Paid from" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} hint={`Now in it: ${inr(have)}`} />
+          <AccountField className="col-span-2" label="Paid by" use="salary" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} hint={`Money now: ${inr(have)}`} />
           <EntryDate className="col-span-2" value={f.date} onChange={(date) => setF({ ...f, date })} />
         </div>
-        {total > have + 0.5 && <Callout tone="warn">That is {inr(total - have)} more than this account has. Choose another account or untick somebody.</Callout>}
+        {total > have + 0.5 && <Callout tone="warn">That is {inr(total - have)} more than Money now. Untick somebody, or enter the money that came in first.</Callout>}
         <ul className="divide-y divide-line rounded-xl border border-line">
           {lines.map((l) => (
             <li key={l.st.id}>
@@ -752,12 +752,11 @@ function ExcelSalaries({ period: first, onClose }) {
   const bad = rows.filter((r) => r.bad.length);
   const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   const shortfall = sum('missingAdvance');
-  const accounts = openAccounts(S);
   const template = () => {
     const staff = c.activeStaff().filter((s) => !s.left);
     downloadXlsx(`salary-${period}-template`, [
-      { name: `Salary ${period}`, rows: [COLS.map((x) => x[1]), ...(staff.length ? staff : [{ name: 'Example: Nimisha', history: [] }]).map((s) => { const p = c.salaryAt(s, period); return [s.name, p.basic || '', p.allow || '', c.workingDays(period), 0, 0, 0, '', '', accountLabel(accounts.find((a) => a.kind === 'bank') || accounts[0])]; })] },
-      { name: 'How to fill', rows: [['Column', 'What to write'], ['Name', 'As in the staff list. A new name is added as new staff.'], ['Basic, Allowance', 'Rupees for the month'], ['Days', 'Working days of the month'], ['Leave', 'Days of leave'], ['Incentive', 'Rupees'], ['Advance', 'Advance taken off this salary'], ['Net', 'What was really paid. Leave it empty to work it out.'], ['Paid date', 'e.g. 05-01-2027. Leave it empty if it is not paid yet.'], ['Paid from', accounts.map(accountLabel).join('  or  ')]] },
+      { name: `Salary ${period}`, rows: [COLS.map((x) => x[1]), ...(staff.length ? staff : [{ name: 'Example: Nimisha', history: [] }]).map((s) => { const p = c.salaryAt(s, period); return [s.name, p.basic || '', p.allow || '', c.workingDays(period), 0, 0, 0, '', '', 'Bank']; })] },
+      { name: 'How to fill', rows: [['Column', 'What to write'], ['Name', 'As in the staff list. A new name is added as new staff.'], ['Basic, Allowance', 'Rupees for the month'], ['Days', 'Working days of the month'], ['Leave', 'Days of leave'], ['Incentive', 'Rupees'], ['Advance', 'Advance taken off this salary'], ['Net', 'What was really paid. Leave it empty to work it out.'], ['Paid date', 'e.g. 05-01-2027. Leave it empty if it is not paid yet.'], ['Paid from', HOW.join('  or  ')]] },
     ]).catch((e) => toast(e.message, 'neg'));
   };
   const read = async ([file]) => {
@@ -813,7 +812,7 @@ function ExcelSalaries({ period: first, onClose }) {
               <Callout tone="warn" title={`${inr(shortfall)} of the advances are not in the book`}>
                 <span className="mb-2 block">{rows.filter((r) => r.missingAdvance).map((r) => `${r.name} ${inr(r.missingAdvance)}`).join(', ')}. When were they given?</span>
                 <Segmented value={advances} onChange={setAdvances} options={[['opening', 'Before the first day'], ['post', 'In this month']]} />
-                <span className="mt-2 block text-[12.5px]">{advances === 'post' ? 'The advance is entered now, and leaves the same account as the salary.' : `It was paid before ${fmtDate(S.settings.openingDate)}, so it is already outside today’s balances.`}</span>
+                <span className="mt-2 block text-[12.5px]">{advances === 'post' ? 'The advance is entered now, and is paid the same way as the salary.' : `It was paid before ${fmtDate(S.settings.openingDate)}, so it is already outside today’s balances.`}</span>
               </Callout>
             )}
             <DataTable
@@ -916,7 +915,7 @@ export function PayrollPage() {
             )
           }
         >
-          Add this month once from the Excel sheet, so that its expense and account entries are complete.
+          Add this month once from the Excel sheet, so that its expense and money entries are complete.
         </Callout>
       )}
       {!own && lines.length > 0 && (
@@ -946,7 +945,7 @@ export function PayrollPage() {
               { key: 'ad', label: 'Advance', num: true, render: (l) => (l.deduct || l.carryOut ? <span className="text-neg">{l.deduct > 0 && `−${inr(l.deduct)}`}{l.carryOut > 0.5 && <b className="block text-[12px]">Owes {inr(l.carryOut)}</b>}</span> : '—') },
               { key: 'o', label: 'Other', num: true, render: (l) => (l.plus - l.minus ? <span title={[l.plusNote, l.minusNote].filter(Boolean).join(' · ')}>{inr(l.plus - l.minus)}</span> : '—') },
               { key: 'net', label: 'Net pay', num: true, mobile: 'amount', render: (l) => <b>{inr(l.net)}</b> },
-              { key: 'acc', label: 'Paid from', render: (l) => [...new Set((S.salPay || []).filter((p) => p.staff === l.st.id && p.period === month).map((p) => c.acctOf(p)))].join(', ') || '—' },
+              { key: 'acc', label: 'Paid by', render: (l) => [...new Set((S.salPay || []).filter((p) => p.staff === l.st.id && p.period === month).map((p) => c.acctOf(p)))].join(', ') || '—' },
               { key: 'st', label: 'Status', mobile: 'badge', render: (l) => <Badge tone={STATE[stateOf(l)][1]}>{STATE[stateOf(l)][0]}</Badge> },
               {
                 key: 'act',

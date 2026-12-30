@@ -4,7 +4,7 @@
 import * as A from './actions.js';
 import { TODAY, fmtDate, inr, nextDocNo } from './format.js';
 import { attendanceId, correctAttendance } from './attendance.js';
-import { MONEY_RECORDS, moveToAccount, saveAccount } from './money.js';
+import { MONEY_RECORDS, howLabel, moveToAccount } from './money.js';
 import { removeMany } from './remove.js';
 import { moveAdvances } from './salary.js';
 
@@ -48,8 +48,8 @@ export const REQUESTS = {
   reopenMonth: { label: 'Re-open a closed month', owner: true, run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
   removeDocument: { label: 'Remove a purchase document', deletes: true, run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
   addSerial: { label: 'Serial number of a sold unit', run: (s, a) => A.addSerial(s, a), target: (a) => ['units', a.unit] },
-  moveEntry: { label: 'Move an entry to the right account', run: (s, a) => moveToAccount(s, a), target: (a) => [MONEY_RECORDS[a.kind]?.[0], a.id] },
-  voidTransfer: { label: 'Cancel a move between accounts', deletes: true, run: (s, a) => A.voidTransfer(s, a), target: (a) => ['transfers', a.id] },
+  moveEntry: { label: 'Correct how an entry was paid', run: (s, a) => moveToAccount(s, a), target: (a) => [MONEY_RECORDS[a.kind]?.[0], a.id] },
+  voidTransfer: { label: 'Cancel a move between cash and bank', deletes: true, run: (s, a) => A.voidTransfer(s, a), target: (a) => ['transfers', a.id] },
   voidJob: { label: 'Void repair job card', deletes: true, run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
   editReceipt: { label: 'Correct a receipt', run: (s, a) => A.editReceipt(s, a), target: (a) => ['receipts', a.id] },
   convertNote: { label: 'Credit note → sales return', run: (s, a) => A.convertNoteToReturn(s, a), target: (a) => ['notes', a.id] },
@@ -59,7 +59,6 @@ export const REQUESTS = {
   editCredit: { label: 'Edit credit', run: (s, a) => A.editCredit(s, a), target: (a) => ['credits', a.id] },
   moveAdvances: { label: 'Move salary advances into Payroll', run: (s, a) => moveAdvances(s, a, { name: a.approvedBy || '' }), target: () => null },
   correctAttendance: { label: 'Correct attendance', run: (s, a) => correctAttendance(s, a, { name: a.askedBy || a.approvedBy || '' }), target: (a) => ['attendance', attendanceId(a.staff, a.date)] },
-  accountOpening: { label: 'Opening balance of an account', run: (s, a) => saveAccount(s, a.account), target: (a) => ['accounts', a.account.id] },
   saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
   saleBelowList: { label: 'Sale below the list price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
   deleteRecord: { label: 'Delete a record', deletes: true, run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
@@ -134,7 +133,7 @@ export const pendingChanges = (state, user) =>
 
 // ---- what a request changes, in words (e-mail and Approvals page) ---------------------------------------------------
 const FIELD = {
-  amount: 'Amount', date: 'Date', cat: 'Category', desc: 'Description', mode: 'Paid by', acct: 'Account', remarks: 'Remarks', remark: 'Remark', note: 'Note', notes: 'Notes', total: 'Total', staff: 'Bought by', contact: 'Name', status: 'Status', reason: 'Reason text',
+  amount: 'Amount', date: 'Date', cat: 'Category', desc: 'Description', mode: 'Paid by', acct: 'Cash, bank or UPI', remarks: 'Remarks', remark: 'Remark', note: 'Note', notes: 'Notes', total: 'Total', staff: 'Bought by', contact: 'Name', status: 'Status', reason: 'Reason text',
   utr: 'Bank / UPI number', payer: 'Paid by', app: 'App', who: 'Person', kind: 'Type', tax: 'Bill type', price: 'Price', serial: 'Serial number', cond: 'Condition', in: 'Check in', out: 'Check out', mark: 'Marked as', to: 'Given to', fund: 'Investor money', opening: 'Opening balance', openingDate: 'Counted on', name: 'Name', refundMode: 'Refund', from: 'From', invoice: 'Bill',
 };
 const SKIP = new Set(['id', 'history', 'by', 'enteredBy', 'enteredAt', 'cancelReason', 'movedTo', 'alloc', 'lines', 'conds', 'range', 'team', 'read', 'checkedBy', 'gstPart', 'units', 'remarkPrint', 'updatedAt', 'replacedBy', 'share', 'entry', 'items']);
@@ -144,7 +143,7 @@ export function changeLines(r, state) {
   const name = (list, id) => (state?.[list] || []).find((x) => x.id === id)?.name || id;
   const show = (k, v) => {
     if (v === '' || v == null) return 'nothing';
-    if (k === 'acct') return name('accounts', v);
+    if (k === 'acct') return howLabel((state?.accounts || []).find((x) => x.id === v)?.kind, '');
     if (k === 'staff') return name('staff', v);
     if (k === 'contact') return name('contacts', v);
     if (k === 'who') return name('investors', v);

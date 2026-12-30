@@ -48,7 +48,7 @@ import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
 import { StagedFiles, filesProblem } from '../components/capture.jsx';
 import { AiMark, ReadWithAi, aiOn, readFile } from '../components/ai.jsx';
-import { BuyRate, NewItemForm } from '../components/prices.jsx';
+import { APPLE, BuyRate, NewItemForm } from '../components/prices.jsx';
 import { SkuPicker } from '../components/skupicker.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
 import { useRemove } from '../components/remove.jsx';
@@ -61,7 +61,8 @@ import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
 import { DocsPanel, KycBadge, useSendFiles } from '../components/documents.jsx';
 import { AddSerialSheet, ChecklistSheet, SerialTag } from '../components/unitExtras.jsx';
-import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
+import { CATEGORIES, categoryOf } from '../lib/catalog.js';
+import { SkuField } from '../components/sku.jsx';
 import { CONDITIONS } from '../lib/constants.js';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
@@ -78,6 +79,7 @@ const blankLine = () => ({
   noSerial: false,
   noSerialReason: '',
   cond: 'Used',
+  color: '',
   price: '',
 });
 function PriceHistory({ itemId }) {
@@ -501,8 +503,6 @@ function PurchaseForm({ open, onClose, onSaved }) {
             {c.lines.map((e, t) => {
               let n = e.item ? i.item(e.item) : null;
               let a = categoryOf(n ? n.cat : e.cat);
-              let o = makeSku(e, S.settings.brandCodes);
-              let s = !e.item && (e.sku || o) && findBySku(S.items, e.sku || o);
               let l = p(e.serial);
               return (
                 <div key={t} className="relative rounded-2xl border border-line bg-surface p-3.5 shadow-card">
@@ -543,7 +543,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                             onChange={(n) =>
                               d(t, {
                                 cat: n.target.value,
-                                brand: n.target.value === 'iPhone' ? 'Apple' : e.brand,
+                                brand: APPLE.includes(n.target.value) ? 'Apple' : e.brand,
                               })
                             }
                             options={CATEGORIES.map((e) => [e.key, e.label])}
@@ -571,22 +571,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                             placeholder={a.hint}
                           />
                         </Field>
-                        <Field
-                          label="Short code (fills by itself)"
-                          className="col-span-2 md:col-span-2"
-                          error={s ? `Already exists: ${s.brand} ${s.model} — pick it above` : ''}
-                        >
-                          <Input
-                            value={e.sku}
-                            onChange={(e) =>
-                              d(t, {
-                                sku: e.target.value,
-                              })
-                            }
-                            placeholder={o || 'e.g. AcDAI1.5/3'}
-                            className="font-mono"
-                          />
-                        </Field>
+                        <SkuField t={{ cat: e.cat, brand: e.brand, model: e.model, sku: e.sku }} onChange={(v) => d(t, { sku: v })} className="col-span-2 md:col-span-6" />
                       </>
                     )}
                     <Field label="Condition" className="md:col-span-1">
@@ -612,6 +597,9 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         }
                         placeholder="₹"
                       />
+                    </Field>
+                    <Field label="Colour, if it matters" className="col-span-2 md:col-span-2">
+                      <Input value={e.color || ''} onChange={(ev) => d(t, { color: ev.target.value })} placeholder="Black" />
                     </Field>
                     {e.item && seesRange(user, S.settings) && (
                       <div className="col-span-2 md:col-span-6">
@@ -1134,7 +1122,7 @@ export function PurchasesPage() {
       e.staffName(t.staff),
       e.enteredBy(t),
       t.remark,
-      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.U(t)?.sku}`),
+      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.skuWords(e.U(t))}`),
     ])
   );
   let S = (e) => x.reduce((t, n) => t + e(n), 0);

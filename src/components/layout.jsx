@@ -455,23 +455,23 @@ function BottomBar({ onMore, onAdd, moreOpen }) {
   let { user, S } = useStore();
   let pages = bottomPages(user, S.settings);
   let mayAdd = quickAdds(user).length > 0;
-  let half = Math.min(2, Math.ceil(pages.length / 2));
+  let half = Math.ceil(pages.length / 2); // left of the +; the right side has one page less, and More
   let items = [...pages.slice(0, half), ...(mayAdd ? [null] : []), ...pages.slice(half)];
   let { pathname } = useLocation();
   let here = navFor(pathname)?.to;
   // “Money” is Cash & Bank together with Today and who owes whom
   let money = ['/today', '/dues'].includes(here) && !pages.some((n) => n.to === here) && pages.some((n) => n.to === '/banking') ? '/banking' : '';
   let elsewhere = !money && !pages.some((n) => n.to === here);
-  let look = (on) => cx('flex min-h-[52px] w-full flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px] font-bold', on ? 'text-brand' : 'text-muted');
+  let look = (on) => cx('flex min-h-[52px] w-full flex-col items-center justify-center gap-0.5 whitespace-nowrap rounded-xl text-[9.5px] font-bold tracking-[-.02em] min-[390px]:text-[10.5px] min-[430px]:text-[11px] min-[430px]:tracking-normal', on ? 'text-brand' : 'text-muted');
   return (
-    <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 px-1.5 pt-1 backdrop-blur-xl lg:hidden" aria-label="Quick">
+    <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 px-0.5 pt-1 backdrop-blur-xl lg:hidden" aria-label="Quick">
       <ul className="mx-auto grid max-w-lg items-end" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0,1fr))` }}>
         {items.map((n) =>
           n === null ? (
             <li key="add" className="flex justify-center">
               <button
                 onClick={onAdd}
-                className="-mt-6 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-[#FBB401] to-[#F58F00] text-white shadow-[0_10px_24px_-8px_rgb(var(--accent)/.7)] ring-4 ring-surface active:scale-95"
+                className="-mt-6 grid h-[52px] w-[52px] shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#FBB401] to-[#F58F00] text-white shadow-[0_10px_24px_-8px_rgb(var(--accent)/.7)] ring-4 ring-surface active:scale-95"
                 aria-label="Add new"
               >
                 <PlusIcon className="h-6 w-6" strokeWidth={2.6} />
@@ -481,7 +481,7 @@ function BottomBar({ onMore, onAdd, moreOpen }) {
             <li key={n.to}>
               <NavLink to={n.to} end={n.to === '/'} className={({ isActive }) => look(isActive || money === n.to)}>
                 <n.icon className="h-[22px] w-[22px]" strokeWidth={2.1} />
-                <span className="max-w-full truncate">{bottomLabel(n)}</span>
+                <span>{bottomLabel(n)}</span>
               </NavLink>
             </li>
           )

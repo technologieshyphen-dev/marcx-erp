@@ -21,7 +21,7 @@ export function IncomeForm({ first, onClose }) {
   const { S, c, act, user } = useStore();
   const [f, setF] = useState(() => ({ cat: INCOME_CATS[0], amount: '', date: TODAY, desc: '', ref: '', ...startVia(S, user, 'income', 'Bank'), ...first }));
   const set = (x) => setF((o) => ({ ...o, ...x }));
-  const save = () => act((s) => addIncome(s, f, user), { action: 'Added other income', ref: f.cat, detail: `${rupees(+f.amount || 0)} · ${c.accountName(f.acct)}` }, 'Other income saved', { undo: true }) && onClose();
+  const save = () => act((s) => addIncome(s, f, user), { action: 'Added other income', ref: f.cat, detail: `${rupees(+f.amount || 0)} · ${c.acctOf(f)}` }, 'Other income saved', { undo: true }) && onClose();
   return (
     <Modal
       open
@@ -55,7 +55,7 @@ export function IncomeForm({ first, onClose }) {
           </Field>
           <EntryDate value={f.date} onChange={(date) => set({ date })} />
         </div>
-        <AccountField label="Received in" use="income" acct={f.acct} mode={f.mode} onChange={set} />
+        <AccountField label="Received by" use="income" acct={f.acct} mode={f.mode} onChange={set} />
         <Field label="Details" required={f.cat === 'Other'}>
           <Input value={f.desc} onChange={(e) => set({ desc: e.target.value })} placeholder={f.cat === 'Bank interest' ? 'Interest October to December' : ''} />
         </Field>
@@ -126,7 +126,7 @@ export function IncomeCard({ openId, onOpen }) {
               ...(shown.by ? [['Entered by', shown.by]] : []),
             ]}
           />
-          <Hint className="mt-3">Wrong amount? Delete it and enter it again.{can(user, 'banking') ? ' Wrong account? Correct it in Cash & Bank.' : ''}</Hint>
+          <Hint className="mt-3">Wrong amount? Delete it and enter it again.{can(user, 'banking') ? ' Was it cash and not the bank? Correct it in Cash & Bank.' : ''}</Hint>
         </Sheet>
       )}
       {del.ui}

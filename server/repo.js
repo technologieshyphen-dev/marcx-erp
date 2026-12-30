@@ -7,10 +7,11 @@
 // loads the newer data and applies their change again, so nothing is overwritten and no bill number is
 // given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
 import crypto from 'node:crypto';
-import { isAdmin, seesRange } from '../src/lib/access.js';
+import { isAdmin, priceShown, seesRange } from '../src/lib/access.js';
 import { rangeFor, teamForStaff } from '../src/lib/actions.js';
 import { ENTRIES } from '../src/lib/live.js';
 import { offList } from '../src/lib/prices.js';
+import { findBySku, skuProblem } from '../src/lib/sku.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { diffState } from '../src/sync/diff.js';
 import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
@@ -315,6 +316,7 @@ export class Repo {
       // 2 · every operation is checked against the stored record before anything is written.
       const names = [...byCollection.keys()];
       const docs = await this.storage.readMany(names);
+      if (byCollection.has('items')) sameItems(byCollection, docs.items || []);
       const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
       if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
       if (!isAdmin(user)) await this.#checkListPrice(user, [...newSales, ...(byCollection.get('proformas') || []).filter((o) => o.op !== 'delete' && o.record?.status !== 'converted')], docs);
@@ -343,6 +345,7 @@ export class Repo {
           if (name === 'users' && op.op === 'update' && existing && op.id !== user.id && op.record.pass !== existing.pass) op.record.since = new Date().toISOString();
           if (name === 'users' && op.op !== 'delete') existing?.invite ? (op.record.invite = existing.invite) : delete op.record.invite; // first-login links are made and used on the server only
           if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows);
+          if (name === 'items' && op.op !== 'delete' && op.record.sku !== existing?.sku) checkSku(user, op.record, existing, rows, meta.settings);
           const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };
           putRow(rows, row);
           if (op.op === 'delete') at.delete(op.id);
@@ -404,7 +407,7 @@ export class Repo {
     }
   }
 
-  /** Logins that are not admins sell at the retail price of the list. A quotation keeps the price it was made with. */
+  /** Logins that are not admins sell at their own price of the list. A quotation keeps the price it was made with. */
   async #checkListPrice(user, docsToCheck, docs) {
     const units = docsToCheck.flatMap((o) => (o.record?.lines || []).map((l) => l.unit));
     if (!units.length) return;
@@ -414,8 +417,8 @@ export class Repo {
     const quoted = new Set((more.proformas || []).filter((p) => p.status !== 'cancelled').flatMap((p) => (p.lines || []).map((l) => `${l.unit}|${+(l.base ?? l.price)}`)));
     for (const o of docsToCheck) {
       const lines = (o.record.lines || []).filter((l) => !quoted.has(`${l.unit}|${+(l.base ?? l.price)}`));
-      const [bad] = offList(book, lines, { team: user.team });
-      if (bad) throw httpError(403, `${bad.serial}: the retail price of the list is ₹${bad.list}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
+      const [bad] = offList(book, lines, { team: user.team, shown: priceShown(user) });
+      if (bad) throw httpError(403, `${bad.serial}: the price of the list is ₹${bad.list}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
     }
   }
 
@@ -463,6 +466,26 @@ function putRow(rows, op) {
 }
 
 /** Things two people must not enter twice, even in the same second. */
+/** Two people entered the same new SKU at the same moment: the second bill takes the item of the first one, and no item is made twice. */
+function sameItems(byCollection, rows) {
+  const same = new Map();
+  const items = byCollection.get('items');
+  for (const o of items) {
+    const twin = o.op === 'create' && !rows.some((r) => r.id === o.id) && rows.find((r) => !r.deleted && r.sku && r.sku === o.record.sku);
+    if (twin) same.set(o.id, twin);
+  }
+  if (!same.size) return;
+  byCollection.set('items', items.filter((o) => !same.has(o.id)));
+  for (const name of ['units', 'priceList']) for (const o of byCollection.get(name) || []) if (same.has(o.record?.item)) o.record = { ...o.record, item: same.get(o.record.item).id };
+}
+/** A new or changed SKU: the one format, never twice. The Money Master sheet may bring a code of its own (admins). */
+function checkSku(user, item, existing, rows, settings) {
+  if (existing && !isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can change a SKU');
+  const bad = skuProblem(item.sku, item, settings?.brandCodes);
+  if (bad && !(isAdmin(user) && item.legacy)) throw httpError(400, `SKU ${item.sku || ''}: ${bad}`);
+  const twin = findBySku(rows.filter((r) => r.id !== item.id && !r.deleted), item.sku);
+  if (twin && twin.sku.toLowerCase() === String(item.sku).toLowerCase()) throw conflict(`SKU ${item.sku} is already used by ${twin.brand} ${twin.model}`);
+}
 function checkUnique(name, record, rows) {
   if (name === 'units' && record.serial) {
     // A unit that went back to its seller may be bought again.

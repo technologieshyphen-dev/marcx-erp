@@ -8,6 +8,7 @@ import { docLabel } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { fmtDate, fmtDateTime, inr } from '../src/lib/format.js';
 import { removalCopies } from '../src/lib/remove.js';
+import { howLabel } from '../src/lib/money.js';
 import { oldBuyNo } from '../src/lib/series.js';
 
 const NAME = 'MARCX deleted records';
@@ -32,7 +33,7 @@ function details(state, c, rec) {
     if (k === 'staff' || k === 'spentBy') return c.staffName(v) || v;
     if (k === 'who') return name('investors', v) || v;
     if (['enteredBy', 'by'].includes(k)) return c.userName(v) || v;
-    if (k === 'acct') return name('accounts', v) || v;
+    if (k === 'acct') return howLabel((state.accounts || []).find((x) => x.id === v)?.kind, rec.mode);
     if (typeof v === 'object') return JSON.stringify(v, (key, x) => (HIDE.has(key) ? undefined : x)).slice(0, 600);
     return String(v);
   };

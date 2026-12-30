@@ -1,6 +1,9 @@
-// Money accounts: cash in hand, bank accounts and UPI (which pays into a bank account).
-// Every entry that moves money carries `acct`, the id of the account it went into or came out of.
-export const ACCOUNT_KINDS = { cash: 'Cash', bank: 'Bank account', upi: 'UPI' };
+// The money of the business is one pool: "Money now". Cash, Bank and UPI on an entry only say how it was paid.
+// Every entry that moves money carries `mode` and `acct`; both together give its label. No balance is kept for a label.
+/** The labels, in the order they are shown. */
+export const HOW = ['Cash', 'Bank', 'UPI'];
+/** Label of an entry: how the money went. `kind`: cash | bank | upi, of the account it names. */
+export const howLabel = (kind, mode) => (kind === 'cash' ? 'Cash' : kind === 'upi' || mode === 'UPI' ? 'UPI' : kind || mode !== 'Cash' ? 'Bank' : 'Cash');
 /** How money can move through each kind of account; the first one is the usual one. */
 export const MODES_OF = { cash: ['Cash'], upi: ['UPI'], bank: ['Bank', 'UPI', 'Cheque'] };
 
@@ -39,58 +42,33 @@ export function payVia(e, { acct, mode } = {}) {
   return { mode: modes.includes(mode) ? mode : modes[0], acct: a.id };
 }
 
-export function saveAccount(e, t) {
-  const kind = t.kind;
-  assert(ACCOUNT_KINDS[kind], 'Choose the type of account');
-  const name = String(t.name || '').trim();
-  assert(name, 'Type the name, e.g. Federal Bank');
-  const last4 = String(t.last4 || '').replace(/\D/g, '');
-  assert(!last4 || last4.length === 4, 'Type only the last 4 digits of the account number');
-  const old = t.id ? byId(e.accounts, t.id) : null;
-  assert(!t.id || old, 'Account not found');
-  assert(!old || old.kind === kind, 'The type of an account cannot be changed — add a new account');
-  assert(!allAccounts(e).some((a) => a.id !== t.id && !a.closed && a.kind === kind && a.name.toLowerCase() === name.toLowerCase() && (a.last4 || '') === last4), 'This account is already in the list');
-  const rec = { kind, name };
-  if (kind === 'upi') {
-    const bank = byId(e.accounts, t.bank);
-    assert(bank?.kind === 'bank' && !bank.closed, 'Choose the bank account this UPI pays into');
-    Object.assign(rec, { bank: bank.id, handle: String(t.handle || '').trim() });
-  } else {
-    if (kind === 'bank') rec.last4 = last4;
-    const opening = Math.round((Number(t.opening) || 0) * 100) / 100;
-    assert(/^\d{4}-\d{2}-\d{2}$/.test(t.openingDate || ''), 'Choose the date of the opening balance');
-    assert(kind !== 'cash' || opening >= 0, 'Cash in hand cannot be below zero');
-    if (e.settings.openingFinal) {
-      const same = old ? (+old.opening || 0) === opening && (old.openingDate || t.openingDate) === t.openingDate : opening === 0;
-      assert(same, old ? 'The opening position is final. Hawas changes it in Sheet & opening, with the code from the e-mail' : 'The opening position is final, so a new account starts with 0. Then move money into it (Move money)');
-    }
-    Object.assign(rec, { opening, openingDate: t.openingDate, counted: true });
-  }
-  if (old) {
-    Object.assign(old, rec);
-    return old.id;
-  }
-  const id = `A${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-  (e.accounts ||= []).push({ id, ...rec, closed: false });
-  return id;
+/** What was there on the first day, as one amount. */
+export const poolOpening = (e) => {
+  const list = allAccounts(e).filter((a) => a.kind !== 'upi');
+  const known = list.filter((a) => a.counted);
+  return { amount: list.reduce((s, a) => s + (+a.opening || 0), 0), date: known[0]?.openingDate || e.settings?.openingDate || '', entered: known.length > 0 };
+};
+/** Saves it. The whole amount is kept in one place, because there are no separate balances. */
+export function setPoolOpening(e, { amount, date }) {
+  const n = Math.round((Number(String(amount ?? '').replace(/[₹,\s]/g, '')) || 0) * 100) / 100;
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(date || ''), 'Choose the date');
+  const list = allAccounts(e).filter((a) => a.kind !== 'upi');
+  const main = list.find((a) => a.sheet) || list.find((a) => a.kind === 'cash') || list[0];
+  assert(main, 'No money account');
+  for (const a of list) Object.assign(a, { opening: a === main ? n : 0, openingDate: date, counted: true });
+  return main.id;
+}
+/** The real balance of the bank on a day, typed by the owner. Only a note to compare; it changes nothing. */
+export function saveBankNote(e, { amount, date, note = '' }, by = '') {
+  const n = Number(String(amount ?? '').replace(/[₹,\s]/g, '') || NaN);
+  assert(Number.isFinite(n), 'Type the balance of the bank');
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(date || ''), 'Choose the date');
+  const rec = { date, amount: Math.round(n * 100) / 100, note: String(note).trim().slice(0, 120), by, at: new Date().toISOString() };
+  e.settings.bankNotes = [...(e.settings.bankNotes || []).filter((x) => x.date !== date), rec].sort((a, b) => a.date.localeCompare(b.date)).slice(-60);
+  return rec;
 }
 
-/** Closed accounts keep their history but can no longer be chosen. `balance` comes from the engine. */
-export function closeAccount(e, { id, balance = 0 }) {
-  const a = byId(e.accounts, id);
-  assert(a, 'Account not found');
-  if (a.closed) {
-    a.closed = false;
-    return a.id;
-  }
-  assert(a.kind === 'upi' || Math.abs(balance) < 0.5, `${accountLabel(a)} still has money in it — move it to another account first`);
-  assert(!openAccounts(e).some((u) => u.kind === 'upi' && u.bank === id), 'A UPI still pays into this account — change or close the UPI first');
-  assert(openAccounts(e).some((x) => x.id !== id && x.kind !== 'upi'), 'Keep at least one account open');
-  a.closed = true;
-  return a.id;
-}
-
-/** Records whose money account can be corrected afterwards: [collection, field]. */
+/** Records whose way of paying can be corrected afterwards: [collection, field]. */
 export const MONEY_RECORDS = {
   pay: ['pay', 'acct'],
   expense: ['expenses', 'acct'],
@@ -103,19 +81,20 @@ export const MONEY_RECORDS = {
   saleExp: ['sales', 'expAcct'],
 };
 
-/** "Wrong account chosen": moves one entry to the right account. A receipt split over invoices moves as a whole. */
-export function moveToAccount(e, { kind, id, acct, reason }) {
+/** "It was paid by bank, not cash": corrects the label of one entry. A receipt split over invoices changes as a whole. */
+export function moveToAccount(e, { kind, id, acct, mode, reason }) {
   const [collection, field] = MONEY_RECORDS[kind] || [];
-  assert(collection, 'This entry cannot be moved');
+  assert(collection, 'This entry cannot be changed here');
   assert(String(reason || '').trim().length >= 4, 'Write a reason (at least 4 letters) — it stays in the audit log');
   const rec = byId(e[collection], id);
   assert(rec, 'Entry not found');
   const to = byId(e.accounts, acct);
-  assert(to && !to.closed, 'Choose the right account');
+  assert(to && !to.closed, 'Choose Cash, Bank or UPI');
   const set = (r) => {
     const modes = MODES_OF[to.kind];
-    if (field === 'expAcct') Object.assign(r, { expAcct: to.id, expMode: modes[0], commMode: modes[0] });
-    else Object.assign(r, { acct: to.id, mode: modes.includes(r.mode) ? r.mode : modes[0] });
+    const how = [mode, modes[0]].find((m) => modes.includes(m));
+    if (field === 'expAcct') Object.assign(r, { expAcct: to.id, expMode: how, commMode: how });
+    else Object.assign(r, { acct: to.id, mode: how });
   };
   if (kind === 'pay' && rec.rcpt) {
     e.pay.filter((p) => p.rcpt === rec.rcpt && p.status !== 'cancelled' && p.type !== 'realloc').forEach(set);

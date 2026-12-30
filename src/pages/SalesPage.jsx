@@ -57,7 +57,7 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, Info, WhoField } from '../components/entry.jsx';
 import { nextSaleName } from '../lib/series.js';
-import { can, canAdd, isAdmin, seesCost, seesDues } from '../lib/access.js';
+import { priceShown, can, canAdd, isAdmin, seesCost, seesDues } from '../lib/access.js';
 import { BillBadge, ShareDocsSheet } from '../components/documents.jsx';
 import {
   belowFloor,
@@ -95,10 +95,11 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let [floorReason, setFloorReason] = useState('');
   let needBill = +a.settings.billRequiredAbove || 0;
   let admin = isAdmin(user);
-  // Another price than the retail price of the list: only a request, for logins that are not admins.
+  // Another price than the one of the list: only a request, for logins that are not admins.
   let [asking, setAsking] = useState(false);
   let [ai, setAi] = useState({});
-  let listOf = (unit) => listPrice(a, unit, { admin, team: user.team });
+  let ownPrice = priceShown(user) || 'retail';
+  let listOf = (unit) => listPrice(a, unit, { admin, team: user.team, shown: ownPrice });
   /** null = the price of today's list; '' = there is none, type it. */
   let startPrice = (id) => (listOf(c.U(id)).price > 0 ? null : '');
   let [l, u] = useState(() => {
@@ -140,7 +141,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       ...e,
     }));
   let S0 = a.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
-  let m = S0.filter((e) => wordsIn(d, [e.id, e.sku, c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name].filter(Boolean).join(' ')));
+  let m = S0.filter((e) => wordsIn(d, [e.id, c.skuWords(e), c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name].filter(Boolean).join(' ')));
   let groups = groupBySku(a, m);
   let [openSku, setOpenSku] = useState({});
   let h = (e) =>
@@ -163,7 +164,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   // The list says what the buyer pays. With GST on top, the price before GST is typed, so 18% is taken out first.
   let shown = (id) => l.picked[id] ?? String(onTop ? Math.round((listOf(c.U(id)).price / 1.18) * 100) / 100 : listOf(c.U(id)).price);
   let g = Object.keys(l.picked).map((e) => ({ unit: e, price: shown(e) }));
-  let others = offList(a, g.map((x) => ({ unit: x.unit, price: onTop ? x.price * 1.18 : +x.price })), { admin, team: user.team });
+  let others = offList(a, g.map((x) => ({ unit: x.unit, price: onTop ? x.price * 1.18 : +x.price })), { admin, team: user.team, shown: ownPrice });
   let mustAsk = !admin && others.length > 0;
   let _ = g.reduce((e, t) => e + (+t.price || 0), 0); // before tax
   let top = onTop ? Math.round(_ * 18) / 100 : 0;
@@ -470,9 +471,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           </ul>
           {!admin && g.some((x) => listOf(c.U(x.unit)).price > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : 'The price is the retail price of today’s list.'}
+              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : `The price is the ${ownPrice === 'wholesale' ? 'wholesale' : 'retail'} price of today’s list.`}
               <Button size="sm" variant="ghost" onClick={() => (setAsking(!asking), asking && u((n) => ({ ...n, picked: Object.fromEntries(Object.keys(n.picked).map((id) => [id, startPrice(id)])) })))}>
-                {asking ? 'Back to the retail price' : 'Ask for a lower price'}
+                {asking ? 'Back to the list price' : 'Ask for a lower price'}
               </Button>
             </div>
           )}
@@ -506,7 +507,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             </Field>
           </div>
           {l.kind === 'invoice' && (+l.exp > 0 || +l.comm > 0) && (
-            <AccountField className="mt-3" label="Expenses paid from" use="expense" acct={l.expAcct} mode={l.expMode} onChange={(v) => p({ expAcct: v.acct, expMode: v.mode })} />
+            <AccountField className="mt-3" label="Expenses paid by" use="expense" acct={l.expAcct} mode={l.expMode} onChange={(v) => p({ expAcct: v.acct, expMode: v.mode })} />
           )}
           {l.kind === 'invoice' && (
             <div className="mt-3">
@@ -598,7 +599,9 @@ function PriceNote({ list, admin, own, asking, onList }) {
         </button>
       </span>
     );
-  return <span className="text-[11.5px] text-muted">{admin ? (list.wholesale > 0 ? `Wholesale${list.retail > 0 ? ` · retail ${inr(list.retail)}` : ''}` : 'Retail, no wholesale price') : asking ? 'Retail price' : 'Retail price, fixed'}</span>;
+  const kind = list.kind === 'wholesale' ? 'Wholesale' : 'Retail';
+  const beside = list.kind === 'wholesale' ? (list.retail > 0 ? ` · retail ${inr(list.retail)}` : '') : list.wholesale > 0 ? ` · wholesale ${inr(list.wholesale)}` : '';
+  return <span className="text-[11.5px] text-muted">{admin ? (list.wholesale > 0 ? `${kind}${beside}` : 'Retail, no wholesale price') : `${kind} price${asking ? '' : ', fixed'}${beside}`}</span>;
 }
 /** Big switch at the top of every sale: GST bill or Normal bill. */
 function BillSwitch({ value, onChange, taxOnly }) {
@@ -1464,7 +1467,7 @@ export function SalesReturnForm({ s: e, onClose }) {
             <Field label="Refund amount">
               <Input type="number" inputMode="decimal" value={f.refund} placeholder={String(Math.round(canRefund))} onChange={(x) => setF({ ...f, refund: x.target.value })} />
             </Field>
-            <AccountField label="Paid from" use="out" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+            <AccountField label="Paid by" use="out" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
           </div>
         )}
         <Field label="Reason (prints on the return)">
@@ -1755,7 +1758,7 @@ export function SalesPage() {
       e.C(t.contact).name,
       e.C(t.contact).phone,
       t.remark,
-      ...t.lines.map((t) => `${e.uname(e.U(t.unit))} ${e.U(t.unit)?.serial} ${e.U(t.unit)?.tempId || ''} ${e.U(t.unit)?.sku}`),
+      ...t.lines.map((t) => `${e.uname(e.U(t.unit))} ${e.U(t.unit)?.serial} ${e.U(t.unit)?.tempId || ''} ${e.skuWords(e.U(t.unit))}`),
     ])
   );
   let T = (e) => w.reduce((t, n) => t + e(n), 0);

@@ -384,7 +384,7 @@ function ProfitTrend() {
   return (
     <>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Stat label="Cash and bank now" value={inr(r)} />
+        <Stat label="Money now" value={inr(r)} />
         <Stat label="GST of all months" value={inr(n)} tone="warn" valueTone="text-neg" />
         <Stat
           label="Left after paying it"

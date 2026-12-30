@@ -1,18 +1,21 @@
-// Money accounts: choosing one on a form, the "Money now" card, the account list in Settings.
-import { EntryDate } from './entry.jsx';
-import { ArrowLeftRightIcon, ArrowRightIcon, BanknoteIcon, CheckCircle2Icon, LandmarkIcon, PencilIcon, PlusIcon, SmartphoneIcon, TriangleAlertIcon } from 'lucide-react';
+// Money: how an entry was paid (Cash, Bank, UPI), the "Money now" card, what there was on the first day, the note of the real bank balance.
+// There is one balance for the business. Cash, Bank and UPI are only labels.
+import { ArrowLeftRightIcon, ArrowRightIcon, BanknoteIcon, LandmarkIcon, SmartphoneIcon, TriangleAlertIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { can, isAdmin } from '../lib/access.js';
+import { isAdmin } from '../lib/access.js';
 import { addTransfer } from '../lib/actions.js';
+import { stateOn } from '../lib/asof.js';
+import { createEngine } from '../lib/engine.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { ACCOUNT_KINDS, MODES_OF, accountForMode, accountLabel, allAccounts, closeAccount, openAccounts, saveAccount } from '../lib/money.js';
+import { HOW, MODES_OF, accountForMode, allAccounts, howLabel, poolOpening, saveBankNote, setPoolOpening } from '../lib/money.js';
 import { useStore } from '../store.jsx';
-import { Badge, Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, cx } from './ui.jsx';
+import { EntryDate } from './entry.jsx';
+import { Button, Callout, Card, Field, Hint, Input, Segmented, Sheet, cx } from './ui.jsx';
 
-export const KIND_ICON = { cash: BanknoteIcon, bank: LandmarkIcon, upi: SmartphoneIcon };
+export const HOW_ICON = { Cash: BanknoteIcon, Bank: LandmarkIcon, UPI: SmartphoneIcon };
 
-// ---------- the account a person used last, for each kind of entry ----------
+// ---------- what a person chose last, for each kind of entry ----------
 const key = (user, use) => `marcx-acct:${user?.id || ''}:${use}`;
 const lastChoice = (user, use) => {
   try {
@@ -26,112 +29,92 @@ const remember = (user, use, v) => {
     localStorage.setItem(key(user, use), JSON.stringify(v));
   } catch {}
 };
-/** Starting account of a form: what this person chose last time, else the usual one. use: 'in' | 'out' | 'expense' | 'salary' | 'capital' */
+/** "Cash" | "Bank" | "UPI" → what is saved with the entry */
+const via = (S, how) => {
+  const a = accountForMode(S, how);
+  return a ? { acct: a.id, mode: MODES_OF[a.kind].includes(how) ? how : MODES_OF[a.kind][0] } : { acct: '', mode: how };
+};
+/** Starting label of a form: what this person chose last time, else the usual one. use: 'in' | 'out' | 'expense' | 'salary' | 'capital' */
 export function startVia(S, user, use = 'out', mode = '') {
-  const list = openAccounts(S);
+  if (mode) return via(S, mode === 'Cheque' ? 'Bank' : mode);
   const last = lastChoice(user, use);
-  const a = list.find((x) => x.id === last?.acct && (!mode || MODES_OF[x.kind].includes(mode)));
-  if (a) return { acct: a.id, mode: mode || (MODES_OF[a.kind].includes(last.mode) ? last.mode : MODES_OF[a.kind][0]) };
-  const usual = mode || { in: 'UPI', income: 'Bank', out: 'Cash', expense: 'Cash', salary: 'Bank', capital: 'Bank' }[use] || 'Cash';
-  const b = accountForMode(S, usual);
-  return b ? { acct: b.id, mode: MODES_OF[b.kind].includes(usual) ? usual : MODES_OF[b.kind][0] } : { acct: '', mode: usual };
+  const kind = allAccounts(S).find((a) => a.id === last?.acct)?.kind;
+  const how = kind ? howLabel(kind, last.mode) : HOW.includes(last?.mode) ? last.mode : '';
+  return via(S, how || { in: 'UPI', income: 'Bank', out: 'Cash', expense: 'Cash', salary: 'Bank', capital: 'Bank' }[use] || 'Cash');
 }
 
-const optionText = (S, a) => (a.kind === 'upi' ? `${a.name} → ${accountLabel(S.accounts.find((b) => b.id === a.bank))}` : accountLabel(a));
-
-/** "Paid from" / "Received in": every money form has it. onChange({ acct, mode }) */
-export function AccountField({ label = 'Paid from', acct, mode, onChange, use = 'out', className, hint, only }) {
+/** "How was it paid": every money form has it. onChange({ acct, mode }) */
+export function AccountField({ label = 'Paid by', acct, mode, onChange, use = 'out', className, hint }) {
   const { S, user } = useStore();
-  const list = openAccounts(S).filter((a) => !only || only.includes(a.kind) || a.id === acct);
   const cur = allAccounts(S).find((a) => a.id === acct);
-  const set = (v) => {
-    remember(user, use, v);
-    onChange(v);
-  };
-  const modes = cur ? MODES_OF[cur.kind] : [];
+  const now = cur || mode ? howLabel(cur?.kind, mode) : '';
   return (
     <Field label={label} required className={className} hint={hint}>
-      <div className="flex gap-2">
-        <Select
-          aria-label={label}
-          className={cx('min-w-0 flex-1', !cur && '!border-warn !bg-warn-soft')}
-          value={acct || ''}
-          onChange={(e) => {
-            const a = list.find((x) => x.id === e.target.value);
-            if (a) set({ acct: a.id, mode: MODES_OF[a.kind].includes(mode) ? mode : MODES_OF[a.kind][0] });
-          }}
-          options={[...(cur ? [] : [['', 'Choose the account…']]), ...list.map((a) => [a.id, optionText(S, a)]), ...(cur && !list.includes(cur) ? [[cur.id, `${accountLabel(cur)} (closed)`]] : [])]}
-        />
-        {modes.length > 1 && <Select aria-label="How" className="w-[104px] shrink-0" value={modes.includes(mode) ? mode : modes[0]} onChange={(e) => set({ acct, mode: e.target.value })} options={modes} />}
-      </div>
+      <Segmented
+        value={now}
+        onChange={(how) => {
+          const v = via(S, how);
+          remember(user, use, v);
+          onChange(v);
+        }}
+        options={HOW.map((h) => [h, h])}
+      />
     </Field>
   );
 }
 
-/** First card on the dashboard: what we really have, account by account. */
+/** "Cash ₹12,000 · UPI ₹4,500", only what was used. */
+export const howWords = (list, side) => list.filter((x) => x[side]).map((x) => `${x.how} ${inr(x[side])}`).join(' · ');
+
+/** First card on the dashboard: the one balance of the business. */
 export function MoneyNowCard() {
-  const { c, S, user } = useStore();
+  const { S, c, user } = useStore();
   const nav = useNavigate();
   const m = c.money();
-  const missing = m.accounts.filter((a) => !a.counted && !a.closed);
-  const last = (S.bankChecks || []).filter((x) => x.status !== 'cancelled').sort((a, b) => b.at.localeCompare(a.at))[0];
-  const open = (id) => nav(`/banking${id ? `?acct=${encodeURIComponent(id)}` : ''}`);
+  const { start, end } = c.pRange(c.curPeriod());
+  const month = c.moneyBy(start, end);
+  const used = month.filter((x) => x.n);
   return (
     <section aria-label="Money now" className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
-      <button type="button" onClick={() => open('')} className="flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1 bg-brand px-5 py-4 text-left text-brand-ink">
+      <button type="button" onClick={() => nav('/banking')} className={cx('flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 py-5 text-left', m.below ? 'bg-neg text-white' : 'bg-brand text-brand-ink')}>
         <span className="text-[12px] font-bold uppercase tracking-[.14em] opacity-85">
           Money now <span className="normal-case tracking-normal opacity-80">· kaiyyil ulla panam</span>
         </span>
-        <b className="num font-display text-[30px] leading-none sm:text-[34px]">{inr(m.total)}</b>
+        <b className="num font-display text-[34px] leading-none sm:text-[38px]">{inr(m.total)}</b>
       </button>
-      <ul className="divide-y divide-line">
-        {m.accounts.map((a) => {
-          const Icon = KIND_ICON[a.kind];
-          const bad = a.balance < -0.5;
-          return (
-            <li key={a.id}>
-              <button type="button" onClick={() => open(a.id)} className={cx('flex min-h-12 w-full items-center gap-3 px-5 py-2.5 text-left transition hover:bg-brand-soft/40', bad && 'bg-neg-soft')}>
-                <Icon className={cx('h-5 w-5 shrink-0', bad ? 'text-neg' : 'text-muted')} />
-                <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">
-                  {a.label}
-                  {a.upi.length > 0 && <span className="ml-1.5 text-[11.5px] font-normal text-muted">with {a.upi.map((u) => u.name).join(', ')}</span>}
-                </span>
-                <b className={cx('num font-display text-[17px]', bad && 'text-neg')}>{inr(a.balance)}</b>
-                <ArrowRightIcon className="h-4 w-4 shrink-0 text-muted" />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-line bg-surface2 px-5 py-3 text-[13px]">
-        <span>
-          <span className="text-muted">Today in</span> <b className="num text-pos">{inr(m.todayIn)}</b>
-        </span>
-        <span>
-          <span className="text-muted">out</span> <b className="num text-neg">{inr(m.todayOut)}</b>
-        </span>
-        <span className="ml-auto text-[12px] text-muted">{last ? `Checked with the bank on ${fmtDate(last.at.slice(0, 10))}` : 'Not checked with the bank yet'}</span>
+      <div className="grid grid-cols-2 divide-x divide-line">
+        <button type="button" onClick={() => nav('/today?type=in')} className="min-h-14 px-5 py-3 text-left hover:bg-brand-soft/40">
+          <span className="block text-[12.5px] text-muted">Today in</span>
+          <b className="num font-display text-[18px] text-pos">{inr(m.todayIn)}</b>
+          <span className="block text-[11.5px] text-muted">{howWords(m.today, 'inn')}</span>
+        </button>
+        <button type="button" onClick={() => nav('/today?type=out')} className="min-h-14 px-5 py-3 text-left hover:bg-brand-soft/40">
+          <span className="block text-[12.5px] text-muted">Today out</span>
+          <b className="num font-display text-[18px] text-neg">{inr(m.todayOut)}</b>
+          <span className="block text-[11.5px] text-muted">{howWords(m.today, 'out')}</span>
+        </button>
       </div>
-      {m.below.map((a) => (
-        <div key={a.id} role="alert" className="flex flex-wrap items-center gap-3 border-t border-neg/30 bg-neg-soft px-5 py-3 text-[13px]">
+      {used.length > 0 && (
+        <button type="button" onClick={() => nav('/banking')} className="flex w-full items-center gap-3 border-t border-line bg-surface2 px-5 py-3 text-left text-[12.5px] text-muted">
+          <span className="min-w-0 flex-1">This month paid by {howWords(month, 'out') || '—'}</span>
+          <ArrowRightIcon className="h-4 w-4 shrink-0" />
+        </button>
+      )}
+      {m.below && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 border-t border-neg/30 bg-neg-soft px-5 py-3 text-[13px]">
           <TriangleAlertIcon className="h-5 w-5 shrink-0 text-neg" />
           <span className="min-w-0 flex-1">
-            <b className="text-neg">{a.label}: balance can&apos;t be negative</b> — opening balance missing or wrong account chosen.
+            <b className="text-neg">Money now is below zero.</b> Probably money received is not entered, or a payment is entered twice.
           </span>
-          {isAdmin(user) && !a.counted && (
-            <Button size="sm" variant="danger" onClick={() => nav('/settings#money')}>
-              Enter opening balance
-            </Button>
-          )}
-          <Button size="sm" variant="secondary" onClick={() => open(a.id)}>
-            Open the statement
+          <Button size="sm" variant="secondary" onClick={() => nav('/banking')}>
+            Open the money book
           </Button>
         </div>
-      ))}
-      {!m.below.length && missing.length > 0 && isAdmin(user) && (
+      )}
+      {!poolOpening(S).entered && !m.below && isAdmin(user) && (
         <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3 text-[13px]">
           <span className="min-w-0 flex-1">
-            <b>Opening balance not entered:</b> {missing.map((a) => a.label).join(', ')}. Enter what was in it on the first day.
+            <b>What was there on the first day?</b> Type it once, cash and bank together.
           </span>
           <Button size="sm" onClick={() => nav('/settings#money')}>
             Enter now
@@ -142,176 +125,128 @@ export function MoneyNowCard() {
   );
 }
 
-function AccountSheet({ account, onClose }) {
-  const { S, act } = useStore();
-  const banks = openAccounts(S).filter((a) => a.kind === 'bank');
-  const [f, setF] = useState(() => ({
-    id: account?.id,
-    kind: account?.kind || 'bank',
-    name: account?.name || '',
-    last4: account?.last4 || '',
-    bank: account?.bank || banks[0]?.id || '',
-    handle: account?.handle || '',
-    opening: account ? String(account.counted ? account.opening : '') : '',
-    openingDate: account?.openingDate || S.settings.openingDate || TODAY,
-  }));
-  const set = (x) => setF((o) => ({ ...o, ...x }));
-  const save = () => {
-    const ok = act((s) => saveAccount(s, f), { action: account ? 'Changed money account' : 'Added money account', ref: f.name, detail: f.kind === 'upi' ? '' : `Opening ${inr(+f.opening || 0)} on ${fmtDate(f.openingDate)}` }, 'Money account saved');
-    if (ok) onClose();
-  };
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      title={account ? `Change ${accountLabel(account)}` : 'Add a money account'}
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={save}>Save account</Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        {!account && <Segmented value={f.kind} onChange={(kind) => set({ kind })} options={Object.entries(ACCOUNT_KINDS)} />}
-        <Field label="Name" required hint={f.kind === 'upi' ? 'e.g. GPay shop number' : f.kind === 'cash' ? 'e.g. Cash in hand' : 'e.g. Federal Bank'}>
-          <Input value={f.name} onChange={(e) => set({ name: e.target.value })} autoFocus={!account} />
-        </Field>
-        {f.kind === 'bank' && (
-          <Field label="Last 4 digits of the account number" hint="Only the last 4 — never the full number">
-            <Input inputMode="numeric" maxLength={4} value={f.last4} onChange={(e) => set({ last4: e.target.value.replace(/\D/g, '').slice(0, 4) })} placeholder="1234" />
-          </Field>
-        )}
-        {f.kind === 'upi' ? (
-          <>
-            <Field label="Pays into this bank account" required>
-              <Select value={f.bank} onChange={(e) => set({ bank: e.target.value })} options={banks.map((b) => [b.id, accountLabel(b)])} />
-            </Field>
-            <Field label="UPI ID (optional)">
-              <Input value={f.handle} onChange={(e) => set({ handle: e.target.value })} placeholder="marcx@okhdfcbank" />
-            </Field>
-          </>
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Opening balance ₹" required hint="What was in it on that morning">
-              <Input type="number" inputMode="decimal" value={f.opening} onChange={(e) => set({ opening: e.target.value })} placeholder="0" />
-            </Field>
-            <Field label="On this date" required>
-              <Input type="date" max={TODAY} value={f.openingDate} onChange={(e) => set({ openingDate: e.target.value })} />
-            </Field>
-          </div>
-        )}
-        {f.kind !== 'upi' && <Hint>Count the cash, or look in the bank app, and type that amount. Entries dated before this day are taken as already inside it.</Hint>}
-      </div>
-    </Sheet>
-  );
-}
-
-/** Settings → Money accounts. */
-export function MoneyAccountsCard() {
+/** Settings → Money: the opening of the one pool, and the real bank balance as a note. */
+export function MoneyPoolCard() {
   const { S, c, act, user } = useStore();
-  const [edit, setEdit] = useState(null);
   const admin = isAdmin(user);
-  const bal = Object.fromEntries(c.money().accounts.map((a) => [a.id, a.balance]));
+  const o = poolOpening(S);
+  const [f, setF] = useState({ amount: o.entered ? String(o.amount) : '', date: o.date || S.settings.openingDate || TODAY });
+  const final = !!S.settings.openingFinal;
+  const changed = !o.entered || (Number(f.amount) || 0) !== o.amount || f.date !== o.date;
   return (
-    <Card
-      id="money"
-      title="Money accounts"
-      sub="Cash, each bank account and UPI. Every payment and receipt goes to one of these."
-      icon={LandmarkIcon}
-      actions={
-        admin && (
-          <Button size="sm" icon={PlusIcon} onClick={() => setEdit({})}>
-            Add account
+    <Card title="Money now" icon={BanknoteIcon} sub="One balance for the business. Cash, Bank and UPI on an entry only say how it was paid">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-2xl bg-surface2 px-4 py-3">
+        <span className="text-[13.5px] text-muted">Money now, cash and bank together</span>
+        <b className={cx('num font-display text-[24px]', c.money().below && 'text-neg')}>{inr(c.money().total)}</b>
+      </div>
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-[1fr_170px_auto]">
+        <Field label="What was there on the first day ₹" hint={final ? 'The opening position is final. Hawas changes it in Sheet & opening' : 'Cash and bank together, on the morning of that day'}>
+          <Input type="number" inputMode="decimal" value={f.amount} disabled={!admin || final} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+        </Field>
+        <Field label="On this date">
+          <Input type="date" max={TODAY} value={f.date} disabled={!admin || final} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        </Field>
+        {admin && !final && (
+          <Button className="sm:mt-[26px]" disabled={!changed || f.amount === ''} onClick={() => act((s) => setPoolOpening(s, f), { action: 'Changed the money of the first day', detail: `${o.entered ? `${inr(o.amount)} → ` : ''}${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Saved')}>
+            Save
           </Button>
-        )
-      }
-    >
-      <ul className="grid gap-2">
-        {allAccounts(S).map((a) => {
-          const Icon = KIND_ICON[a.kind];
-          return (
-            <li key={a.id} className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line p-3', a.closed && 'opacity-60')}>
-              <Icon className="h-5 w-5 text-muted" />
-              <span className="min-w-0 flex-1">
-                <b className="block text-[14px]">{optionText(S, a)}</b>
-                <span className="text-[12px] text-muted">
-                  {a.kind === 'upi' ? a.handle || 'UPI' : a.counted ? `Opening ${inr(a.opening)} on ${fmtDate(a.openingDate)} · now ${inr(bal[a.id] || 0)}` : 'Opening balance not entered yet'}
-                </span>
-              </span>
-              {a.closed ? <Badge>Closed</Badge> : a.kind !== 'upi' && !a.counted ? <Badge tone="warn">Enter opening</Badge> : a.kind !== 'upi' && <CheckCircle2Icon className="h-5 w-5 text-ok" />}
-              {admin && (
-                <span className="flex w-full gap-1.5 pl-8 sm:w-auto sm:pl-0">
-                  {!a.closed && (
-                    <Button size="sm" variant={a.counted || a.kind === 'upi' ? 'secondary' : 'primary'} icon={PencilIcon} onClick={() => setEdit(a)}>
-                      {a.counted || a.kind === 'upi' ? 'Change' : 'Enter balance'}
-                    </Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={() => act((s) => closeAccount(s, { id: a.id, balance: bal[a.id] || 0 }), { action: a.closed ? 'Opened money account again' : 'Closed money account', ref: a.name }, a.closed ? 'Open again' : 'Account closed')}>
-                    {a.closed ? 'Open again' : 'Close'}
-                  </Button>
-                </span>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {edit && <AccountSheet account={edit.id ? edit : null} onClose={() => setEdit(null)} />}
+        )}
+      </div>
     </Card>
   );
 }
 
-/** Cash put into the bank, cash taken out, or bank to bank. */
-export function TransferSheet({ onClose, from }) {
+/** "In the bank really": only a note beside Money now of that day. */
+export function BankNoteCard() {
   const { S, act, user } = useStore();
-  const list = openAccounts(S).filter((a) => a.kind !== 'upi');
-  const [f, setF] = useState({ from: from || list[0]?.id || '', to: list.find((a) => a.id !== (from || list[0]?.id))?.id || '', amount: '', date: TODAY, ref: '', note: '' });
+  const admin = isAdmin(user);
+  const [f, setF] = useState({ amount: '', date: TODAY, note: '' });
+  const list = [...(S.settings.bankNotes || [])].reverse().slice(0, 6);
+  const rows = list.map((x) => ({ ...x, now: createEngine(x.date >= TODAY ? S : stateOn(S, x.date)).money().total }));
+  return (
+    <Card title="Real balance of the bank" icon={LandmarkIcon} sub="If you want: look in the bank app and note it here to compare. It does not change Money now">
+      {admin && (
+        <div className="grid items-start gap-3 sm:grid-cols-[1fr_170px_1fr_auto]">
+          <Field label="In the bank ₹">
+            <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+          </Field>
+          <Field label="On this day">
+            <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </Field>
+          <Field label="Note">
+            <Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="If you want" />
+          </Field>
+          <Button className="sm:mt-[26px]" disabled={f.amount === ''} onClick={() => act((s) => saveBankNote(s, f, user.name), { action: 'Noted the bank balance', detail: `${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Noted') && setF({ amount: '', date: TODAY, note: '' })}>
+            Note it
+          </Button>
+        </div>
+      )}
+      {rows.length > 0 && (
+        <ul className="mt-4 divide-y divide-line rounded-2xl border border-line text-[13.5px]">
+          {rows.map((x) => (
+            <li key={x.date} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3">
+              <b className="w-24">{fmtDate(x.date)}</b>
+              <span>
+                bank <b className="num">{inr(x.amount)}</b>
+              </span>
+              <span className="text-muted">
+                Money now that evening <b className="num text-ink">{inr(x.now)}</b>
+              </span>
+              <span className="ml-auto text-muted">
+                {x.now - x.amount >= 0 ? 'so in hand ' : 'more in the bank by '}
+                <b className={cx('num', x.now - x.amount < -0.5 ? 'text-warn' : 'text-ink')}>{inr(Math.abs(x.now - x.amount))}</b>
+              </span>
+              {x.note && <span className="w-full text-[12.5px] text-muted">{x.note}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** Cash put into the bank, or taken out of it. A note: Money now stays the same. */
+export function TransferSheet({ onClose }) {
+  const { S, act, user } = useStore();
+  const cash = accountForMode(S, 'Cash');
+  const bank = accountForMode(S, 'Bank');
+  const [f, setF] = useState({ way: 'in', amount: '', date: TODAY, ref: '', note: '' });
   const set = (x) => setF((o) => ({ ...o, ...x }));
-  const opts = list.map((a) => [a.id, accountLabel(a)]);
+  const words = f.way === 'in' ? 'Cash put into the bank' : 'Cash taken from the bank';
+  const save = () => act((s) => addTransfer(s, { ...f, from: f.way === 'in' ? cash.id : bank.id, to: f.way === 'in' ? bank.id : cash.id }, user), { action: 'Moved money', detail: `${words} · ${inr(+f.amount || 0)}` }, 'Noted. Money now stays the same', { undo: true }) && onClose();
   return (
     <Sheet
       open
       onClose={onClose}
-      title="Move money between accounts"
+      title="Move money"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            icon={ArrowLeftRightIcon}
-            onClick={() => act((s) => addTransfer(s, f, user), { action: 'Moved money', detail: `${accountLabel(list.find((a) => a.id === f.from))} → ${accountLabel(list.find((a) => a.id === f.to))} · ${inr(+f.amount || 0)}` }, 'Money moved', { undo: true }) && onClose()}
-          >
-            Move money
+          <Button icon={ArrowLeftRightIcon} disabled={!(+f.amount > 0) || cash?.id === bank?.id} onClick={save}>
+            Save
           </Button>
         </>
       }
     >
       <div className="grid gap-3">
-        <Callout tone="info">For cash put into the bank, cash taken from the bank, or bank to bank. It is not income and not an expense.</Callout>
+        <Callout tone="info">Only a note for your records. Money now stays the same, because cash and bank are one balance.</Callout>
+        <Segmented value={f.way} onChange={(way) => set({ way })} options={[['in', 'Cash into the bank'], ['out', 'Cash from the bank']]} />
         <Field label="Amount" required>
           <Input type="number" inputMode="decimal" autoFocus value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="From" required>
-            <Select value={f.from} onChange={(e) => set({ from: e.target.value })} options={opts} />
-          </Field>
-          <Field label="To" required>
-            <Select value={f.to} onChange={(e) => set({ to: e.target.value })} options={opts} />
-          </Field>
           <EntryDate value={f.date} onChange={(date) => set({ date })} />
           <Field label="Reference">
-            <Input value={f.ref} onChange={(e) => set({ ref: e.target.value })} placeholder="UTR / slip no" />
+            <Input value={f.ref} onChange={(e) => set({ ref: e.target.value })} placeholder="Slip number" />
           </Field>
         </div>
         <Field label="Note">
           <Input value={f.note} onChange={(e) => set({ note: e.target.value })} />
         </Field>
+        <Hint>You never have to enter this. The books are right without it.</Hint>
       </div>
     </Sheet>
   );
 }
-
-export const seesMoney = (user) => can(user, 'banking');

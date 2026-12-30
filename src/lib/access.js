@@ -192,8 +192,12 @@ export const mayOpen = (u, path) => {
   const page = String(path || '').split(/[/?#]/)[1] || '';
   return !LINK_AREA[page] || !!PERMISSIONS[u?.role]?.[LINK_AREA[page]];
 };
-/** May this login see the wholesale price? The owner and the admins always; for everybody else Hawas ticks it in Users & roles. */
-export const seesWholesale = (u) => isAdmin(u) || (!!u && u.role !== 'investor' && u.wholesale === true);
+/** Which selling price a login sees, everywhere: Hawas chooses it in Users & roles. */
+export const PRICE_SHOWN = [['retail', 'Retail only'], ['wholesale', 'Wholesale only'], ['both', 'Both']];
+/** 'retail' | 'wholesale' | 'both', '' for an investor. The owner and the admins see both. (`wholesale`: the tick of older logins) */
+export const priceShown = (u) => (isAdmin(u) ? 'both' : !u || u.role === 'investor' ? '' : PRICE_SHOWN.some(([k]) => k === u.priceShown) ? u.priceShown : u.wholesale === true ? 'both' : 'retail');
+export const seesWholesale = (u) => ['wholesale', 'both'].includes(priceShown(u));
+export const seesRetail = (u) => ['retail', 'both'].includes(priceShown(u));
 /** Pages whose "New / Add" button the owner can switch on or off for each login. */
 export const ADD_AREAS = [
   ['purchases', 'Purchases'],

@@ -3,7 +3,8 @@ import { leaveCut } from './attendance.js';
 import { attachDues } from './dues.js';
 import { attachProfit } from './profit.js';
 import { TODAY, companyPhone, daysBetween, inr } from './format.js';
-import { accountForMode, accountLabel, allAccounts, holder } from './money.js';
+import { HOW, accountForMode, allAccounts, holder, howLabel } from './money.js';
+import { codesOf } from './sku.js';
 import { attachMoves } from './moves.js';
 import {
   DEFAULT_PERIOD_RULES,
@@ -386,8 +387,8 @@ export function createEngine(e) {
       let parts = [`basic + allowance ${inr(l2.sal.basic + l2.sal.allow + (l2.sal.other || 0))}`, l2.inc && `incentive ${inr(l2.inc)}`, l2.plus && `added ${inr(l2.plus)}`, l2.leaveDed && `leave −${inr(l2.leaveDed)}`, l2.minus && `deducted −${inr(l2.minus)}`];
       rows.push({ date: end > NOW() ? NOW() : end, type: `Salary ${o(p2)}`, note: parts.filter(Boolean).join(' · '), plus: l2.earned, minus: 0, ref: p2, period: p2 });
     });
-    (e.advances || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: 'Advance', note: x.note || '', plus: 0, minus: x.amount, ref: x.id, acct: accountLabel(acctRec(x.acct, x.mode)) }));
-    (e.salPay || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: `Salary paid · ${o(x.period)}`, note: '', plus: 0, minus: x.amount, ref: x.id, acct: accountLabel(acctRec(x.acct, x.mode)) }));
+    (e.advances || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: 'Advance', note: x.note || '', plus: 0, minus: x.amount, ref: x.id, acct: howLabel(acctRec(x.acct, x.mode)?.kind, x.mode) }));
+    (e.salPay || []).filter((x) => x.staff === id).forEach((x) => rows.push({ date: x.date, type: `Salary paid · ${o(x.period)}`, note: '', plus: 0, minus: x.amount, ref: x.id, acct: howLabel(acctRec(x.acct, x.mode)?.kind, x.mode) }));
     rows.sort((q, w2) => q.date.localeCompare(w2.date) || w2.plus - q.plus);
     let opening = y(rows.filter((x) => x.date < from), (x) => x.plus - x.minus);
     let bal = opening;
@@ -418,8 +419,7 @@ export function createEngine(e) {
         ref: s || '',
         mode: c || '',
         acctId: box?.id || (c === 'Cash' ? 'cash' : 'bank'),
-        acct: box ? accountLabel(box) : c === 'Cash' ? 'Cash' : 'Bank',
-        via: used && box && used.id !== box.id ? used.name : '',
+        acct: howLabel(used?.kind, c), // Cash, Bank or UPI
         p: l.p || r(e2),
         ...more,
       });
@@ -475,7 +475,7 @@ export function createEngine(e) {
       }
     });
     e.expenses.forEach((e) =>
-      i(e.date, `${e.cat} · ${e.desc}`, 0, e.amount, 'Expense', e.id, e.mode, {
+      i(e.date, String(e.desc || '').startsWith(e.cat) ? e.desc : `${e.cat} · ${e.desc}`, 0, e.amount, 'Expense', e.id, e.mode, {
         p: n(e),
         acct: e.acct,
         k: ['expense', e.id],
@@ -499,14 +499,15 @@ export function createEngine(e) {
         k: ['salary', e.id],
       })
     );
-    // Money moved between our own accounts: out of one, into the other.
+    // Cash put into the bank or taken out of it: Money now stays the same, only the labels move.
+    let where = (x) => (x?.kind === 'cash' ? 'cash' : 'the bank');
     (e.transfers || [])
       .filter((x) => x.status !== 'cancelled')
       .forEach((x) => {
         let [a, b] = [c(e.accounts, x.from), c(e.accounts, x.to)];
         let l = { k: ['transfer', x.id], utr: x.ref || '' };
-        i(x.date, `Moved to ${accountLabel(b)}${x.note ? ` · ${x.note}` : ''}`, 0, +x.amount, 'Transfer', x.id, a?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.from });
-        i(x.date, `Moved from ${accountLabel(a)}${x.note ? ` · ${x.note}` : ''}`, +x.amount, 0, 'Transfer', x.id, b?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.to });
+        i(x.date, `Moved to ${where(b)}${x.note ? ` · ${x.note}` : ''}`, 0, +x.amount, 'Transfer', x.id, a?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.from });
+        i(x.date, `Moved from ${where(a)}${x.note ? ` · ${x.note}` : ''}`, +x.amount, 0, 'Transfer', x.id, b?.kind === 'cash' ? 'Cash' : 'Bank', { ...l, acct: x.to });
       });
     // Opening balances. The amount was counted on the account's own date; entries before that date are already
     // inside it, so they are taken off here and the account still shows exactly what was counted on that day.
@@ -524,53 +525,48 @@ export function createEngine(e) {
       });
     t.sort((e, t) => e.date.localeCompare(t.date) || (t.first ? 1 : 0) - (e.first ? 1 : 0));
     let a = 0;
-    let o = {};
     t.forEach((e) => {
       a += e.inn - e.out;
-      e.bal = a;
-      o[e.acctId] = (o[e.acctId] || 0) + e.inn - e.out;
-      e.acctBal = o[e.acctId];
+      e.bal = a; // Money now after this entry
     });
     cashRows = t;
     return t;
   }
-  /** What the money accounts held when the books began (used by the balance check). */
+  /** What there was when the books began (used by the balance check). */
   let openingMoney = () => y(Se().filter((x) => x.src === 'Opening'), (x) => x.inn - x.out);
-  /** Every account with what is in it now, and today's money in and out. */
+  let own = (x) => x.src === 'Transfer' || x.src === 'Opening';
+  /** In and out for each way of paying: [{ how, inn, out, n }], without what we moved ourselves. */
+  let byHow = (rows) =>
+    HOW.map((how) => {
+      let mine = rows.filter((x) => x.acct === how && !own(x));
+      return { how, inn: y(mine, (x) => x.inn), out: y(mine, (x) => x.out), n: mine.length };
+    });
+  /** Money now: one balance of the business, with today's money in and out. */
   let money = () => {
     let rows = Se();
-    let of = (id) => rows.filter((x) => x.acctId === id);
-    let accounts = allAccounts(e)
-      .filter((x) => x.kind !== 'upi')
-      .map((x) => {
-        let mine = of(x.id);
-        return { ...x, label: accountLabel(x), balance: y(mine, (z) => z.inn - z.out), entries: mine.length, upi: allAccounts(e).filter((u2) => u2.kind === 'upi' && u2.bank === x.id && !u2.closed) };
-      })
-      .filter((x) => !x.closed || Math.abs(x.balance) > 0.5);
-    let today = rows.filter((x) => x.date === NOW() && x.src !== 'Transfer' && x.src !== 'Opening');
-    return { accounts, total: rows.length ? rows.at(-1).bal : 0, todayIn: y(today, (x) => x.inn), todayOut: y(today, (x) => x.out), below: accounts.filter((x) => x.balance < -0.5) };
+    let today = rows.filter((x) => x.date === NOW() && !own(x));
+    let total = rows.length ? rows.at(-1).bal : 0;
+    return { total, todayIn: y(today, (x) => x.inn), todayOut: y(today, (x) => x.out), today: byHow(today), below: total < -0.5, entries: rows.length };
   };
-  /** One account's statement for some dates: opening, rows with running balance, closing. */
-  let accountStatement = (id, from = '', to = '9999-12-31') => {
-    let all = id ? Se().filter((x) => x.acctId === id) : Se();
-    let opening = y(all.filter((x) => x.date < from), (x) => x.inn - x.out);
-    let bal = opening;
-    let list = all.filter((x) => x.date >= from && x.date <= to).map((x) => ({ ...x, bal: (bal += x.inn - x.out) }));
-    return { opening, rows: list, inn: y(list, (x) => x.inn), out: y(list, (x) => x.out), closing: bal };
+  /** What came in and went out from–to, by the way of paying. */
+  let moneyBy = (from = '', to = '9999-12-31') => byHow(Se().filter((x) => x.date >= from && x.date <= to));
+  /**
+   * The money book for some dates: opening, rows with Money now after each entry, closing. What there was on the first day
+   * is the opening, never money that came in. `how`: only the entries with this label (Cash, Bank, UPI); then there is no
+   * opening and no closing, because no balance is kept for a label.
+   */
+  let accountStatement = (how = '', from = '', to = '9999-12-31') => {
+    let all = Se();
+    let first = (x) => x.src === 'Opening';
+    let list = all.filter((x) => !first(x) && x.date >= from && x.date <= to && (!how || x.acct === how));
+    let real = list.filter((x) => x.src !== 'Transfer');
+    let upTo = (test) => y(all.filter(test), (x) => x.inn - x.out);
+    return { opening: how ? null : upTo((x) => x.date < from || (first(x) && x.date <= to)), rows: list, inn: y(real, (x) => x.inn), out: y(real, (x) => x.out), closing: how ? null : upTo((x) => x.date <= to) };
   };
   let Ce = (e) => {
     let t = Se().filter((t) => !e || t.date <= e);
     return t.length ? t[t.length - 1].bal : 0;
   };
-  let we = () => {
-    let e = {
-      Cash: 0,
-      Bank: 0,
-    };
-    Se().forEach((t) => (e[boxKind(t.acctId)] += t.inn - t.out));
-    return e;
-  };
-  let boxKind = (id) => (id === 'cash' || c(e.accounts, id)?.kind === 'cash' ? 'Cash' : 'Bank');
   let dayMonth = (d) => r(d);
   // t: a month '2026-12', or any days { from, to } (a week of an outside investor, a chosen range).
   function Te(t) {
@@ -951,26 +947,22 @@ export function createEngine(e) {
       .forEach((j) =>
         t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, NOW())} days · ${j.id}`, d: `${m(u(j.unit) || {})} · ${j.shop || j.status}`, go: '/stock?f=repair' })
       );
-    money().below.forEach((x) =>
+    if (money().below)
       t.push({
         lvl: 'crit',
-        t: `${x.label} is ${inr(x.balance)} — a balance can't be below zero`,
-        d: x.counted ? 'A payment was booked to the wrong account, or money received is not entered. Open the statement and correct it.' : 'Opening balance missing or wrong account chosen. Enter what was in it on the first day.',
-        go: x.counted ? `/banking?acct=${encodeURIComponent(x.id)}` : '/settings#money',
-      })
-    );
-    money()
-      .accounts.filter((x) => x.kind === 'bank' && !x.closed && x.entries > 3)
-      .forEach((x) => {
-        let last = (e.bankChecks || []).filter((b) => b.acct === x.id).sort((a, b) => b.at.localeCompare(a.at))[0];
-        let since = last ? last.at.slice(0, 10) : Se().find((z) => z.acctId === x.id).date;
-        let days = daysBetween(since, NOW());
-        if (days > 31) t.push({ lvl: 'info', t: `${x.label} not checked with the bank for ${days} days`, d: 'Download the statement from net banking and upload it: Cash & Bank → Bank check.', go: `/banking?view=check&acct=${encodeURIComponent(x.id)}` });
+        t: `Money now is below zero: − ${inr(-money().total)}`,
+        d: 'More went out than there was. Probably money received is not entered, or a payment is entered twice.',
+        go: '/banking',
       });
-    if (Se().length && !money().below.length && Ce() < e_settings.minCash) {
+    // only for those who compare with the statement of the bank
+    if ((e.bankChecks || []).length) {
+      let days = daysBetween([...e.bankChecks].sort((a, b) => b.at.localeCompare(a.at))[0].at.slice(0, 10), NOW());
+      if (days > 31) t.push({ lvl: 'info', t: `Not checked with the bank for ${days} days`, d: 'Download the statement from net banking and upload it: Cash & Bank → Bank check.', go: '/banking?view=check' });
+    }
+    if (Se().length && !money().below && Ce() < e_settings.minCash) {
       t.push({
         lvl: 'warn',
-        t: 'Low cash',
+        t: 'Money now is low',
         d: `${inr(Ce())} is below ${inr(e_settings.minCash)}. Collect from the dealers who are due.`,
         go: '/receipts',
       });
@@ -1129,7 +1121,7 @@ export function createEngine(e) {
           .forEach((l) => {
             let x = u(l.unit);
             if (!x) return;
-            let key = x.sku || `${x.brand} ${x.model}`;
+            let key = h(x) || `${x.brand} ${x.model}`;
             let r = (rows[key] ||= { key, name: `${x.brand} ${x.model}`, cat: x.cat, sold: 0, revenue: 0, profit: 0, days: 0 });
             let pb = d(x.pb);
             r.sold += 1;
@@ -1140,7 +1132,7 @@ export function createEngine(e) {
       );
     let stock = {};
     De().forEach((x) => {
-      let key = x.sku || `${x.brand} ${x.model}`;
+      let key = h(x) || `${x.brand} ${x.model}`;
       stock[key] = (stock[key] || 0) + 1;
     });
     return Object.values(rows)
@@ -1205,6 +1197,8 @@ export function createEngine(e) {
     sales: ie,
     purchases: ae,
     isInterState: se,
+    /** The SKU of a unit with the old codes of its item, for every search box. */
+    skuWords: (x) => codesOf((x && p(x.item)) || x).join(' '),
     posOf,
     saleInter,
     gstNet,
@@ -1236,13 +1230,12 @@ export function createEngine(e) {
     closing: Ce,
     /** False in a new book, where no money has been entered yet. */
     hasMoney: () => Se().length > 0,
-    accountBalances: we,
     openingMoney,
     money,
     accountStatement,
-    accountName: (id) => accountLabel(c(e.accounts, id)),
-    /** Name of the account a payment, expense … went through. */
-    acctOf: (x) => (x && (x.acct || x.mode) ? accountLabel(acctRec(x.acct, x.mode)) : ''),
+    moneyBy,
+    /** How a payment, expense … was paid: Cash, Bank or UPI. */
+    acctOf: (x) => (x && (x.acct || x.mode) ? howLabel(acctRec(x.acct, x.mode)?.kind, x.mode) : ''),
     monthPL: Te,
     yearPL: Ee,
     stockUnits: De,

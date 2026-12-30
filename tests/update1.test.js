@@ -17,7 +17,7 @@ const PW = 'Strong#Pass1';
 const hawas = { id: 'USR1', name: 'Hawas', role: 'owner', active: true };
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 let n = 0;
-const line = (x = {}) => ({ cat: 'AC', brand: 'Daikin', model: '1.5 ton', serial: `SN${++n}`, cond: 'Used', price: 20000, ...x });
+const line = (x = {}) => ({ cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star', serial: `SN${++n}`, cond: 'Used', price: 20000, ...x });
 const buy = (s, lines = [line()], more = {}) => A.createPurchase(s, { date: TODAY, staff: 'S1', goods: 'received', byAdmin: true, seller: { name: 'Raju', phone: '9847000001' }, lines, payNow: 0, ...more }, 'USR1');
 const sell = (s, units, more = {}) => A.createSale(s, { date: TODAY, buyer: { name: 'Hbbb', phone: '7025737172', type: 'dealer' }, tax: 'margin', lines: units.map((unit) => ({ unit, price: 26000 })), byAdmin: true, ...more }, 'USR1');
 const book = () => createEmptyData({ company: 'Test', gstin: '32ABCDE1234F1Z5', state: 'Kerala', openingDate: TODAY }, { name: 'Hawas', username: 'hawas', pass: 'x' });

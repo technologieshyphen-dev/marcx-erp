@@ -103,7 +103,7 @@ export function PaymentsPage() {
               },
               {
                 key: 'mode',
-                label: 'Account · reference',
+                label: 'How · reference',
                 mobile: 'badge',
                 render: (e) => (
                   <Badge tone={e.kind === 'in' ? 'ok' : 'warn'}>

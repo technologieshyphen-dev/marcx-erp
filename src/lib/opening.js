@@ -1,14 +1,13 @@
 // The opening position: what the business had, owed and was owed on the day the books began.
-// Money accounts, investments, credit given, dealers who owe us, customers we owe. One list, typed or from Excel.
-// Only the money accounts hold money; for everything else no money moves, because it moved before that day.
+// Money (cash and bank together, one amount), investments, credit given, dealers who owe us, customers we owe.
+// One list, typed or from Excel. Only the first one is money; for everything else no money moves, because it moved before that day.
 import { TODAY, nextDocNo } from './format.js';
 import { createEngine } from './engine.js';
-import { accountForMode, allAccounts, openAccounts } from './money.js';
+import { accountForMode, poolOpening, setPoolOpening } from './money.js';
 import { periodOf } from './periods.js';
 
 export const OPEN_TYPES = {
-  cash: 'Cash in hand',
-  bank: 'Bank account',
+  money: 'Money (cash and bank together)',
   investor: 'Investment (partner / investor)',
   credit: 'Credit given (kadam)',
   receivable: 'Dealer owes us',
@@ -25,10 +24,9 @@ export const nameKey = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N
 /** What is entered now, as rows of the list. */
 export function openingRows(S) {
   const name = (list, id) => (list || []).find((x) => x.id === id)?.name || '';
+  const pool = poolOpening(S);
   return [
-    ...openAccounts(S)
-      .filter((a) => a.kind !== 'upi')
-      .map((a) => ({ id: a.id, type: a.kind, name: a.name, amount: a.counted ? +a.opening || 0 : '', phone: '', note: a.last4 ? `••${a.last4}` : '' })),
+    { id: 'money', type: 'money', name: 'Cash and bank', amount: pool.entered ? pool.amount : '', phone: '', note: '' },
     ...(S.capital || []).filter((x) => x.opening && x.status !== 'cancelled').map((x) => ({ id: x.id, type: 'investor', name: name(S.investors, x.who), amount: x.kind === 'withdrawn' ? -x.amount : x.amount, phone: '', note: x.remark || '' })),
     ...(S.credits || []).filter((x) => x.opening && x.status !== 'cancelled').map((x) => ({ id: x.id, type: 'credit', name: x.to, amount: x.amount, phone: '', note: x.note || '' })),
     ...(S.contacts || []).filter((k) => +k.opening && !k.deleted).map((k) => ({ id: k.id, type: k.opening > 0 ? 'receivable' : 'payable', name: k.name, amount: Math.abs(k.opening), phone: k.phone || '', note: k.openingNote || '' })),
@@ -43,8 +41,7 @@ export function openType(text) {
   if (/dealer|owes us|receiv|to get|kitt/.test(t)) return 'receivable';
   if (/invest|partner|capital/.test(t)) return 'investor';
   if (/credit|kadam|loan/.test(t)) return 'credit';
-  if (/cash/.test(t)) return 'cash';
-  if (/bank|account|gpay|upi/.test(t)) return 'bank';
+  if (/cash|bank|account|gpay|upi|money/.test(t)) return 'money';
   return '';
 }
 
@@ -85,14 +82,14 @@ export function checkOpening(rows) {
   return rows.map((r) => {
     const type = openType(r.type);
     const amount = typeof r.amount === 'number' ? r.amount : Number(String(r.amount ?? '').replace(/[₹,\s]/g, '') || NaN);
-    const name = String(r.name || '').trim() || (type === 'cash' ? 'Cash' : '');
+    const name = String(r.name || '').trim() || (type === 'money' ? 'Cash and bank' : '');
     let bad = '';
-    // an account of the list that is not counted yet: it stays as it is
-    const skip = !!r.id && ['cash', 'bank'].includes(type) && !Number.isFinite(amount);
+    // the money is not counted yet: it stays as it is
+    const skip = !!r.id && type === 'money' && !Number.isFinite(amount);
     if (!type) bad = 'Choose the type';
     else if (!name) bad = 'Name is empty';
     else if (!Number.isFinite(amount) && !skip) bad = 'Amount is empty';
-    else if (amount < 0 && !['bank', 'investor'].includes(type)) bad = 'Amount cannot be below zero';
+    else if (amount < 0 && !['money', 'investor'].includes(type)) bad = 'Amount cannot be below zero';
     const key = `${['receivable', 'payable'].includes(type) ? 'party' : type}|${nameKey(name)}|${String(r.phone || '').replace(/\D/g, '').slice(-10)}`;
     if (!bad && seen.has(key)) bad = 'This name is in the list twice';
     seen.add(key);
@@ -112,17 +109,12 @@ export function applyOpening(e, { date, rows, approved = false }, user) {
   const wrong = list.find((r) => r.bad);
   assert(!wrong, `${wrong?.name || 'A row'}: ${wrong?.bad}`);
   const kept = new Set();
+  // "Cash in hand" and each bank of an older Excel file: together they are the one amount
+  const money = list.filter((r) => r.type === 'money' && !r.skip);
+  if (money.length) setPoolOpening(e, { amount: money.reduce((s, r) => s + r.amount, 0), date });
   for (const r of list) {
-    if (r.skip) continue;
-    if (r.type === 'cash' || r.type === 'bank') {
-      const all = openAccounts(e).filter((a) => a.kind === r.type);
-      let a = all.find((x) => x.id === r.id) || all.find((x) => nameKey(x.name) === nameKey(r.name)) || (r.type === 'cash' && all.length === 1 ? all[0] : null);
-      if (!a) {
-        a = { id: uid('A'), kind: r.type, name: r.name, ...(r.type === 'bank' ? { last4: '' } : {}), closed: false };
-        (e.accounts ||= []).push(a);
-      }
-      Object.assign(a, { opening: r.amount, openingDate: date, counted: true });
-    } else if (r.type === 'investor') {
+    if (r.type === 'money') continue;
+    if (r.type === 'investor') {
       const p = personOf(e, r.name);
       let x = (e.capital || []).find((c) => c.opening && c.status !== 'cancelled' && c.who === p.id);
       if (!r.amount && !x) continue;
@@ -164,14 +156,13 @@ export function applyOpening(e, { date, rows, approved = false }, user) {
     assert(Math.abs(Math.abs(k.opening) - eng.openDue(k.id) - eng.openOwe(k.id)) < 0.5, `${k.name}: part of the old balance is paid already, so it must stay in the list`);
     k.opening = 0;
   }
-  for (const a of allAccounts(e)) if (a.kind !== 'upi' && !a.closed && !a.counted && date > start) a.openingDate = date;
   return list.length;
 }
 
 /** Totals of the list, as the balance sheet of the first day. */
 export function openingTotals(rows) {
   const sum = (types) => rows.filter((r) => types.includes(openType(r.type))).reduce((s, r) => s + (Number(String(r.amount ?? '').replace(/[₹,\s]/g, '')) || 0), 0);
-  const money = sum(['cash', 'bank']);
+  const money = sum(['money']);
   const have = money + sum(['credit', 'receivable']);
   const owe = sum(['payable']);
   const invested = sum(['investor']);

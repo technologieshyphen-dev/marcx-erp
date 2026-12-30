@@ -338,8 +338,8 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
   }
   if (kind === 'account') {
     if (!can(user, 'banking')) throw httpError(403, 'Your role cannot open account statements');
-    if (id !== 'all' && !(state.accounts || []).some((a) => a.id === id)) throw httpError(404, 'Account not found');
-    return { name: `Account ${id === 'all' ? 'all' : createEngine(state).accountName(id)}`, buffer: await accountPdf(state, id, from, to) };
+    if (!['all', 'Cash', 'Bank', 'UPI'].includes(id)) throw httpError(404, 'Not found');
+    return { name: `Money ${id === 'all' ? 'cash and bank' : id}`, buffer: await accountPdf(state, id, from, to) };
   }
   if (kind === 'statement') {
     if (!seesDues(user) || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');

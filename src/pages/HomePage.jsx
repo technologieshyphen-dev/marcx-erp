@@ -79,7 +79,7 @@ function AttentionStrip() {
   let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > S.settings.stockDays);
   let pend = pendingChanges(S, user);
   let cash = c.closing();
-  let low = full && c.hasMoney() && !c.money().below.length && cash < (+S.settings.minCash || 0);
+  let low = full && c.hasMoney() && !c.money().below && cash < (+S.settings.minCash || 0);
   let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
   let items = [
     ...(system?.alerts || []).map((a) => ({ t: a.t, v: a.lvl === 'crit' ? 'Urgent' : 'Check', s: a.d, go: a.go || '/settings#storage', tone: a.lvl === 'crit' ? 'neg' : 'warn' })),
@@ -90,7 +90,7 @@ function AttentionStrip() {
     noId.length && { t: 'Purchases without seller ID', v: noId.length, s: 'Aadhaar / PAN photo', go: '/bills?f=kyc', tone: 'warn' },
     old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: full ? inr(old.reduce((a, u) => a + c.unitCost(u), 0)) : 'Offer them first', go: full ? '/reports?f=stock' : '/stock', tone: 'warn' },
     due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
-    low && { t: 'Low cash', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
+    low && { t: 'Money now is low', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
   ].filter(Boolean);
   if (!items.length) return null;
   return (
@@ -495,7 +495,7 @@ function OwnMoneyCard() {
   const { c } = useStore();
   const nav = useNavigate();
   const t = c.totalProfit();
-  const words = { money: ['Cash and bank', '/banking'], credit: ['Credit given (Kadam)', '/credit'], dealers: ['Dealers owe us', '/dues'], stock: ['Stock at purchase price', '/stock'], sellers: ['We owe sellers', '/dues?f=sellers'] };
+  const words = { money: ['Money now', '/banking'], credit: ['Credit given (Kadam)', '/credit'], dealers: ['Dealers owe us', '/dues'], stock: ['Stock at purchase price', '/stock'], sellers: ['We owe sellers', '/dues?f=sellers'] };
   return (
     <Card title="Where the money is" sub="Today">
       <MoneyLines rows={[...t.has.map((h) => ({ key: h.id, label: words[h.id][0], amount: h.amount, onClick: () => nav(words[h.id][1]) })), { label: 'Together', amount: t.B, strong: true, onClick: () => nav('/profit?t=total') }]} />

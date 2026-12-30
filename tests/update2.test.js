@@ -553,7 +553,7 @@ test('API: staff see their own work only, and no profit unless Hawas allows it',
 
 test('API: “Bought by” is the signed-in person; a login without the permission cannot add', async () => {
   const st = await data(tok.asha);
-  const buy = (staff) => (x) => A.createPurchase(x, { date: TODAY, staff, goods: 'received', byAdmin: true, seller: { name: 'Seller Z', phone: '9847066666' }, lines: [{ cat: 'TV', brand: 'LG', model: 'Z', serial: `Z${Math.random()}`, cond: 'Used', price: 5000 }], payNow: 0 }, 'x');
+  const buy = (staff) => (x) => A.createPurchase(x, { date: TODAY, staff, goods: 'received', byAdmin: true, seller: { name: 'Seller Z', phone: '9847066666' }, lines: [{ cat: 'TV', brand: 'LG', model: '32 inch Z', serial: `Z${Math.random()}`, cond: 'Used', price: 5000 }], payNow: 0 }, 'x');
   assert.equal((await send(tok.asha, st, buy('S1'))).status, 403);
   const clerk = await data(tok.clerk);
   const res = await send(tok.clerk, clerk, buy('S1'));
@@ -649,7 +649,7 @@ test('API: Live — backup first, today only, edits wait for “Approve” in th
   assert.equal(del.status, 200, JSON.stringify(del.body));
   assert.equal((await api.call('POST', '/reset', { confirm: 'RESET' }, tok.hawas)).status, 409);
   // the opening position: owner with a code, logged
-  const rows = openingRows(s).map((r) => (r.type === 'cash' ? { ...r, amount: 211000 } : r));
+  const rows = openingRows(s).map((r) => (r.type === 'money' ? { ...r, amount: 211000 } : r));
   assert.equal((await api.call('POST', '/opening', { date: '2026-12-06', rows, reason: 'Counted again' }, tok.hawas)).status, 400, 'no code');
   const oc = await api.call('POST', '/codes', { purpose: 'opening' }, tok.hawas);
   const op = await api.call('POST', '/opening', { date: '2026-12-06', rows, reason: 'Counted again', challenge: oc.body.challenge, code: code() }, tok.hawas);

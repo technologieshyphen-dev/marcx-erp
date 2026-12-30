@@ -249,7 +249,7 @@ after(async () => {
 
 test('11: two users save in the same second: both kept, different numbers, nothing overwritten', async () => {
   const base = (await data(token)).state;
-  const bill = (name, phone, serial) => (n) => A.createPurchase(n, { date: TODAY, staff: 'S1', seller: { name, phone }, goods: 'received', byAdmin: true, lines: [{ cat: 'TV', brand: 'Sony', model: '43 inch', serial, cond: 'Used', price: 15000 }], payNow: 15000, mode: 'Cash' }, 'USR1');
+  const bill = (name, phone, serial) => (n) => A.createPurchase(n, { date: TODAY, staff: 'S1', seller: { name, phone }, goods: 'received', byAdmin: true, lines: [{ cat: 'TV', brand: 'Sony', model: '43 inch X74', serial, cond: 'Used', price: 15000 }], payNow: 15000, mode: 'Cash' }, 'USR1');
   const all = await Promise.all([save(token, base, bill('Habb', '9847000001', 'TV-A')), save(tok2, base, bill('Shibin', '9847000002', 'TV-B')), save(token, base, bill('Arun', '9847000003', 'TV-C'))]);
   assert.deepEqual(all.map((r) => r.res.status), [200, 200, 200], JSON.stringify(all.map((r) => r.res.body)));
   assert.equal(all.filter((r) => r.res.body.renamed).length, 2, 'the second and third got new numbers');
@@ -539,7 +539,7 @@ test('real book: logins, partners and settings stay, the demo address goes, chos
   assert.equal(e.closing(), 0);
   assert.ok(!e.alerts().some((a) => a.t === 'Low cash'), 'an empty book has no low-cash alarm');
   assert.ok(e.alerts().some((a) => /address not entered/.test(a.t)));
-  assert.equal(A.createPurchase(r, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1').slice(-4), '0001');
+  assert.equal(A.createPurchase(r, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1').slice(-4), '0001');
   assert.equal(realBook(s, { keep: ['contacts', 'items'] }).contacts.length, s.contacts.length);
 });
 
@@ -606,7 +606,7 @@ test('start real business: checked backup, trial files archived, numbers from 00
 
   // a page still showing the trial cannot save into the real book
   const stale = structuredClone(old.state);
-  A.createPurchase(stale, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'LG', model: '1 ton', serial: 'STALE1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1');
+  A.createPurchase(stale, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'LG', model: '1 ton 3 star', serial: 'STALE1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1');
   const { DATA_VERSION } = await import('../src/lib/migrate.js');
   const d = diffState(old.state, stale);
   const refused = await api.call('POST', '/sync', { v: DATA_VERSION, baseRev: old.rev, batch: 'stale', ops: d.ops, meta: d.meta }, token);
@@ -614,7 +614,7 @@ test('start real business: checked backup, trial files archived, numbers from 00
   assert.match(refused.body.error, /new book/);
 
   // the first real bill: number 0001, its files in a new month folder — also from the other server
-  const w = await save(token, now.state, (n) => A.createPurchase(n, { date: day(0), staff: 'S1', seller: { name: 'First seller', phone: '9847000055' }, goods: 'received', byAdmin: true, idReason: 'Will send', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 5000, mode: 'Cash' }, 'USR1'));
+  const w = await save(token, now.state, (n) => A.createPurchase(n, { date: day(0), staff: 'S1', seller: { name: 'First seller', phone: '9847000055' }, goods: 'received', byAdmin: true, idReason: 'Will send', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 5000, mode: 'Cash' }, 'USR1'));
   assert.equal(w.res.status, 200, JSON.stringify(w.res.body));
   const pb = (await data(token)).state.purchases;
   assert.equal(pb.length, 1);

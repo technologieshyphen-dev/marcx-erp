@@ -14,6 +14,7 @@ export const EXPENSE_CATS = [
   'Charity',
   'GST payment',
   'Investor profit',
+  'Investor commission',
   'Other',
 ];
 /** Money that is not a sale: it has no bill. Whatever is sold or earned as commission belongs on a bill, because of GST. */

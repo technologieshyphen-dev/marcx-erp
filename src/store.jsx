@@ -461,7 +461,7 @@ export function StoreProvider({ children }) {
             action: audit.action,
             ref: audit.ref || (typeof result == 'string' ? result : ''),
             detail: audit.detail || '',
-            ...(audit.wholesale ? { wholesale: true } : {}), // names a wholesale price: not sent to logins that may not see it
+            ...(audit.prices ? { prices: true } : {}), // names retail and wholesale prices: only for logins that see both
           });
         }
         releaseHold(); // a second change saves the first one

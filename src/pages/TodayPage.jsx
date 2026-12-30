@@ -6,6 +6,7 @@ import { Badge, Button, Card, DataTable, Field, Input, PageHeader, SearchInput, 
 import { seesCost } from '../lib/access.js';
 import { TODAY, addDays, clock, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
+import { HOW } from '../lib/money.js';
 import { MOVE_TYPES } from '../lib/moves.js';
 import { periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
@@ -30,14 +31,13 @@ export function TodayPage() {
     setParams(p, { replace: true });
     setShow(STEP);
   };
-  const f = { from: get('from'), to: get('to'), type: get('type'), person: get('person'), acct: get('acct'), staff: get('staff'), by: get('by') };
+  const f = { from: get('from'), to: get('to'), type: get('type'), person: get('person'), how: get('how'), staff: get('staff'), by: get('by') };
   const rows = useMemo(() => {
     const list = all ? c.moves({ from: f.from || '', to: f.to || '9999-12-31' }) : c.moves({ from: day, to: day }).filter((r) => r.type !== 'opening');
-    const kinds = { cash: 'Cash', bank: 'Bank', upi: 'UPI' };
     return list
       .filter((r) => !f.type || r.type === f.type || (f.type === 'in' && r.inn > 0) || (f.type === 'out' && r.out > 0))
       .filter((r) => !f.person || r.person === f.person)
-      .filter((r) => !f.acct || (kinds[f.acct] ? r.how === kinds[f.acct] : r.acctId === f.acct))
+      .filter((r) => !f.how || r.how === f.how)
       .filter((r) => !f.staff || r.staff === f.staff)
       .filter((r) => !f.by || r.by === f.by)
       .filter((r) => !all || textMatch(q, [r.person, r.phone, r.no, r.ref, r.desc, Math.round(r.inn || r.out || r.bill), MOVE_TYPES[r.type]]))
@@ -58,15 +58,15 @@ export function TodayPage() {
     { key: 'inn', label: 'In', num: true, mobile: 'none', render: (r) => (r.inn ? <b className="text-pos">{inr(r.inn)}</b> : '') },
     { key: 'out', label: 'Out', num: true, mobile: 'none', render: (r) => (r.out ? <b className="text-neg">{inr(r.out)}</b> : '') },
     { key: 'bill', label: 'Bill value', num: true, mobile: 'none', render: (r) => (r.bill ? <span className="text-muted">{inr(r.bill)}</span> : '') },
-    { key: 'acct', label: 'Account', render: (r) => r.acct },
-    ...(all ? [{ key: 'bal', label: 'Account balance', num: true, render: (r) => (r.bal == null ? '' : inr(r.bal)) }] : []),
+    { key: 'how', label: 'How', render: (r) => r.how },
+    ...(all ? [{ key: 'bal', label: 'Money now after it', num: true, render: (r) => (r.bal == null ? '' : inr(r.bal)) }] : []),
     { key: 'no', label: 'No.', num: true, render: (r) => <span className="whitespace-nowrap font-semibold text-brand">{r.no}</span> },
     { key: 'by', label: 'Entered by', render: (r) => r.by },
     { key: 'amount', label: '', mobile: 'amount', className: 'hidden', render: (r) => (r.inn ? <span className="text-pos">+ {inr(r.inn)}</span> : r.out ? <span className="text-neg">− {inr(r.out)}</span> : <span className="text-muted">{inr(r.bill)}</span>) },
   ];
   const exportRows = () => [
-    ['Date', 'Time', 'Type', 'Person', 'For', 'In', 'Out', 'Bill value', 'Account', 'Cash / bank / UPI', 'Balance of that account', 'Entry number', 'Entered by'],
-    ...rows.map((r) => [r.date, r.time, MOVE_TYPES[r.type], r.person, r.on || r.desc, r.inn || '', r.out || '', r.bill || '', r.acct, r.how, r.bal ?? '', r.no, r.by]),
+    ['Date', 'Time', 'Type', 'Person', 'For', 'In', 'Out', 'Bill value', 'Cash / bank / UPI', 'Money now after it', 'Entry number', 'Entered by'],
+    ...rows.map((r) => [r.date, r.time, MOVE_TYPES[r.type], r.person, r.on || r.desc, r.inn || '', r.out || '', r.bill || '', r.how, r.bal ?? '', r.no, r.by]),
   ];
   return (
     <>
@@ -87,8 +87,8 @@ export function TodayPage() {
             <Field label="Person">
               <Select value={f.person} onChange={(e) => put({ person: e.target.value })} options={[['', 'Everybody'], ...people]} />
             </Field>
-            <Field label="Account">
-              <Select value={f.acct} onChange={(e) => put({ acct: e.target.value })} options={[['', 'All accounts'], ['cash', 'Cash only'], ['bank', 'Bank only'], ['upi', 'UPI only'], ...c.money().accounts.map((a) => [a.id, a.label])]} />
+            <Field label="Paid by">
+              <Select value={f.how} onChange={(e) => put({ how: e.target.value })} options={[['', 'Cash, bank and UPI'], ...HOW.map((h) => [h, `${h} only`])]} />
             </Field>
             <Field label="Staff">
               <Select value={f.staff} onChange={(e) => put({ staff: e.target.value })} options={[['', 'All staff'], ...S.staff.map((s) => [s.id, s.name])]} />

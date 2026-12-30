@@ -19,7 +19,7 @@ export function SearchPage() {
       'Items',
       BoxesIcon,
       S.units
-        .filter((e) => textMatch(t, [e.id, e.serial, e.tempId, c.uname(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
+        .filter((e) => textMatch(t, [e.id, e.serial, e.tempId, c.uname(e), c.skuWords(e), c.C(c.P(e.pb)?.contact).name, ...c.docsOf(e.pb, e.id).flatMap((d) => [d.original?.billNo, d.original?.shop])]))
         .map((e) => {
           let ob = c.originalBill(e);
           return {

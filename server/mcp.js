@@ -3,6 +3,8 @@
 // the user confirms in the app (Approvals → Confirm); nothing is posted to the books directly.
 import crypto from 'node:crypto';
 import { can, isAdmin, seesCost, seesInvestors, seesRange, teamsOf } from '../src/lib/access.js';
+import { codesOf, findBySku } from '../src/lib/sku.js';
+import { accountForMode } from '../src/lib/money.js';
 import { createProforma } from '../src/lib/actions.js';
 import * as A from '../src/lib/actions.js';
 import { requestChange } from '../src/lib/approvals.js';
@@ -351,12 +353,12 @@ const draft = (user, ctx, name, args, summary) =>
     summary: summary.text,
   }));
 
-const ACCOUNT_HELP = 'Money account it is paid from or received in, as named in Settings → Money accounts (e.g. "Cash in hand", "Federal Bank", or the last 4 digits). Left out: the usual account for that way of paying.';
+const ACCOUNT_HELP = 'How it is paid: "Cash", "Bank" or "UPI". Left out: the same as mode. It is only a label, there is one balance for the business.';
 /** The account a person named → { acct }, or an error that lists the choices. */
 function accountArg(S, name) {
   if (!name) return {};
-  const x = A.matchAccount(S, name);
-  need(x, `No money account “${name}”. Choose one of: ${(S.accounts || []).filter((k) => !k.closed).map((k) => k.name).join(', ')}`);
+  const x = /^(cash|bank|upi)$/i.test(String(name).trim()) ? accountForMode(S, { cash: 'Cash', bank: 'Bank', upi: 'UPI' }[String(name).trim().toLowerCase()]) : A.matchAccount(S, name);
+  need(x, `“${name}” is not known. Say Cash, Bank or UPI`);
   return { acct: x.id };
 }
 
@@ -375,11 +377,11 @@ const TOOLS = [
       const hit = (...v) => v.some((x) => String(x || '').toLowerCase().includes(q));
       const cost = seesCost(user);
       return {
-        units: S.units.filter((u) => hit(u.serial, u.id, u.sku, `${u.brand} ${u.model}`)).slice(0, 20).map((u) => ({ id: u.id, item: c.uname(u), sku: u.sku, serial: u.serial, condition: u.cond, status: u.status, cost: cost ? u.price : undefined, bill: u.pb, sale: u.sale || undefined })),
+        units: S.units.filter((u) => hit(u.serial, u.id, c.skuWords(u), `${u.brand} ${u.model}`)).slice(0, 20).map((u) => ({ id: u.id, item: c.uname(u), sku: u.sku, serial: u.serial, condition: u.cond, status: u.status, cost: cost ? u.price : undefined, bill: u.pb, sale: u.sale || undefined })),
         parties: S.contacts.filter((k) => hit(k.name, k.phone, k.place)).slice(0, 10).map((k) => ({ id: k.id, name: k.name, phone: k.phone, types: k.types, place: k.place })),
         sales: S.sales.filter((s) => hit(s.id)).slice(0, 10).map((s) => ({ id: s.id, date: s.date, buyer: c.C(s.contact).name, net: c.saleNet(s), due: c.saleDue(s), status: c.saleState(s).stage, payment: c.salePay(s) })),
         purchases: S.purchases.filter((p) => hit(p.id, c.billNo(p.id))).slice(0, 10).map((p) => ({ id: p.id, bill: c.billNo(p.id), date: p.date, seller: c.C(p.contact).name, total: cost ? c.pbNet(p) : undefined, due: cost ? c.pbDue(p) : undefined, status: p.status })),
-        items: S.items.filter((i) => hit(i.sku, i.brand, i.model)).slice(0, 10).map((i) => ({ id: i.id, sku: i.sku, name: `${i.brand} ${i.model}`, category: i.cat })),
+        items: S.items.filter((i) => hit(codesOf(i).join(' '), i.brand, i.model)).slice(0, 10).map((i) => ({ id: i.id, sku: i.sku, name: `${i.brand} ${i.model}`, category: i.cat })),
       };
     },
   },
@@ -439,7 +441,7 @@ const TOOLS = [
   {
     name: 'get_price_range',
     title: 'Price list',
-    description: 'Today’s prices of a model from the daily price list: buying rate (min – max), retail price, and the wholesale price for logins that may see it.',
+    description: 'Today’s prices of a model from the daily price list: buying rate (min – max) and the selling price this login may see (retail, wholesale or both).',
     inputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model, brand or SKU, e.g. "Daikin 1 ton 3 star"' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } }, required: ['model'] },
     annotations: { readOnlyHint: true },
     allowed: (u) => can(u, 'prices'),
@@ -447,7 +449,7 @@ const TOOLS = [
       const { view: S } = await load(user, ctx);
       const q = String(model).toLowerCase();
       const words = q.split(/\s+/).filter(Boolean);
-      const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
+      const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku} ${codesOf(S.items.find((i) => i.id === r.item)).join(' ')}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
       need(rows.length, `No price for "${model}"${condition ? ` (${condition})` : ''} in your list`);
       const team = (id) => teamsOf(S.settings).find((t) => t.id === id)?.name || id;
       return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(+r.max ? { min: r.min, max: r.max } : {}), ...(r.wholesale ? { wholesale: r.wholesale } : {}), ...(r.retail ? { retail: r.retail } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
@@ -456,20 +458,24 @@ const TOOLS = [
   {
     name: 'money_now',
     title: 'Money now',
-    description: 'What is in each money account right now (cash in hand, bank accounts), today in and out, and when it was last checked with the bank.',
+    description: 'Money now: the one balance of the business (cash and bank together), money in and out today and this month, by cash, bank and UPI.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true },
     allowed: (u) => can(u, 'banking'),
     async run(a, user, ctx) {
       const { view: S, c } = await load(user, ctx);
       const m = c.money();
-      const last = (id) => (S.bankChecks || []).filter((x) => x.acct === id).sort((x, y) => y.at.localeCompare(x.at))[0];
+      const words = (list) => Object.fromEntries(list.filter((x) => x.n).map((x) => [x.how, { in: Math.round(x.inn), out: Math.round(x.out) }]));
+      const { start, end } = c.pRange(c.curPeriod());
+      const note = (S.settings.bankNotes || []).at(-1);
       return {
         total: Math.round(m.total),
-        accounts: m.accounts.map((x) => ({ account: x.label, balance: Math.round(x.balance), opening_entered: !!x.counted, checked_with_bank: last(x.id)?.at.slice(0, 10) || null })),
+        below_zero: m.below,
         today_in: Math.round(m.todayIn),
         today_out: Math.round(m.todayOut),
-        below_zero: m.below.map((x) => x.label),
+        today_by_way_of_paying: words(m.today),
+        this_month_by_way_of_paying: words(c.moneyBy(start, end)),
+        ...(note ? { bank_balance_noted: { date: note.date, amount: note.amount } } : {}),
       };
     },
   },
@@ -570,7 +576,8 @@ const TOOLS = [
       const lines = (a.items || []).map((it, i) => {
         const q = String(it.model || '').toLowerCase();
         const words = q.split(/\s+/).filter(Boolean);
-        const item = S.items.find((x) => x.sku.toLowerCase() === q) || S.items.filter((x) => words.every((w) => `${x.brand} ${x.model} ${x.sku}`.toLowerCase().includes(w)))[0];
+        const live = S.items.filter((x) => !x.deleted);
+        const item = findBySku(live, q) || live.filter((x) => words.every((w) => `${x.brand} ${x.model} ${codesOf(x).join(' ')}`.toLowerCase().includes(w)))[0];
         need(item, `Item ${i + 1}: "${it.model}" is not in the item master — add it in Items & SKU first`);
         const noSerial = !it.serial && !!it.no_serial_reason;
         need(it.serial || noSerial, `Item ${i + 1}: give the serial / IMEI, or say why there is none (no_serial_reason)`);

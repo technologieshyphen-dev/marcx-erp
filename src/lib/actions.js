@@ -1,12 +1,13 @@
-import { ADD_AREAS, DEFAULT_TEAMS } from './access.js';
+import { ADD_AREAS, DEFAULT_TEAMS, priceShown } from './access.js';
 import { CAPITAL_KINDS, GROUPS } from './capital.js';
 import { INCOME_CATS } from './constants.js';
-import { CATEGORIES, categoryOf, findBySku, makeSku } from './catalog.js';
+import { categoryOf } from './catalog.js';
+import { brandList, findBySku, findItem, skuProblem, suggestSku } from './sku.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
-import { payVia } from './money.js';
-import { PAID_TO_INVESTOR } from './mails.js';
+import { accountForMode, payVia } from './money.js';
+import { INVESTOR_CATS, PAID_TO_INVESTOR } from './mails.js';
 import { offList, pricesFor } from './prices.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 import { buyName, buySeries, saleSeries, takeBuyNo, takeSaleNo } from './series.js';
@@ -96,33 +97,50 @@ function upsertContact(e, t, n) {
   assert(i.types.length, 'Choose at least one contact type');
   return i.id;
 }
+/** Adds or changes an item. A new or changed SKU has the one format (sku.js); an old SKU that stays as it is may stay. */
 export function addItem(e, t) {
   assert(t.cat, 'Choose a category');
   assert(String(t.brand || '').trim(), 'Brand is required');
   assert(String(t.model || '').trim(), 'Model / spec is required');
-  let n = String(
-    t.sku ||
-      makeSku(t, {
-        ...e.settings.brandCodes,
-      })
-  ).trim();
-  assert(n, 'SKU is required');
-  let r = findBySku(e.items, n);
-  assert(!r || r.id === t.id, `SKU ${n} is already used by ${r?.brand} ${r?.model}`);
+  let was = t.id ? byId(e.items, t.id) : null;
+  assert(!t.id || was, 'Item not found');
+  let own = e.settings.brandCodes;
+  let sku = String(t.sku || '').trim();
+  let same = was && sku.toLowerCase() === String(was.sku || '').toLowerCase();
+  if (same) sku = was.sku;
+  else {
+    let s = suggestSku(t, own);
+    assert(sku || !s.need, `${String(t.brand).trim()} ${String(t.model).trim()}: write ${s.need} in the model, then the SKU is made by itself`);
+    sku = (sku || s.sku).toUpperCase();
+    let bad = skuProblem(sku, t, own);
+    assert(!bad, `SKU ${sku}: ${bad}`);
+  }
+  let r = was ? findBySku(e.items.filter((x) => x.id !== t.id), sku) : findItem(e.items, { ...t, sku }, own);
+  assert(!r, `SKU ${sku} is already used by ${r?.brand} ${r?.model}`);
   let i = categoryOf(t.cat);
+  let variant = String(t.variant || '').trim();
+  let model = String(t.model).trim();
+  // the name of the item is one text ("1.5 ton 3 star"); the variant only remembers which end of it is the variant
+  if (variant && !model.toLowerCase().endsWith(variant.toLowerCase())) model = `${model} ${variant}`;
   let a = {
-    sku: n,
+    sku,
     cat: i.key,
     brand: t.brand.trim(),
-    model: t.model.trim(),
+    model,
     hsn: t.hsn || i.hsn,
     gst: +t.gst || i.gst,
     buy: +t.buy || 0,
     sell: +t.sell || 0,
-    legacy: !!t.legacy,
+    legacy: !!(same && was.legacy),
+    ...(variant || was?.variant ? { variant } : {}),
   };
-  if (t.id) {
-    Object.assign(byId(e.items, t.id), a);
+  if (was) {
+    if (!same) {
+      a.codes = [...new Set([...(was.codes || []), was.sku])].filter((x) => x && x.toLowerCase() !== sku.toLowerCase());
+      for (let u of e.units || []) if (u.item === was.id) Object.assign(u, { sku, cat: i.key });
+      for (let p of e.priceList || []) if (p.item === was.id) p.sku = sku;
+    }
+    Object.assign(was, a);
     return t.id;
   }
   let o = newId('IT');
@@ -132,41 +150,17 @@ export function addItem(e, t) {
   });
   return o;
 }
-export function importItems(e, t) {
-  let n = 0;
-  let r = 0;
-  t.forEach((t) => {
-    if (!t.sku || findBySku(e.items, t.sku)) {
-      r++;
-      return;
-    }
-    let i =
-      CATEGORIES.find((e) => e.key.toLowerCase() === String(t.cat || '').toLowerCase()) || CATEGORIES[0];
-    e.items.push({
-      id: newId('IT'),
-      sku: t.sku.trim(),
-      cat: i.key,
-      brand: (t.brand || '').trim(),
-      model: (t.model || '').trim(),
-      hsn: t.hsn || i.hsn,
-      gst: i.gst,
-      buy: 0,
-      sell: 0,
-      legacy: true,
-    });
-    n++;
-  });
-  return {
-    added: n,
-    skipped: r,
-  };
-}
+/** The three letters of a brand, used for new SKUs. SKUs that are there already do not change. */
 export function setBrandCode(e, t, n) {
-  assert(String(t || '').trim(), 'Brand is required');
-  assert(/^[A-Za-z0-9]{1,5}$/.test(n || ''), 'Brand code: 1–5 letters or numbers');
+  let brand = String(t || '').trim();
+  let code = String(n || '').trim().toUpperCase();
+  assert(brand, 'Brand is required');
+  assert(/^[A-Z0-9]{3}$/.test(code), 'The code of a brand has 3 letters');
+  let twin = brandList(e.settings.brandCodes, e.items || []).find((x) => x.code === code && x.brand.toLowerCase() !== brand.toLowerCase());
+  assert(!twin, `${code} is the code of ${twin?.brand}`);
   e.settings.brandCodes = {
     ...(e.settings.brandCodes || {}),
-    [t.trim()]: n.toUpperCase(),
+    [brand]: code,
   };
 }
 /** Units that left us for good (bill cancelled, sent back to the seller): the same item may be entered again. */
@@ -263,7 +257,7 @@ export function createPurchase(e, t, n) {
   let l = t.lines.map((t) => {
     let t_item = t.item;
     if (!t_item) {
-      let r = findBySku(e.items, t.sku || makeSku(t, e.settings.brandCodes));
+      let r = findItem(e.items, t, e.settings.brandCodes);
       t_item = r
         ? r.id
         : addItem(e, {
@@ -285,6 +279,7 @@ export function createPurchase(e, t, n) {
       serial: t.noSerial ? nextTempId(e, billDate) : String(t.serial).trim().toUpperCase(),
       ...(t.noSerial ? { noSerial: { reason: String(t.noSerialReason).trim(), by: n || '', at: new Date().toISOString() } } : {}),
       cond: t.cond,
+      ...(String(t.color || '').trim() ? { color: String(t.color).trim().slice(0, 30) } : {}),
       price: +t.price,
       status: c ? 'in_stock' : 'incoming',
       pb: s,
@@ -472,17 +467,18 @@ const checkSaleLines = (e, t, n = []) =>
     );
     assert(+t.price > 0, `${r.brand} ${r.model}: enter the sell price`);
   });
-/** A login that is not an admin sells at the retail price of the list. Another price needs an approval. */
+/** A login that is not an admin sells at its own price of the list (retail or wholesale). Another price needs an approval. */
 const checkListPrice = (e, t, lines, by) => {
   if (t.byAdmin || t.quote) return;
-  let off = offList(e, lines, { team: byId(e.users, by)?.team });
-  assert(!off.length, `${off.map((x) => `${x.serial}: the retail price is ${inr(x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
+  let who = byId(e.users, by);
+  let off = offList(e, lines, { team: who?.team, shown: priceShown(who) || 'retail' });
+  assert(!off.length, `${off.map((x) => `${x.serial}: the price of the list is ${inr(x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
 };
 /** What was changed against the price list goes to the audit log, for the owner's sales too. */
 function logPrices(e, t, lines, ref, by) {
   let admin = !!t.byAdmin && !t.priceAsk;
   let user = byId(e.users, by)?.name || t.floorApprovedBy || '';
-  offList(e, lines, { admin, team: byId(e.users, by)?.team }).forEach((x) =>
+  offList(e, lines, { admin, team: byId(e.users, by)?.team, shown: priceShown(byId(e.users, by)) || 'retail' }).forEach((x) =>
     (e.audit ||= []).unshift({
       id: newId('L'),
       at: new Date().toISOString(),
@@ -490,7 +486,7 @@ function logPrices(e, t, lines, ref, by) {
       action: 'Price changed on a sale',
       ref,
       detail: `${x.name} (${x.serial}): list ${inr(x.list)} → sold for ${inr(x.price)}${t.priceAsk ? ` · asked by ${user}: ${t.priceAsk} · approved by ${t.floorApprovedBy || ''}` : ''}`,
-      ...(admin ? { wholesale: true } : {}), // shown only to logins that may see the wholesale price
+      ...(x.kind === 'wholesale' ? { wholesale: true } : { retail: true }), // shown only to logins that may see this price
     })
   );
 }
@@ -901,7 +897,7 @@ export function addExpense(e, t) {
   assert(t.date, 'Date is required');
   assert(t.cat, 'Choose a category');
   let person = t.who && PAID_TO_INVESTOR[t.cat] ? byId(e.investors, t.who) : null;
-  assert(t.cat !== 'Investor profit' || person, 'Investor profit: choose the investor');
+  assert(!INVESTOR_CATS.includes(t.cat) || person, `${t.cat}: choose the investor`);
   assert(+t.amount > 0, 'Enter the amount');
   let n = newId('E');
   let limit = +e.settings.expenseLimit || 0;
@@ -1209,7 +1205,7 @@ export function checkSalaryRows(e, period, rows) {
     if (date > TODAY) bad.push('Paid date is in the future');
     let from = String(r.paidFrom || '').trim();
     let acct = from ? matchAccount(e, from) : null;
-    if (from && !acct) bad.push(`Paid from “${from}” is not one of the money accounts`);
+    if (from && !acct) bad.push(`Paid from “${from}”: write Cash, Bank or UPI`);
     if (date && !from) bad.push('Paid from is empty');
     let line = st ? eng.payrollLine(st, period) : null;
     if (st && (e.salPay || []).some((p) => p.staff === st.id && p.period === period)) bad.push(`${st.name}'s salary for this period is already paid`);
@@ -1217,12 +1213,13 @@ export function checkSalaryRows(e, period, rows) {
     return { row: i + 2, name, staff: st?.id || '', isNew: !!name && !st, ...n, leaveDed, diff, paidDate: date, acct: acct?.id || '', acctName: acct ? acct.name : '', missingAdvance: Math.max(0, r2(n.advance - open)), bad };
   });
 }
-/** "Federal Bank", "federal bank ••1234", "1234", "cash" → the money account. */
+const HOW_WORDS = { cash: 'Cash', cashinhand: 'Cash', bank: 'Bank', upi: 'UPI', gpay: 'UPI' };
+/** "Cash", "Bank", "UPI", "GPay" or an old account name ("Federal Bank", "1234") → what is saved with the entry. */
 export function matchAccount(e, text) {
   let q = String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
   let list = (e.accounts || []).filter((a) => !a.closed);
   let key = (a) => `${a.name}${a.last4 || ''}`.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return list.find((a) => key(a) === q) || list.find((a) => a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === q) || list.find((a) => a.last4 && q.endsWith(a.last4)) || (q === 'cash' ? list.find((a) => a.kind === 'cash') : q === 'upi' || q === 'gpay' ? list.find((a) => a.kind === 'upi') : q === 'bank' ? list.find((a) => a.kind === 'bank') : null) || null;
+  return list.find((a) => key(a) === q) || list.find((a) => a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === q) || list.find((a) => a.last4 && q.endsWith(a.last4)) || (HOW_WORDS[q] ? accountForMode(e, HOW_WORDS[q]) : null);
 }
 /**
  * Saves a whole month of salaries from the Excel sheet: approved rows, the salary cost of that period and the money
@@ -1412,8 +1409,8 @@ export function saveUser(e, t, n, r) {
     investorId: t.role === 'investor' ? t.investorId : '',
     team: ['staff', 'ops', 'admin', 'owner'].includes(t.role) ? t.team || '' : '',
     active: t.active !== false,
-    // who sees the wholesale price is decided by the owner, for each login; admins see it always
-    ...(['owner', 'admin', 'investor'].includes(t.role) ? {} : { wholesale: actor?.role === 'owner' || !actor ? t.wholesale === true : byId(e.users, t.id)?.wholesale === true }),
+    // which selling price a login sees is decided by the owner, for each login; admins see both
+    ...(['owner', 'admin', 'investor'].includes(t.role) ? {} : { priceShown: priceShown(actor?.role === 'owner' || !actor ? { ...t, id: '' } : byId(e.users, t.id) || { role: t.role }) }),
   };
   if (t.id) {
     let i = byId(e.users, t.id);
@@ -1427,6 +1424,7 @@ export function saveUser(e, t, n, r) {
       );
     }
     if (i.role !== a.role && !a.adds) delete i.adds; // the ticks belonged to the old role
+    delete i.wholesale; // now priceShown
     Object.assign(i, a);
     if (n) {
       i.pass = n;
@@ -1784,7 +1782,7 @@ export function editExpense(e, t) {
     ...(t.acct || (t.mode && t.mode !== x.mode) ? payVia(e, { acct: t.acct, mode: t.mode || x.mode }) : {}),
     remarks: t.remarks != null ? String(t.remarks).trim() : x.remarks || '',
   });
-  assert(x.cat !== 'Investor profit' || x.who, 'Investor profit is paid on the page of the investor');
+  assert(!INVESTOR_CATS.includes(x.cat) || x.who, `${x.cat} is paid on the page of the investor`);
   if (x.who && !PAID_TO_INVESTOR[x.cat]) for (let k of ['who', 'span']) delete x[k];
   if (x.cat === 'GST payment') {
     x.gstPart = 0;
@@ -2103,17 +2101,17 @@ export function setShare(e, { who, key, expenses, fixed, pct, pctOf, note }) {
   Object.assign(shareRec(e, who, key), { expenses: num(expenses), fixed: num(fixed), handPct: num(fixed) != null ? null : num(pct), pctOf: pctOf === 'money' ? 'money' : 'profit', note: String(note || '').trim() });
   return shareId(who, key);
 }
-/** Closes one period of an investor: his share is written to his account and stays as it is. */
 /** "Pay profit" / "Pay commission" on the page of an investor: an expense with the name. The owner types the amount himself. */
-export function payInvestor(e, { who, cat = 'Investor profit', amount, date, acct, mode, remark, span }) {
+export function payInvestor(e, { who, cat = 'Investor profit', amount, date, acct, mode, remark }) {
   let p = byId(e.investors, who);
   assert(p, 'Choose the partner or investor');
-  assert(PAID_TO_INVESTOR[cat], 'Profit or commission?');
+  assert(INVESTOR_CATS.includes(cat), 'Profit or commission?');
   assert(+amount > 0, 'Type the amount');
   assert(!date || date <= TODAY, 'The payment date is in the future');
-  return addExpense(e, { cat, who, amount: +amount, date: date || TODAY, acct, mode, remarks: remark, span, byAdmin: true });
+  return addExpense(e, { cat, who, amount: +amount, date: date || TODAY, acct, mode, remarks: remark, byAdmin: true });
 }
 
+/** Closes one period of an investor: his share is written to his account and stays as it is. */
 export function closeShare(e, { who, key, closing = '' }, by, eng = createEngine(e)) {
   let x = eng.shareOf(who, key);
   assert(!x.closed, 'This period is closed already');
@@ -2246,7 +2244,7 @@ export function closeMonth(e, t, by) {
   let ids = [];
   mp.investors.forEach((r) => {
     // shares worked out by item or by week: the ones not closed yet are closed with the month
-    if (r.parts.length) return r.parts.filter((x) => !x.closed).forEach((x) => ids.push(closeShare(e, { who: r.p.id, key: x.key, closing: period }, by, eng)));
+    if (r.parts.length) return r.parts.filter((x) => !x.closed && !x.waiting).forEach((x) => ids.push(closeShare(e, { who: r.p.id, key: x.key, closing: period }, by, eng)));
     ids.push(post(r.p.id, r.share, `Profit share ${period} · ${r.how}`));
   });
   mp.partners.forEach((r) => ids.push(post(r.p.id, r.share, `${r.share >= 0 ? 'Profit' : 'Loss'} share ${period} · ${r.pct}%`)));

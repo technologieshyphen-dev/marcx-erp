@@ -7,7 +7,8 @@ import { addExpense, addIncome, addTransfer } from '../lib/actions.js';
 import { compare, countsOf, lastCheck, lineKey, linesOf, saveBankCheck, updateBankCheck, utrsIn } from '../lib/bankcheck.js';
 import { EXPENSE_CATS, INCOME_CATS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { MONEY_RECORDS, accountLabel, openAccounts } from '../lib/money.js';
+import { INVESTOR_CATS } from '../lib/mails.js';
+import { HOW, MONEY_RECORDS, accountForMode, accountLabel, openAccounts, saveBankNote } from '../lib/money.js';
 import { isBuyNo, isDocNo } from '../lib/series.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
@@ -22,26 +23,25 @@ export function entryPath(x) {
   if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : isBuyNo(x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
   if (kind === 'saleExp') return `/sales?open=${encodeURIComponent(id)}`;
   const one = encodeURIComponent(id || '');
-  return { expense: `/expenses?open=${one}`, income: `/expenses?f=income&open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: `/banking?acct=${encodeURIComponent(x.acctId || '')}` }[kind] || '/banking';
+  return { expense: `/expenses?open=${one}`, income: `/expenses?f=income&open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: '/banking' }[kind] || '/banking';
 }
 
-/** "In bank, not in ERP" → an expense, a move between accounts, or the right form for a payment. */
+/** "In bank, not in ERP" → an expense, cash that went into or came out of the bank, or the right form for a payment. */
 function AddSheet({ line, kind, acct, onClose }) {
   const { S, act, user } = useStore();
   const nav = useNavigate();
-  const others = openAccounts(S).filter((a) => a.kind !== 'upi' && a.id !== acct);
-  const cash = others.find((a) => a.kind === 'cash');
+  const cash = openAccounts(S).find((a) => a.kind === 'cash');
   const [what, setWhat] = useState(kind === 'cash' ? 'move' : line.out ? 'expense' : kind === 'interest' ? 'income' : 'receipt');
   const back = /cash\s?back|reward/i.test(line.text);
   const [inc, setInc] = useState({ cat: kind === 'interest' ? (back ? 'Cashback / reward' : 'Bank interest') : 'Other', desc: kind === 'interest' ? '' : line.text.slice(0, 60) });
-  const [f, setF] = useState({ cat: kind === 'charge' ? 'Office' : 'Other', desc: kind === 'charge' ? 'Bank charges' : line.text.slice(0, 60), other: (kind === 'cash' ? cash : others[0])?.id || '' });
+  const [f, setF] = useState({ cat: kind === 'charge' ? 'Office' : 'Other', desc: kind === 'charge' ? 'Bank charges' : line.text.slice(0, 60) });
   const utr = utrsIn(line.text)[0] || '';
-  const opts = line.out ? [['expense', 'Expense'], ['move', 'Own account'], ['seller', 'Seller']] : [['receipt', 'Dealer paid'], ['income', 'Other income'], ['move', 'Own account']];
+  const opts = line.out ? [['expense', 'Expense'], ['move', 'Cash taken out'], ['seller', 'Seller']] : [['receipt', 'Dealer paid'], ['income', 'Other income'], ['move', 'Cash put in']];
   const save = () => {
     if (what === 'expense') {
       if (act((s) => addExpense(s, { date: line.date, cat: f.cat, desc: f.desc, amount: line.out, acct, mode: 'Bank', remarks: `From the bank statement: ${line.text.slice(0, 80)}`, byAdmin: isAdmin(user) }), { action: 'Added expense', detail: `${f.cat} ${inr(line.out)} · bank check` }, 'Expense saved', { undo: true })) onClose();
     } else if (what === 'move') {
-      const [from, to] = line.out ? [acct, f.other] : [f.other, acct];
+      const [from, to] = line.out ? [acct, cash.id] : [cash.id, acct];
       if (act((s) => addTransfer(s, { from, to, amount: line.inn || line.out, date: line.date, ref: utr, note: '' }, user), { action: 'Moved money', detail: `${inr(line.inn || line.out)} · bank check` }, 'Money moved', { undo: true })) onClose();
     } else if (what === 'income') {
       if (act((s) => addIncome(s, { ...inc, amount: line.inn, date: line.date, acct, mode: 'Bank', ref: utr }, user), { action: 'Added other income', ref: inc.cat, detail: `${rupees(line.inn)} · bank check` }, 'Other income saved', { undo: true })) onClose();
@@ -59,8 +59,8 @@ function AddSheet({ line, kind, acct, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={what === 'move' ? ArrowLeftRightIcon : PlusIcon} disabled={what === 'move' && !f.other} onClick={save}>
-            {{ expense: 'Save expense', income: 'Save other income', move: 'Save the move', receipt: 'Open the receipt form', seller: 'Open payments' }[what]}
+          <Button icon={what === 'move' ? ArrowLeftRightIcon : PlusIcon} disabled={what === 'move' && !cash} onClick={save}>
+            {{ expense: 'Save expense', income: 'Save other income', move: 'Save', receipt: 'Open the receipt form', seller: 'Open payments' }[what]}
           </Button>
         </>
       }
@@ -79,7 +79,7 @@ function AddSheet({ line, kind, acct, onClose }) {
         {what === 'expense' && (
           <>
             <Field label="Category">
-              <Select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} options={EXPENSE_CATS.filter((x) => x !== 'Investor profit')} />
+              <Select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} options={EXPENSE_CATS.filter((x) => !INVESTOR_CATS.includes(x))} />
             </Field>
             <Field label="Details">
               <Input value={f.desc} onChange={(e) => setF({ ...f, desc: e.target.value })} />
@@ -97,9 +97,7 @@ function AddSheet({ line, kind, acct, onClose }) {
           </>
         )}
         {what === 'move' && (
-          <Field label={line.out ? 'It went to' : 'It came from'}>
-            <Select value={f.other} onChange={(e) => setF({ ...f, other: e.target.value })} options={others.map((a) => [a.id, accountLabel(a)])} />
-          </Field>
+          <Hint>Money now stays the same, because cash and bank are one balance.</Hint>
         )}
         {what === 'receipt' && <Hint>The form opens with the amount, date and UTR filled in. Choose the dealer and save.</Hint>}
         {what === 'seller' && <Hint>Payments shows every seller with a balance. Choose the bill and enter {inr(line.out)} on {fmtDate(line.date)}{utr && `, UTR ${utr}`}.</Hint>}
@@ -108,26 +106,26 @@ function AddSheet({ line, kind, acct, onClose }) {
   );
 }
 
-/** Entry that is in the book of another account (or the wrong one) → this account. */
-function MoveSheet({ entry, to, onClose }) {
+/** The entry is in the book with another label: "It was paid by …". */
+export function LabelSheet({ entry, how = '', why = '', onClose }) {
   const { S, user } = useStore();
   const change = useChange();
-  const [acct, setAcct] = useState(to || '');
-  const [reason, setReason] = useState('Seen in the bank statement');
+  const [to, setTo] = useState(how);
+  const [reason, setReason] = useState(why);
   const [kind, id] = entry.k || [];
-  const opts = openAccounts(S).filter((a) => a.id !== entry.acctId);
+  const save = () => change('moveEntry', { kind, id, acct: accountForMode(S, to)?.id, mode: to, reason }, { ref: entry.ref || entry.desc, summary: `${entry.acct} → ${to} · ${inr(entry.inn || entry.out)}`, okMessage: `Now it says ${to}` }) && onClose();
   return (
     <Sheet
       open
       onClose={onClose}
-      title="Move to the right account"
+      title="How was it paid?"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!acct || reason.trim().length < 4} onClick={() => change('moveEntry', { kind, id, acct, reason }, { ref: entry.ref || entry.desc, summary: `${entry.acct} → ${accountLabel(S.accounts.find((a) => a.id === acct))} · ${inr(entry.inn || entry.out)}`, okMessage: 'Moved to the right account' }) && onClose()}>
-            {isAdmin(user) ? 'Move it' : 'Send for approval'}
+          <Button disabled={!to || to === entry.acct || reason.trim().length < 4} onClick={save}>
+            {isAdmin(user) ? 'Change it' : 'Send for approval'}
           </Button>
         </>
       }
@@ -137,16 +135,16 @@ function MoveSheet({ entry, to, onClose }) {
           <span className="min-w-0 flex-1">
             <b className="block">{entry.desc}</b>
             <span className="text-muted">
-              {fmtDate(entry.date)} · now in {entry.acct}
+              {fmtDate(entry.date)} · now it says {entry.acct}
             </span>
           </span>
           {amountOf(entry)}
         </div>
-        <Field label="The right account" required>
-          <Select value={acct} onChange={(e) => setAcct(e.target.value)} options={[['', 'Choose…'], ...opts.map((a) => [a.id, accountLabel(a)])]} />
+        <Field label="It was paid by" required>
+          <Segmented value={to} onChange={setTo} options={HOW.map((h) => [h, h])} />
         </Field>
-        <Field label="Reason" required>
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Field label="Reason" required hint="Kept in the audit log. Money now does not change">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="It was paid from the bank" />
         </Field>
       </div>
     </Sheet>
@@ -214,12 +212,12 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
   useEffect(() => setFresh(null), [acct]);
   const st = useMemo(() => fresh || (saved?.lines ? { lines: linesOf(saved), from: saved.from, to: saved.to, file: saved.file, broken: 0 } : null), [fresh, saved]);
   const r = useMemo(() => (st ? compare(S, c, { acct, ...st }) : null), [S, c, acct, st]);
-  if (!banks.length) return <Empty icon={LandmarkIcon} text="Add a bank account first: Settings → Money accounts." />;
+  if (!banks.length) return <Empty icon={LandmarkIcon} text="There is no bank in this book." />;
   const full = can(user, 'banking', 'full');
   const notes = (!fresh && saved?.notes) || {};
   const account = banks.find((a) => a.id === acct);
   const save = () => act((s) => saveBankCheck(s, { acct, ...st, result: r }, user), { action: 'Checked with the bank', ref: accountLabel(account), detail: `${fmtDate(st.from)} – ${fmtDate(st.to)} · ${r.pairs.length} matched, ${r.bankOnly.length} only in bank, ${r.erpOnly.length} only in ERP` }, 'Bank check saved') && setFresh(null);
-  const stale = !fresh && saved && r && JSON.stringify(countsOf(r)) !== JSON.stringify({ matched: saved.matched, bankOnly: saved.bankOnly, erpOnly: saved.erpOnly, bank: saved.bank, erp: saved.erp });
+  const stale = !fresh && saved && r && JSON.stringify(countsOf(r)) !== JSON.stringify({ matched: saved.matched, bankOnly: saved.bankOnly, erpOnly: saved.erpOnly, bank: saved.bank });
   const openNote = (key) => setNote({ key, text: notes[key] || '' });
   const Remark = ({ id }) =>
     notes[id] ? (
@@ -227,7 +225,7 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
         “{notes[id]}”
       </button>
     ) : null;
-  const diff = r && r.closing.bank != null ? Math.round((r.closing.erp - r.closing.bank) * 100) / 100 : null;
+  const noted = (S.settings.bankNotes || []).some((x) => x.date === st?.to && x.amount === r?.closing.bank);
   const canMove = (x) => x?.k && MONEY_RECORDS[x.k[0]];
   return (
     <>
@@ -238,9 +236,11 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
       >
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-end gap-3">
-            <Field label="Bank account" className="min-w-[200px] flex-1 sm:max-w-xs">
-              <Select value={acct} onChange={(e) => onAcct(e.target.value)} options={banks.map((a) => [a.id, accountLabel(a)])} />
-            </Field>
+            {banks.length > 1 && (
+              <Field label="Bank" className="min-w-[200px] flex-1 sm:max-w-xs">
+                <Select value={acct} onChange={(e) => onAcct(e.target.value)} options={banks.map((a) => [a.id, accountLabel(a)])} />
+              </Field>
+            )}
             {full && <Upload acct={acct} onRead={(x) => (setFresh(x), setTab('bank'))} />}
           </div>
           {!st ? (
@@ -261,11 +261,16 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
                 </Callout>
               )}
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <Stat label={`Bank · ${fmtDate(st.to)}`} value={r.closing.bank == null ? '—' : inr(r.closing.bank)} icon={LandmarkIcon} />
-                <Stat label="Our book, same day" value={inr(r.closing.erp)} />
-                <Stat label="Difference" value={diff == null ? '—' : inr(diff)} tone={diff ? 'neg' : 'ok'} valueTone={diff ? 'text-neg' : 'text-pos'} sub={diff === 0 ? 'Tallies' : 'Clear the two lists below'} />
-                <Stat label="Matched" value={r.pairs.length} sub={`of ${st.lines.length} in the bank`} tone="ok" />
+                <Stat label={`In the bank · ${fmtDate(st.to)}`} value={r.closing.bank == null ? '—' : inr(r.closing.bank)} icon={LandmarkIcon} />
+                <Stat label="Matched" value={r.pairs.length} sub={`of ${st.lines.length} in the bank`} tone="ok" onClick={() => setTab('ok')} />
+                <Stat label="In bank, not in ERP" value={r.bankOnly.length} tone={r.bankOnly.length ? 'neg' : 'ok'} onClick={() => setTab('bank')} />
+                <Stat label="In ERP, not in bank" value={r.erpOnly.length} tone={r.erpOnly.length ? 'warn' : 'ok'} onClick={() => setTab('erp')} />
               </div>
+              {r.closing.bank != null && !noted && isAdmin(user) && (
+                <Button size="sm" variant="secondary" className="justify-self-start self-start" onClick={() => act((s) => saveBankNote(s, { amount: r.closing.bank, date: st.to, note: 'From the bank statement' }, user.name), { action: 'Noted the bank balance', detail: `${inr(r.closing.bank)} on ${fmtDate(st.to)}` }, 'Noted. It stands in Settings → Money')}>
+                  Note this bank balance
+                </Button>
+              )}
               <Tabs
                 value={tab}
                 onChange={setTab}
@@ -290,8 +295,8 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
                         <span className="flex gap-1.5">
                           {!fresh && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={MessageSquareTextIcon} aria-label="Write a remark" onClick={() => openNote(lineKey(line))} />}
                           {canMove(elsewhere) ? (
-                            <Button size="sm" icon={ArrowLeftRightIcon} onClick={() => setMove({ entry: elsewhere, to: acct })}>
-                              Move it here
+                            <Button size="sm" icon={ArrowLeftRightIcon} onClick={() => setMove({ entry: elsewhere, how: 'Bank' })}>
+                              It was paid by bank
                             </Button>
                           ) : (
                             <Button size="sm" icon={PlusIcon} onClick={() => setAdd({ line, kind })}>
@@ -317,8 +322,8 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
                           Open
                         </Button>
                         {full && canMove(x) && (
-                          <Button size="sm" variant="secondary" onClick={() => setMove({ entry: x, to: '' })}>
-                            Other account
+                          <Button size="sm" variant="secondary" onClick={() => setMove({ entry: x, how: 'Cash' })}>
+                            It was cash
                           </Button>
                         )}
                       </span>
@@ -349,14 +354,14 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
               )}
               <Hint>
                 <CircleHelpIcon className="mr-1 inline h-4 w-4" />
-                In ERP but not in the bank: a cheque that is not cleared yet, or the wrong account was chosen. Write a remark when it is right as it is.
+                In ERP but not in the bank: a cheque that is not cleared yet, or it was paid in cash. Write a remark when it is right as it is.
               </Hint>
             </>
           )}
         </div>
       </Card>
       {add && <AddSheet {...add} acct={acct} onClose={() => setAdd(null)} />}
-      {move && <MoveSheet {...move} onClose={() => setMove(null)} />}
+      {move && <LabelSheet {...move} why="Seen in the bank statement" onClose={() => setMove(null)} />}
       {note && (
         <Sheet
           open

@@ -73,7 +73,7 @@ test('MCP: initialize, list tools, read and draft', async () => {
   for (const n of ['search', 'get_party_statement', 'get_investor_statement', 'create_purchase', 'create_sale_proforma', 'record_dealer_receipt', 'create_return', 'get_price_range', 'export_report', 'period_summary']) assert.ok(names.includes(n), n);
   // an item to buy
   const s0 = (await api.call('GET', '/data', undefined, own)).body.state;
-  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'AcDAI1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, own);
+  await api.call('POST', '/sync', { ops: [{ op: 'create', collection: 'items', id: 'IT1', record: { id: 'IT1', sku: 'DAI-AC-1T-3S', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', hsn: '8415', gst: 18 } }] }, own);
   const call = (name, args) => rpc('tools/call', { name, arguments: args });
   const d = await call('create_purchase', { seller_name: 'Shibin', seller_phone: '9847000111', seller_id_number: '1234 5678 9012', no_id_reason: 'Will send by WhatsApp', seller_place: 'Kannur', items: [{ model: 'Daikin 1 ton 3 star', serial: 'DK-777', price: 25800 }], paid_now: 25800, mode: 'Cash' });
   assert.equal(d.body.result.isError, false, d.body.result.content[0].text);

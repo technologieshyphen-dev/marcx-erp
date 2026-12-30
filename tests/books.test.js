@@ -69,7 +69,7 @@ test('B2/D: a sales return brings the unit back, reverses cost and profit, and r
 
 test('D: purchase return lowers the bill and the unit leaves stock; damaged returns go to Damaged', () => {
   const s = book();
-  const pb = A.createPurchase(s, { date: day(3), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '1.5 ton', serial: 'LG1', cond: 'Used', price: 20000 }, { cat: 'AC', brand: 'LG', model: '1.5 ton', serial: 'LG2', cond: 'Used', price: 21000 }], payNow: 0 }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(3), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '1.5 ton 3 star', serial: 'LG1', cond: 'Used', price: 20000 }, { cat: 'AC', brand: 'LG', model: '1.5 ton 3 star', serial: 'LG2', cond: 'Used', price: 21000 }], payNow: 0 }, 'USR1');
   const [u1] = s.purchases.find((p) => p.id === pb).lines;
   const prn = A.createPurchaseReturn(s, { pb, units: [u1], reason: 'Board fault' });
   assert.match(prn, /^PRN\//);
@@ -156,7 +156,7 @@ test('G: closing a month credits shares to capital accounts; re-opening reverses
   const last = months.filter((p) => p < c0.curPeriod()).pop();
   // a sale inside the last closed-able period
   const r = c0.pRange(last);
-  const pb = A.createPurchase(s, { date: r.start, staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Voltas', model: '1 ton', serial: 'VX1', cond: 'Used', price: 10000 }], payNow: 10000, mode: 'Cash' }, 'USR1');
+  const pb = A.createPurchase(s, { date: r.start, staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Voltas', model: '1 ton 3 star', serial: 'VX1', cond: 'Used', price: 10000 }], payNow: 10000, mode: 'Cash' }, 'USR1');
   A.createSale(s, { date: r.start, buyer: dealer, tax: 'margin', lines: [{ unit: s.purchases.find((p) => p.id === pb).lines[0], price: 13000 }] }, 'USR1');
   A.closeMonth(s, { period: last, allowGaps: true }, 'Hawas');
   const c = createEngine(s);
@@ -169,11 +169,11 @@ test('G: closing a month credits shares to capital accounts; re-opening reverses
 
 test('F: an advance is used on the next invoice automatically', () => {
   const s = book();
-  const pb = A.createPurchase(s, { date: day(3), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'X', serial: 'ADV1', cond: 'Used', price: 9000 }], payNow: 9000, mode: 'Cash' }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(3), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '1 ton 3 star', serial: 'ADV1', cond: 'Used', price: 9000 }], payNow: 9000, mode: 'Cash' }, 'USR1');
   A.createSale(s, { date: day(3), buyer: dealer, tax: 'margin', lines: [{ unit: s.purchases.find((p) => p.id === pb).lines[0], price: 1 }] }, 'USR1'); // makes the dealer contact
   const k = s.contacts.find((x) => x.name === 'Hbbb').id;
   A.recordDealerReceipt(s, { contact: k, amount: 6000, mode: 'Bank', date: day(2) });
-  const pb2 = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'Y', serial: 'ADV2', cond: 'Used', price: 8000 }], payNow: 8000, mode: 'Cash' }, 'USR1');
+  const pb2 = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '1 ton 4 star', serial: 'ADV2', cond: 'Used', price: 8000 }], payNow: 8000, mode: 'Cash' }, 'USR1');
   const inv = A.createSale(s, { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit: s.purchases.find((p) => p.id === pb2).lines[0], price: 10000 }] }, 'USR1');
   const c = createEngine(s);
   assert.equal(c.docPaid(inv), 5999); // 6000 advance minus the ₹1 left due on the first invoice
@@ -184,7 +184,7 @@ test('F: an advance is used on the next invoice automatically', () => {
 test('J: a draft made via Claude posts only when its maker confirms it', async () => {
   const { decideChange: decide } = await import('../src/lib/approvals.js');
   const s = book();
-  const args = { draft: 'createPurchase', by: 'USR2', reason: 'Entered via Claude — confirm to post', args: { date: day(1), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'MCP1', cond: 'Used', price: 25800 }], payNow: 0 } };
+  const args = { draft: 'createPurchase', by: 'USR2', reason: 'Entered via Claude — confirm to post', args: { date: day(1), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'MCP1', cond: 'Used', price: 25800 }], payNow: 0 } };
   requestChange(s, { action: 'confirmDraft', args, ref: 'Shibin' }, staffUser);
   assert.equal(s.purchases.length, 0);
   assert.throws(() => decide(s, { id: s.changes[0].id, approve: true }, { id: 'OTHER', role: 'staff', active: true }), /approve/);
@@ -195,7 +195,7 @@ test('J: a draft made via Claude posts only when its maker confirms it', async (
 
 test('L: documents on a purchase set bill status and warranty; removal needs approval; 15-file limit', () => {
   const s = book();
-  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton', serial: 'DOC1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'DOC1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
   const uid = s.purchases.find((p) => p.id === pb).lines[0];
   let c = createEngine(s);
   assert.equal(c.billStatusOf(c.U(uid)), 'pending');
@@ -217,7 +217,7 @@ test('L: documents on a purchase set bill status and warranty; removal needs app
 test('L: optional "bill required to sell" — blocked without the bill unless an admin overrides', () => {
   const s = book();
   s.settings.billRequiredAbove = 20000;
-  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'X', serial: 'BR1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(2), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '1 ton 3 star', serial: 'BR1', cond: 'Used', price: 25000 }], payNow: 0 }, 'USR1');
   const unit = s.purchases.find((p) => p.id === pb).lines[0];
   assert.throws(() => A.createSale(structuredClone(s), { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit, price: 30000 }] }, 'USR2'), /Original bill not attached/);
   A.createSale(s, { date: day(1), buyer: dealer, tax: 'margin', lines: [{ unit, price: 30000 }], byAdmin: true, billOverride: true }, 'USR1');
@@ -225,7 +225,7 @@ test('L: optional "bill required to sell" — blocked without the bill unless an
 
 test('M3/M4: locations, transfers and a repair job whose cost adds to the unit; books still tally', () => {
   const s = book();
-  const pb = A.createPurchase(s, { date: day(5), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'TV', brand: 'Sony', model: '43', serial: 'TV1', cond: 'Used', price: 15000 }], payNow: 15000, mode: 'Cash' }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(5), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'TV', brand: 'Sony', model: '43 X74', serial: 'TV1', cond: 'Used', price: 15000 }], payNow: 15000, mode: 'Cash' }, 'USR1');
   const uid = s.purchases.find((p) => p.id === pb).lines[0];
   A.moveUnits(s, { units: [uid], to: 'In transit to Chennai', date: day(4) }, owner);
   assert.equal(A.locationOf(s.units.find((u) => u.id === uid), s.settings), 'In transit to Chennai');
@@ -247,7 +247,7 @@ test('M3/M4: locations, transfers and a repair job whose cost adds to the unit; 
 
 test('M2/M5: stock ageing buckets, fast movers, follow-ups', () => {
   const s = book();
-  const pb = A.createPurchase(s, { date: day(20), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: 'Old', serial: 'OLD1', cond: 'Used', price: 10000 }], payNow: 0 }, 'USR1');
+  const pb = A.createPurchase(s, { date: day(20), staff: 'S1', seller, goods: 'received', lines: [{ cat: 'AC', brand: 'LG', model: '2 ton 3 star', serial: 'OLD1', cond: 'Used', price: 10000 }], payNow: 0 }, 'USR1');
   buyAndSell(s);
   const c = createEngine(s);
   const ageing = c.stockAgeing();

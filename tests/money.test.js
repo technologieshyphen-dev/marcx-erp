@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { addCapitalEntry, addExpense, addTransfer, createPurchase, createSale, recordDealerReceipt } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY } from '../src/lib/format.js';
-import { closeAccount, moveToAccount, payVia, saveAccount } from '../src/lib/money.js';
+import { moveToAccount, payVia, poolOpening, saveBankNote, setPoolOpening } from '../src/lib/money.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { createEmptyData } from '../src/lib/setup.js';
 
@@ -22,7 +22,7 @@ test('v9 → v10: opening and old entries go to money accounts, the balance stay
   assert.equal(out.version, DATA_VERSION);
   const c = createEngine(out);
   assert.equal(c.closing(), 5000 + 9000 - 200);
-  assert.deepEqual(c.accountBalances(), { Cash: -200, Bank: 14000 });
+  assert.equal(c.money().total, 13800);
   const bank = out.accounts.find((a) => a.kind === 'bank');
   assert.deepEqual([bank.name, bank.last4, bank.opening], ['Federal Bank', '6677', 5000]);
   assert.equal(out.expenses[0].acct, 'A-CASH');
@@ -31,22 +31,29 @@ test('v9 → v10: opening and old entries go to money accounts, the balance stay
   assert.equal(out.settings.payrollFrom >= '2027-01', true);
 });
 
-test('money now: balance per account, today in and out, below zero is a red alert', () => {
+test('money now is one pool: cash below zero is no warning, only the total below zero is', () => {
   const s = book();
-  const sbi = saveAccount(s, { kind: 'bank', name: 'SBI', last4: '5678', opening: 30000, openingDate: TODAY });
-  Object.assign(s.accounts[0], { opening: 25000, counted: true });
-  addExpense(s, { date: TODAY, cat: 'Rent', amount: 5000, acct: sbi, mode: 'UPI', byAdmin: true });
-  let m = createEngine(s).money();
-  assert.equal(m.total, 50000);
-  assert.deepEqual(m.accounts.map((a) => [a.label, a.balance]), [['Cash in hand', 25000], ['Bank account', 0], ['SBI ••5678', 25000]]);
-  assert.deepEqual([m.todayIn, m.todayOut], [0, 5000]);
-  addExpense(s, { date: TODAY, cat: 'Office', amount: 26000, acct: 'A-CASH', byAdmin: true });
-  const c = createEngine(s);
-  assert.equal(c.money().below[0].name, 'Cash in hand');
-  const alert = c.alerts().find((a) => a.lvl === 'crit');
-  assert.match(alert.t, /can't be below zero/);
-  assert.match(alert.go, /banking\?acct=A-CASH/);
+  setPoolOpening(s, { amount: '55,000', date: TODAY });
+  assert.deepEqual(poolOpening(s), { amount: 55000, date: TODAY, entered: true });
+  addExpense(s, { date: TODAY, cat: 'Rent', amount: 5000, acct: 'A-BANK', mode: 'UPI', byAdmin: true });
+  addExpense(s, { date: TODAY, cat: 'Office', amount: 26000, acct: 'A-BANK', byAdmin: true });
+  let c = createEngine(s);
+  let m = c.money();
+  assert.deepEqual([m.total, m.todayIn, m.todayOut, m.below], [24000, 0, 31000, false]);
+  assert.equal('accounts' in m, false, 'no balance for cash or bank');
+  assert.deepEqual(m.today.filter((x) => x.n).map((x) => [x.how, x.out]), [['Bank', 26000], ['UPI', 5000]]);
+  assert.ok(!c.alerts().some((a) => a.lvl === 'crit'), 'the bank label alone is below zero: nobody is warned');
+  addExpense(s, { date: TODAY, cat: 'Office', amount: 24500, acct: 'A-CASH', byAdmin: true });
+  c = createEngine(s);
+  assert.equal(c.money().below, true);
+  assert.match(c.alerts().find((a) => a.lvl === 'crit').t, /Money now is below zero/);
   assert.equal(Math.round(c.balanceCheck().difference), 0);
+  // the note of the real bank balance changes nothing
+  saveBankNote(s, { amount: '12,345.50', date: TODAY }, 'Hawas');
+  saveBankNote(s, { amount: 12000, date: TODAY }, 'Hawas');
+  assert.deepEqual(s.settings.bankNotes.map((x) => x.amount), [12000]);
+  assert.equal(createEngine(s).money().total, -500);
+  assert.throws(() => saveBankNote(s, { amount: '', date: TODAY }), /balance of the bank/);
 });
 
 test('an opening counted on a later day keeps that day right, whatever was entered before it', () => {
@@ -55,48 +62,46 @@ test('an opening counted on a later day keeps that day right, whatever was enter
   Object.assign(s.accounts[0], { opening: 10000, openingDate: day(-5), counted: true });
   addExpense(s, { date: day(-2), cat: 'Rent', amount: 1000, acct: 'A-CASH', byAdmin: true });
   const c = createEngine(s);
-  const st = c.accountStatement('A-CASH');
+  const st = c.accountStatement();
   assert.equal(st.closing, 9000, '10,000 counted, then 1,000 spent');
-  assert.equal(st.rows[0].src, 'Opening');
-  assert.equal(st.rows[0].inn, 14000);
-  assert.equal(c.accountStatement('A-CASH', day(-5)).opening, 10000);
+  assert.deepEqual([st.opening, st.inn, st.out], [14000, 0, 5000], 'what was there on the first day is no money that came in');
+  assert.equal(c.accountStatement('', day(-5)).opening, 10000);
   assert.equal(Math.round(c.balanceCheck().difference), 0);
 });
 
-test('moves between accounts change both, never the total or the profit', () => {
+test('cash put into the bank is a note: Money now and the profit stay', () => {
   const s = book();
   Object.assign(s.accounts[0], { opening: 20000, counted: true });
   const before = createEngine(s).monthPL(createEngine(s).curPeriod()).final;
   addTransfer(s, { from: 'A-CASH', to: 'A-BANK', amount: 15000, date: TODAY }, { name: 'Hawas' });
   const c = createEngine(s);
-  assert.deepEqual(c.accountBalances(), { Cash: 5000, Bank: 15000 });
+  assert.deepEqual([c.accountStatement().inn, c.accountStatement('Bank').rows.length, c.accountStatement('Bank').inn, c.accountStatement('Bank').closing], [0, 1, 0, null], 'the label has rows, but no balance');
   assert.equal(c.closing(), 20000);
   assert.deepEqual([c.money().todayIn, c.money().todayOut], [0, 0]);
   assert.equal(c.monthPL(c.curPeriod()).final, before);
   assert.throws(() => addTransfer(s, { from: 'A-CASH', to: 'A-CASH', amount: 1, date: TODAY }), /two different/);
 });
 
-test('wrong account: the entry moves, a receipt split over bills moves as a whole', () => {
+test('paid another way: the label changes, a receipt split over bills changes as a whole', () => {
   const s = book();
   addCapitalEntry(s, { who: 'P-MOMI', kind: 'introduced', amount: 100000, date: TODAY, acct: 'A-CASH' });
-  createPurchase(s, { date: TODAY, staff: 'ST1', goods: 'received', byAdmin: true, seller: { name: 'Raju', phone: '9000000002' }, lines: [1, 2].map((n) => ({ brand: 'LG', model: `M${n}`, cat: 'AC', serial: `S${n}`, price: 10000, cond: 'Used' })), payNow: 20000, acct: 'A-CASH' }, 'USR1');
+  createPurchase(s, { date: TODAY, staff: 'ST1', goods: 'received', byAdmin: true, seller: { name: 'Raju', phone: '9000000002' }, lines: [1, 2].map((n) => ({ brand: 'LG', model: `${n} ton 5 star`, cat: 'AC', serial: `S${n}`, price: 10000, cond: 'Used' })), payNow: 20000, acct: 'A-CASH' }, 'USR1');
   s.units.forEach((u) => createSale(s, { date: TODAY, buyer: { name: 'Dealer', phone: '9000000003', type: 'dealer' }, tax: 'bos', lines: [{ unit: u.id, price: 15000 }], byAdmin: true }, 'USR1'));
   const k = s.contacts.find((x) => x.name === 'Dealer').id;
   const id = recordDealerReceipt(s, { contact: k, amount: 30000, date: TODAY, acct: 'A-CASH' });
-  assert.equal(createEngine(s).accountBalances().Cash, 110000);
+  assert.equal(createEngine(s).money().total, 110000);
   moveToAccount(s, { kind: 'pay', id: s.pay.find((p) => p.rcpt === id).id, acct: 'A-UPI', reason: 'It came by UPI' });
   const c = createEngine(s);
-  assert.deepEqual(c.accountBalances(), { Cash: 80000, Bank: 30000 });
+  assert.equal(c.money().total, 110000);
+  assert.deepEqual(c.moneyBy().filter((x) => x.how === 'UPI').map((x) => x.inn), [30000]);
   assert.equal(s.receipts[0].mode, 'UPI');
+  const labels = (how, kindOf = 'A-BANK') => (moveToAccount(s, { kind: 'pay', id: s.pay.find((p) => p.rcpt === id).id, acct: kindOf, mode: how, reason: 'Seen in the bank' }), createEngine(s).moneyBy().filter((x) => x.inn % 100000 === 30000).map((x) => x.how));
+  assert.deepEqual([labels('Bank'), labels('UPI'), labels('Cash', 'A-CASH'), labels('UPI', 'A-UPI')].map((x) => x.at(-1)), ['Bank', 'UPI', 'Cash', 'UPI'], 'each label can be chosen, also from UPI to Bank');
   assert.equal(c.contacts, undefined);
 });
 
-test('accounts: last 4 digits only, UPI needs a bank, an account with money cannot be closed', () => {
+test('what is saved with an entry', () => {
   const s = book();
-  assert.throws(() => saveAccount(s, { kind: 'bank', name: 'SBI', last4: '12345678', opening: 0, openingDate: TODAY }), /last 4 digits/);
-  assert.throws(() => saveAccount(s, { kind: 'upi', name: 'GPay', bank: 'A-CASH' }), /bank account this UPI/);
-  assert.throws(() => closeAccount(s, { id: 'A-BANK', balance: 0 }), /UPI still pays/);
-  assert.throws(() => closeAccount(s, { id: 'A-CASH', balance: 500 }), /still has money/);
   assert.deepEqual(payVia(s, { acct: 'A-CASH', mode: 'UPI' }), { acct: 'A-CASH', mode: 'Cash' });
   assert.deepEqual(payVia(s, { mode: 'Cheque' }), { acct: 'A-BANK', mode: 'Cheque' });
 });

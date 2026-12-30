@@ -3,7 +3,7 @@ import { attendanceOf } from './attendance.js';
 import { CAPITAL_KINDS } from './capital.js';
 import { stateOn } from './asof.js';
 import { createEngine } from './engine.js';
-import { TODAY, addDays, fmtDate } from './format.js';
+import { TODAY, fmtDate } from './format.js';
 import { MOVE_TYPES } from './moves.js';
 import { periodName, periodRange } from './periods.js';
 
@@ -68,7 +68,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
         ['Salaries and advances paid', r2(-pl.sal)],
         ...(pl.oinc ? [['Other income (bank interest …)', r2(pl.oinc)]] : []),
         ['Profit after expenses', r2(pl.final)],
-        ...(m ? [...m.investors.map((r) => [`Share of ${r.p.name} (outside investor)`, r2(-r.share)]), ['Profit for partners', r2(m.partnersProfit)], ...m.partners.map((r) => [`${r.p.name} ${r.pct}%`, r2(r.share)])] : []),
+        ...(m ? [...m.investors.filter((r) => r.share).map((r) => [`Share of ${r.p.name} (outside investor)`, r2(-r.share)]), ['Profit for partners', r2(m.partnersProfit)], ...m.partners.map((r) => [`${r.p.name} ${r.pct}%`, r2(r.share)])] : []),
         ['GST on the margin of these sales, still inside the profit', r2(pl.marginGst)],
       ];
       return { head: ['Line', 'Amount'], rows, right: [1], strong: ['Profit from sales', 'Profit after expenses', 'Profit for partners'] };
@@ -152,25 +152,11 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
       return { head: ['Entry', 'Date', 'Name', 'What', 'Remark', 'Plus', 'Minus'], rows, right: [5, 6], foot: [`${rows.length} entries`, '', '', '', '', r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6]))] };
     },
     cash() {
-      const day = addDays(from, -1);
-      const rows = [];
-      let [o, i, u] = [0, 0, 0];
-      c.money().accounts.forEach((a) => {
-        const st = c.accountStatement(a.id, from, to);
-        const before = c.accountStatement(a.id, '', day).closing;
-        // the opening balance of the books is written on the first day: it is no money of the month
-        const list = st.rows.filter((r) => r.src !== 'Opening');
-        const open = before + sum(st.rows.filter((r) => r.src === 'Opening'), (r) => r.inn - r.out);
-        const [inn, out] = [sum(list, (r) => r.inn), sum(list, (r) => r.out)];
-        o += open;
-        i += inn;
-        u += out;
-        rows.push([a.label, '', 'Opening', '', '', '', r2(open)]);
-        let bal = open;
-        list.forEach((r) => rows.push([a.label, r.date, r.desc, r.ref || '', r.inn ? r2(r.inn) : '', r.out ? r2(r.out) : '', r2((bal += r.inn - r.out))]));
-        rows.push([`Closing ${a.label}`, '', '', '', r2(inn), r2(out), r2(open + inn - out)]);
-      });
-      return { head: ['Account', 'Date', 'What', 'No.', 'In', 'Out', 'Balance'], rows, right: [4, 5, 6], strong: rows.filter((r) => String(r[0]).startsWith('Closing ')).map((r) => r[0]), foot: [`All accounts: opening ${r2(o)}`, '', '', '', r2(i), r2(u), r2(o + i - u)] };
+      const st = c.accountStatement('', from, to);
+      const rows = [['', '', 'Opening', '', '', '', r2(st.opening)], ...st.rows.map((r) => [r.date, r.acct, r.desc, r.ref || '', r.inn ? r2(r.inn) : '', r.out ? r2(r.out) : '', r2(r.bal)])];
+      const by = c.moneyBy(from, to).filter((x) => x.n);
+      rows.push(...by.map((x) => [`Paid by ${x.how}`, '', `${x.n} entries`, '', r2(x.inn), r2(x.out), '']));
+      return { sub: 'One balance for cash and bank together. “How” only says how it was paid', head: ['Date', 'How', 'What', 'No.', 'In', 'Out', 'Money'], rows, right: [4, 5, 6], strong: by.map((x) => `Paid by ${x.how}`), foot: ['Total', '', '', '', r2(st.inn), r2(st.out), r2(st.closing)] };
     },
     gst() {
       const list = c.sales().filter(inR).sort(byDate);

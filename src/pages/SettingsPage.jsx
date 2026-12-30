@@ -31,7 +31,8 @@ import { isAdmin } from '../lib/access.js';
 import { isLive } from '../lib/live.js';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
 import { StartRealCard } from '../components/realStart.jsx';
-import { MoneyAccountsCard } from '../components/money.jsx';
+import { BankNoteCard, MoneyPoolCard } from '../components/money.jsx';
+import { BrandCodesCard } from '../components/sku.jsx';
 import { ResetDemoCard } from '../components/remove.jsx';
 import { StorageCard } from '../components/storage.jsx';
 import { AiCard } from '../components/ai.jsx';
@@ -98,7 +99,8 @@ export function SettingsPage() {
     { id: 'attendance', label: 'Staff & leave', cards: [<OfficeTimesCard key="office" />, <HolidayCard key="hol" />, <VisibilityCard key="see" />] },
     { id: 'smart', label: 'AI & WhatsApp', wide: true, show: admin, cards: [<AssistantsCard key="chat" />, <AiCard key="ai2" />, <WhatsAppCard key="wa" />] },
     { id: 'mails', label: 'E-mails', wide: true, show: user.role === 'owner', cards: [<MailsCard key="mails" />, <MailLogCard key="maillog" />] },
-    { id: 'accounts', label: 'Money accounts', wide: true, cards: [<MoneyAccountsCard key="money" />] },
+    { id: 'sku', label: 'SKU', wide: true, cards: [<BrandCodesCard key="sku" />] },
+    { id: 'money', label: 'Money', wide: true, cards: [<MoneyPoolCard key="money" />, <BankNoteCard key="note" />] },
     { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
     { id: 'company', label: 'Company', cards: [
         <Card key="company" title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
@@ -168,14 +170,14 @@ export function SettingsPage() {
                 </Field>
                 {l('payrollFrom', 'Live payroll starts in', 'Earlier months are added from Excel (Payroll)', 'month')}
               </div>
-              {l('openingDate', 'Books start on', 'Opening balances are entered in Money accounts above', 'date')}
+              {l('openingDate', 'Books start on', 'What was there on that day is entered under Money above', 'date')}
             </div>
           </Card>,
     ] },
     { id: 'limits', label: 'Reminders', wide: true, cards: [
           <Card key="alerts" title="When to remind" icon={BellRingIcon}>
             <div className="grid grid-cols-2 gap-3">
-              {l('minCash', 'Low cash below ₹', '', 'number')}
+              {l('minCash', 'Tell me when Money now is below ₹', '', 'number')}
               {l('stockDays', 'In stock longer than (days)', '', 'number')}
               {l('pendDays', 'At dealer, price pending > days', '', 'number')}
               {l('recvDays', 'Paid, not received > days', '', 'number')}

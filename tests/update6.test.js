@@ -27,7 +27,7 @@ const PW = 'Strong#Pass1';
 const hawas = { id: 'USR1', name: 'Hawas', role: 'owner', active: true };
 const rifan = { id: 'USR2', name: 'Rifan', role: 'admin', active: true };
 let n = 0;
-const line = (x = {}) => ({ cat: 'AC', brand: 'Daikin', model: '1.5 ton', serial: `SX${++n}`, cond: 'Used', price: 20000, ...x });
+const line = (x = {}) => ({ cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star', serial: `SX${++n}`, cond: 'Used', price: 20000, ...x });
 const buy = (s, more = {}, lines = [line()]) => A.createPurchase(s, { date: TODAY, staff: 'S1', goods: 'received', byAdmin: true, seller: { name: 'Raju', phone: '9847000001' }, lines, payNow: 0, ...more }, 'USR1');
 const book = () => createEmptyData({ company: 'TEST TRADERS', gstin: '32ABCDE1234F1Z5', state: 'Kerala', openingDate: addDays(TODAY, -20) }, { name: 'Hawas', username: 'hawas', email: 'owner@example.com', pass: 'x' });
 const P = (s, id) => s.purchases.find((p) => p.id === id);
@@ -95,26 +95,23 @@ test('9.4: temporary serials are TMP-26-…, the old ones are renamed once and f
 });
 
 // ---- Part 12 ---------------------------------------------------------------------------------------------------------
-test('12: the balance day by day at 10, 12, 16 and 18 %; paying profit is an expense and leaves the capital alone', () => {
+test('12: “Pay profit” and “Pay commission” are typed by the owner: an expense with the name, the capital stays', () => {
   const s = book();
   const id = A.savePerson(s, { name: 'Test Investor', kind: 'investor', group: 'investor', email: 'inv@example.com' });
-  const start = addDays(TODAY, -10);
-  A.addCapitalEntry(s, { who: id, kind: 'introduced', amount: 100000, date: start, mode: 'Cash' });
+  A.addCapitalEntry(s, { who: id, kind: 'introduced', amount: 100000, date: addDays(TODAY, -10), mode: 'Cash' });
   A.addCapitalEntry(s, { who: id, kind: 'withdrawn', amount: 40000, date: addDays(TODAY, -5), mode: 'Cash' });
   let c = createEngine(s);
-  const bd = c.balanceDays(id, addDays(TODAY, -12), addDays(TODAY, -1));
-  // 2 days nothing, 5 days one lakh, 5 days sixty thousand
-  assert.deepEqual([bd.days, bd.total, bd.steps.map((x) => [x.days, x.balance]), bd.since], [12, 800000, [[2, 0], [5, 100000], [5, 60000]], start]);
-  assert.deepEqual([10, 12, 16, 18].map((r) => Math.round(c.earnsAt(bd, r) * 100) / 100), [219.18, 263.01, 350.68, 394.52]);
-  const before = { cash: c.accountBalances().Cash, profit: c.totalProfit().profit, put: c.putIn(), bal: c.capBalance(id) };
+  assert.equal(c.balanceDays, undefined, 'nothing is worked out in percent');
+  const before = { cash: c.money().total, profit: c.totalProfit().profit, put: c.putIn(), bal: c.capBalance(id) };
   assert.throws(() => A.payInvestor(s, { who: id, amount: 0 }), /Type the amount/);
   assert.throws(() => A.addExpense(s, { date: TODAY, cat: 'Investor profit', amount: 5, mode: 'Cash' }), /choose the investor/);
-  A.payInvestor(s, { who: id, amount: 500, mode: 'Cash', span: { from: start, to: TODAY } });
-  A.payInvestor(s, { who: id, cat: 'Commission', amount: 70, mode: 'Cash' });
+  assert.throws(() => A.payInvestor(s, { who: id, cat: 'Office', amount: 5 }), /Profit or commission/);
+  A.payInvestor(s, { who: id, amount: 500, mode: 'Cash', remark: 'December' });
+  A.payInvestor(s, { who: id, cat: 'Investor commission', amount: 70, mode: 'Cash' });
   c = createEngine(s);
   const x = s.expenses[0];
   assert.deepEqual([x.cat, x.desc, x.who, x.status], ['Investor profit', 'Investor profit · Test Investor', id, 'ok']);
-  assert.equal(c.accountBalances().Cash, before.cash - 570, 'Money now goes down');
+  assert.equal(c.money().total, before.cash - 570, 'Money now goes down');
   assert.equal(c.totalProfit().profit, before.profit - 570, 'a cost of the business');
   assert.deepEqual([c.putIn(), c.capBalance(id)], [before.put, before.bal], 'his money stays as it is');
   assert.equal(c.totalProfit().difference, 0, 'both ways the same');
@@ -138,7 +135,7 @@ test('12.5: only the owner sees partners and investors; the sums of an admin and
     assert.equal(canAdd(u, 'investors'), false, role);
     if (!['admin', 'accountant'].includes(role)) continue;
     const c = createEngine(got);
-    assert.deepEqual([c.totalProfit().profit, c.totalProfit().difference, c.putIn(), c.accountBalances().Cash], [full.totalProfit().profit, 0, full.putIn(), full.accountBalances().Cash], role);
+    assert.deepEqual([c.totalProfit().profit, c.totalProfit().difference, c.putIn(), c.money().total], [full.totalProfit().profit, 0, full.putIn(), full.money().total], role);
     assert.equal(P(got, pb).fund, undefined);
   }
   assert.ok(can(hawas, 'investors') && canAdd(hawas, 'investors'));
@@ -263,7 +260,7 @@ test('API 10.1: nobody but the owner deletes or cancels, by no way', async () =>
   assert.equal((await data()).purchases.length, 0);
   const [row] = await rowsOf('Purchases');
   assert.deepEqual([row.What, row.Who, row['Asked by'], row.Reason, row.Number, row.Name, row.Amount, row['Entered by']], ['Deleted', 'Hawas', 'Asha', 'Wrong entry', 'MX-1', 'Raju', 20000, 'Hawas']);
-  assert.match(row.Items, /Daikin 1.5 ton · SX\d+ · Used/);
+  assert.match(row.Items, /Daikin 1.5 ton 3 star · SX\d+ · Used/);
   assert.match(row.Payments, /PM\/.*5,000/);
   assert.match(row['All details'], /remark: With remote/);
   assert.ok(JSON.parse(row['Full copy']).some((r) => r.collection === 'pay' && r.record.amount === 5000), 'everything needed to put it back');
@@ -343,7 +340,7 @@ test('API 11 and 12: the investor gets an e-mail for money in, money out, profit
   await save(tok.hawas, (s) => A.addCapitalEntry(s, { who, kind: 'introduced', amount: 50000, date: TODAY, mode: 'Cash' }));
   await save(tok.hawas, (s) => A.addCapitalEntry(s, { who, kind: 'withdrawn', amount: 10000, date: TODAY, mode: 'Cash' }));
   await save(tok.hawas, (s) => A.payInvestor(s, { who, amount: 640, mode: 'Cash' }));
-  await save(tok.hawas, (s) => A.payInvestor(s, { who, cat: 'Commission', amount: 75, mode: 'Cash' }));
+  await save(tok.hawas, (s) => A.payInvestor(s, { who, cat: 'Investor commission', amount: 75, mode: 'Cash' }));
   await save(tok.hawas, (s) => (A.addCapitalEntry(s, { who: partner, kind: 'introduced', amount: 9000, date: TODAY, mode: 'Cash' }), A.addCapitalEntry(s, { who: partner, kind: 'profit_paid', amount: 800, date: TODAY, mode: 'Cash' })));
   await waitFor(() => drive.mails.length >= at + 6);
   const got = drive.mails.slice(at);

@@ -1,14 +1,16 @@
 // The daily price list: the form for one item, "Add new item", the linked Google Sheet, and the parts other pages show.
 import { ExternalLinkIcon, FileSpreadsheetIcon, HistoryIcon, LinkIcon, RefreshCwIcon, UnlinkIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
+import { CATEGORIES, categoryOf } from '../lib/catalog.js';
 import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
-import { PRICE_LABELS, addPricedItem, priceDays, setPrice } from '../lib/prices.js';
+import { PRICE_LABELS, addPricedItem, priceDays, setActive, setPrice } from '../lib/prices.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
-import { Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, cx } from './ui.jsx';
+import { SkuField, skuState } from './sku.jsx';
+import { Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, Toggle, cx } from './ui.jsx';
 
 const FIELDS = ['min', 'max', 'wholesale', 'retail'];
+export const APPLE = ['iPhone', 'iPad', 'MacBook', 'Watch'];
 export const rateText = (r) => (r?.max > 0 ? (r.min > 0 && r.min !== r.max ? `${inr(r.min)} – ${inr(r.max)}` : inr(r.max)) : '');
 
 function PriceFields({ f, set, first }) {
@@ -31,13 +33,23 @@ function PriceFields({ f, set, first }) {
 export function PriceForm({ row, onClose, onNext }) {
   const { S, act, user } = useStore();
   const rec = (S.priceList || []).find((r) => r.id === row.rec?.id) || row.rec;
-  const [f, setF] = useState(() => ({ ...Object.fromEntries(FIELDS.map((k) => [k, row[k] ? String(row[k]) : ''])), note: rec?.notes || '' }));
+  const [f, setF] = useState(() => ({ ...Object.fromEntries(FIELDS.map((k) => [k, row[k] ? String(row[k]) : ''])), note: rec?.notes || '', active: !row.item.off }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const [past, setPast] = useState(false);
   const save = (next) => {
     const t = Object.fromEntries(FIELDS.map((k) => [k, f[k]]));
     const words = FIELDS.filter((k) => (+f[k] || 0) !== (row[k] || 0)).map((k) => `${PRICE_LABELS[k]} ${row[k] ? inr(row[k]) : 'none'} → ${+f[k] ? inr(+f[k]) : 'none'}`);
-    const ok = act((s) => setPrice(s, { item: row.id, ...t, note: f.note }, user.name), { action: 'Changed a price', ref: row.item.sku, detail: words.join(' · '), wholesale: true }, `${row.item.sku} saved`);
+    if (f.active === !!row.item.off) words.push(f.active ? 'active again' : 'not active any more');
+    const priced = rec || FIELDS.some((k) => +f[k] > 0);
+    const ok = act(
+      (s) => {
+        if (f.active === !!row.item.off) setActive(s, { item: row.id, active: f.active });
+        else if (!priced) throw new Error('Enter at least one price');
+        if (priced) setPrice(s, { item: row.id, ...t, note: f.note }, user.name);
+      },
+      { action: 'Changed a price', ref: row.item.sku, detail: words.join(' · '), prices: true },
+      `${row.item.sku} saved`
+    );
     if (ok) (next ? onNext : onClose)();
   };
   const days = priceDays(rec);
@@ -68,6 +80,7 @@ export function PriceForm({ row, onClose, onNext }) {
         <Field label="Note">
           <Input value={f.note} onChange={(e) => set({ note: e.target.value })} placeholder="Box and bill needed" />
         </Field>
+        <Toggle checked={f.active} onChange={(active) => set({ active })} label="Active" hint="Off: not offered on a new purchase, and staff do not see it in the price list. Stock and old bills stay" />
         <button type="submit" hidden />
         {days.length > 0 && (
           <div>
@@ -122,9 +135,7 @@ export function NewItemForm({ start = '', onClose, onDone }) {
   const owner = user.role === 'owner';
   const [f, setF] = useState(() => ({ cat: 'AC', brand: '', sku: '', min: '', max: '', wholesale: '', retail: '', ...fromText(S, start) }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
-  const auto = makeSku(f, S.settings.brandCodes);
-  const sku = f.sku || auto;
-  const twin = sku && findBySku(S.items, sku);
+  const { sku, twin, ok: skuOk } = skuState(S, f);
   const save = () => {
     let made = null;
     // on a bill it is used at once, so there is no "Undo" that would take it out of the bill again
@@ -133,7 +144,7 @@ export function NewItemForm({ start = '', onClose, onDone }) {
         const id = addPricedItem(s, { ...f, sku }, user.name);
         made = { ...s.items.find((i) => i.id === id) };
       },
-      { action: owner ? 'Added an item with prices' : 'Added a SKU', ref: sku, detail: `${f.brand} ${f.model}`, wholesale: owner },
+      { action: owner ? 'Added an item with prices' : 'Added a SKU', ref: sku, detail: `${f.brand} ${f.model}`, prices: owner },
       onDone ? `${sku} is added` : `${sku} is in the price list, in Items and on the purchase bill`,
       onDone ? { undo: false } : {}
     );
@@ -149,7 +160,7 @@ export function NewItemForm({ start = '', onClose, onDone }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!f.brand.trim() || !f.model.trim() || !!twin} onClick={save}>
+          <Button disabled={!f.brand.trim() || !f.model.trim() || !skuOk} onClick={save}>
             {onDone ? 'Save and use it' : 'Save'}
           </Button>
         </>
@@ -158,7 +169,7 @@ export function NewItemForm({ start = '', onClose, onDone }) {
       <div className="grid gap-3">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Category">
-            <Select value={f.cat} onChange={(e) => set({ cat: e.target.value, brand: e.target.value === 'iPhone' ? 'Apple' : f.brand })} options={CATEGORIES.map((c) => [c.key, c.label])} />
+            <Select value={f.cat} onChange={(e) => set({ cat: e.target.value, brand: APPLE.includes(e.target.value) ? 'Apple' : f.brand })} options={CATEGORIES.map((c) => [c.key, c.label])} />
           </Field>
           <Field label="Brand" required>
             <Input value={f.brand} onChange={(e) => set({ brand: e.target.value })} placeholder="Daikin" list="price-brands" />
@@ -168,12 +179,10 @@ export function NewItemForm({ start = '', onClose, onDone }) {
               ))}
             </datalist>
           </Field>
-          <Field label="Model" required>
+          <Field label="Model / spec" required className="col-span-2">
             <Input value={f.model} onChange={(e) => set({ model: e.target.value })} placeholder={categoryOf(f.cat).hint} />
           </Field>
-          <Field label="SKU (short code)" hint="Fills by itself" error={twin ? `Used by ${twin.brand} ${twin.model}${twin.deleted ? ' (deleted)' : ''}` : ''}>
-            <Input value={f.sku} onChange={(e) => set({ sku: e.target.value })} placeholder={auto} className="font-mono" />
-          </Field>
+          <SkuField t={f} onChange={(v) => set({ sku: v })} className="col-span-2" />
         </div>
         {twin && !twin.deleted && onDone && (
           <Button variant="soft" onClick={() => onDone(twin)}>

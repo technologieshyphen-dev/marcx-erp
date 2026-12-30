@@ -33,7 +33,7 @@ export function attachProfit(e, api) {
     const groups = api.capitalGroups();
     const A = api.putIn();
     const has = [
-      { id: 'money', label: 'Cash and bank', amount: p.cash + p.bank },
+      { id: 'money', label: 'Money now', amount: p.cash },
       { id: 'credit', label: 'Credit given, still to come back', amount: p.credit },
       { id: 'dealers', label: 'Dealers owe us', amount: p.receivables },
       { id: 'stock', label: 'Stock at purchase price', amount: p.stock },
@@ -270,6 +270,8 @@ export function attachProfit(e, api) {
     return done({ ...work, share: Math.max(0, Math.round(((m.net != null && m.part < 1 ? m.net * m.part : m.profit) * pct) / 100)), pct, how: `${pct}% ${rule}` });
   }
   const sharesOf = (who, period) => shareKeys(who, period).filter((k) => k.from <= NOW()).map((k) => shareOf(who, k.key));
+  /** Shares that were written or closed for an outside investor. Nothing is worked out for the others. */
+  const writtenShares = (who) => shareHistory(who).filter((x) => x.closed || (x.rec?.fixed ?? x.rec?.handPct ?? '') !== '');
   /** Everything one investor ever got or gets: newest first. */
   const shareHistory = (who) =>
     api
@@ -286,5 +288,5 @@ export function attachProfit(e, api) {
       .map(({ period, r }) => ({ period, closed: !!r.closed, ...(r.partners.find((x) => x.p.id === who) || { share: 0, pct: 0 }) }))
       .reverse();
 
-  return { totalProfit, marginGstDue, profitRows, staffProfit, targetOf, incentive, shareKeys, shareOf, sharesOf, shareHistory, fundedBy, fundPart, partnerShares, monthOfKey, previousPeriod: () => shiftPeriod(api.curPeriod(), -1), DAYS_ALL, signedCash };
+  return { totalProfit, marginGstDue, profitRows, staffProfit, targetOf, incentive, shareKeys, shareOf, sharesOf, shareHistory, writtenShares, fundedBy, fundPart, partnerShares, monthOfKey, previousPeriod: () => shiftPeriod(api.curPeriod(), -1), DAYS_ALL, signedCash };
 }

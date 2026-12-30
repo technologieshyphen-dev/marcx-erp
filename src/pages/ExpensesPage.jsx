@@ -32,7 +32,7 @@ import { useChange } from '../lib/useChange.js';
 import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
 import { FileButtons } from '../components/capture.jsx';
 import { EXPENSE_CATS } from '../lib/constants.js';
-import { PAID_TO_INVESTOR } from '../lib/mails.js';
+import { INVESTOR_CATS } from '../lib/mails.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
@@ -138,7 +138,7 @@ function ExpenseForm({ onClose, edit }) {
         )}
         <Field label="Category" className={cx(drawing && 'hidden')}>
           <div className="flex flex-wrap gap-1.5">
-            {EXPENSE_CATS.filter((e) => e !== 'Investor profit' || people.length || edit?.cat === e).map((e) => (
+            {EXPENSE_CATS.filter((e) => !INVESTOR_CATS.includes(e) || (people.length && !edit) || edit?.cat === e).map((e) => (
               <button
                 key={e}
                 type="button"
@@ -158,9 +158,9 @@ function ExpenseForm({ onClose, edit }) {
             ))}
           </div>
         </Field>
-        {!drawing && !edit && people.length > 0 && PAID_TO_INVESTOR[r.cat] && (
-          <Field label="Paid to (partner or investor)" required={r.cat === 'Investor profit'} hint="It shows in their history, and they get the e-mail">
-            <Select value={r.who || ''} onChange={(e) => s({ who: e.target.value })} options={[['', r.cat === 'Commission' ? 'Somebody else' : 'Choose…'], ...people.map((p) => [p.id, p.name])]} />
+        {!drawing && !edit && people.length > 0 && INVESTOR_CATS.includes(r.cat) && (
+          <Field label="Paid to (partner or investor)" required hint="It shows in their history, and they get the e-mail">
+            <Select value={r.who || ''} onChange={(e) => s({ who: e.target.value })} options={[['', 'Choose…'], ...people.map((p) => [p.id, p.name])]} />
           </Field>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -189,7 +189,7 @@ function ExpenseForm({ onClose, edit }) {
               placeholder={drawing ? 'e.g. Personal, house rent' : 'e.g. Office rent November'}
             />
           </Field>
-          <AccountField label="Paid from" use="expense" acct={r.acct} mode={r.mode} onChange={s} />
+          <AccountField label="Paid by" use="expense" acct={r.acct} mode={r.mode} onChange={s} />
           {/advance|salary/i.test(`${r.desc} ${r.remarks}`) && !drawing && (
             <div className="sm:col-span-2">
               <Callout tone="warn" title="Is it a salary advance?" action={<Button size="sm" onClick={() => (onClose(), nav('/payroll?new=1'))}>Open Payroll</Button>}>

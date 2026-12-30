@@ -46,7 +46,7 @@ export function BillsPage() {
   const rows = (tab === 'all' ? units : tab === 'pending' ? pendingHere : tab === 'sold' ? pendingSold : by(tab)).filter((u) => {
     const pb = c.P(u.pb);
     const ob = c.originalBill(u);
-    return textMatch(q, [u.serial, u.id, c.uname(u), pb?.id, c.billNo(u.pb), c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
+    return textMatch(q, [u.serial, u.id, c.uname(u), c.skuWords(u), pb?.id, c.billNo(u.pb), c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
   });
   const open = (S.followups || []).filter((f) => f.status === 'open' && f.kind === 'bill');
   const remind = (u) => {

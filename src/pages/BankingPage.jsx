@@ -2,71 +2,28 @@ import { ArrowDownLeftIcon, ArrowLeftRightIcon, ArrowUpRightIcon, FileTextIcon, 
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { MoneyTabs } from '../components/moneyTabs.jsx';
-import { AccountField, TransferSheet } from '../components/money.jsx';
-import { BankCheckPanel, entryPath } from '../components/bankcheck.jsx';
-import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, SearchInput, Segmented, Select, Sheet, Stat, cx } from '../components/ui.jsx';
-import { can, canAsk, isAdmin } from '../lib/access.js';
+import { HOW_ICON, TransferSheet } from '../components/money.jsx';
+import { BankCheckPanel, LabelSheet, entryPath } from '../components/bankcheck.jsx';
+import { Badge, Button, Callout, Card, DataTable, Hint, Input, PageHeader, SearchInput, Segmented, Select, Stat, cx } from '../components/ui.jsx';
+import { can, canAsk } from '../lib/access.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
-import { MONEY_RECORDS, accountLabel } from '../lib/money.js';
+import { HOW, MONEY_RECORDS } from '../lib/money.js';
 import { periodShort } from '../lib/periods.js';
 import { isDocNo } from '../lib/series.js';
 import { useRemove } from '../components/remove.jsx';
-import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { downloadPdf } from '../sync/client.js';
 
-const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Income: 'ok', Investor: 'brand', Partner: 'brand', Credit: 'accent', Payroll: 'muted', Opening: 'muted', Transfer: 'accent', Stock: 'warn' };
-
-/** Correct an entry that was booked to the wrong account. */
-function EntrySheet({ row, onClose }) {
-  const { user } = useStore();
-  const change = useChange();
-  const [to, setTo] = useState({ acct: '', mode: '' });
-  const [reason, setReason] = useState('');
-  const [kind, id] = row.k;
-  const send = () => {
-    const ok = change('moveEntry', { kind, id, acct: to.acct, reason }, { ref: row.ref || row.desc, summary: `${row.acct} → other account · ${inr(row.inn || row.out)}`, okMessage: 'Moved to the right account' });
-    if (ok) onClose();
-  };
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      title="Wrong account?"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-          <Button disabled={!to.acct || reason.trim().length < 4} onClick={send}>
-            {isAdmin(user) ? 'Move to this account' : 'Send for approval'}
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        <div className="rounded-xl bg-surface2 p-3 text-[13px]">
-          <b className="block">{row.desc}</b>
-          <span className="text-muted">
-            {fmtDate(row.date)} · {row.acct} · <b className={row.inn ? 'text-pos' : 'text-neg'}>{inr(row.inn || row.out)}</b> {row.inn ? 'in' : 'out'}
-          </span>
-        </div>
-        <AccountField label="The right account" use="fix" acct={to.acct} mode={to.mode} onChange={setTo} />
-        <Field label="Reason" required hint="Kept in the audit log">
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="It was paid from the bank" />
-        </Field>
-      </div>
-    </Sheet>
-  );
-}
+const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Income: 'ok', Investor: 'brand', Partner: 'brand', Credit: 'accent', Payroll: 'muted', Transfer: 'accent', Stock: 'warn' };
 
 const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 864e5).toISOString().slice(0, 10);
 export function BankingPage() {
   const { c, month, user, toast } = useStore();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
-  const acct = params.get('acct') || '';
+  const how = HOW.find((h) => h === params.get('how')) || '';
+  const [acct, setAcct] = useState('');
   const view = params.get('view') || 'book';
   const go = (p) => setParams((o) => { const n = new URLSearchParams(o); Object.entries(p).forEach(([k, v]) => (v ? n.set(k, v) : n.delete(k))); return n; });
   const [q, setQ] = useState('');
@@ -79,22 +36,22 @@ export function BankingPage() {
   const del = useRemove('transfers');
   const m = c.money();
   const [from, to] = span === 'month' ? [range.start, range.end] : span === 'dates' ? [dates.from, dates.to] : ['', '9999-12-31'];
-  const st = c.accountStatement(acct, from, to);
+  const st = c.accountStatement(how, from, to);
   const rows = st.rows.filter((r) => (!src || r.src === src) && textMatch(q, [r.desc, r.ref, c.billNo(r.ref), r.mode, r.src, r.utr, r.acct, String(r.inn || r.out)])).reverse();
-  const picked = m.accounts.find((a) => a.id === acct);
+  const by = c.moneyBy(from, to);
   const mayFix = can(user, 'banking', 'full') || canAsk(user, 'payments');
-  const sources = [...new Set(c.cashEntries().map((r) => r.src))];
-  const list = (type) => nav(`/today?${new URLSearchParams({ v: 'all', type, ...(acct ? { acct } : {}), ...(from ? { from } : {}), ...(to < TODAY ? { to } : {}) })}`);
+  const sources = [...new Set(c.cashEntries().map((r) => r.src))].filter((x) => x !== 'Opening');
+  const list = (type) => nav(`/today?${new URLSearchParams({ v: 'all', type, ...(how ? { how } : {}), ...(from ? { from } : {}), ...(to < TODAY ? { to } : {}) })}`);
   const canFix = (r) => mayFix && r.k && (r.k[0] === 'transfer' || MONEY_RECORDS[r.k[0]]);
   return (
     <>
       <PageHeader
         title="Cash & Bank"
-        sub="Every account with its running balance. Entries come by themselves from bills, receipts, expenses and salary."
+        sub="One balance for the business. Cash, bank and UPI only say how an entry was paid. Entries come by themselves from bills, receipts, expenses and salary."
         actions={
           <>
             {can(user, 'banking', 'full') && view !== 'check' && (
-              <Button icon={ArrowLeftRightIcon} onClick={() => setMoving(true)}>
+              <Button variant="secondary" icon={ArrowLeftRightIcon} onClick={() => setMoving(true)}>
                 Move money
               </Button>
             )}
@@ -105,30 +62,31 @@ export function BankingPage() {
         }
       />
       <MoneyTabs value="bank" />
-      <div className={cx('gap-3 sm:grid-cols-2 xl:grid-cols-4', view === 'check' ? 'hidden' : 'grid')} role="group" aria-label="Accounts">
-        {[{ id: '', label: 'All accounts', kind: 'all', balance: m.total }, ...m.accounts].map((a) => {
-          const bad = a.balance < -0.5;
-          const Icon = a.kind === 'cash' ? WalletIcon : LandmarkIcon;
-          return (
-            <button key={a.id || 'all'} type="button" aria-pressed={acct === a.id} onClick={() => go({ acct: a.id })} className={cx('flex min-h-16 items-center gap-3 rounded-2xl border bg-surface px-4 py-3 text-left shadow-card transition', acct === a.id ? 'border-brand ring-2 ring-brand/20' : 'border-line hover:border-brand/40')}>
-              <Icon className={cx('h-5 w-5 shrink-0', bad ? 'text-neg' : 'text-muted')} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] font-semibold text-muted">{a.label}</span>
-                <b className={cx('num block font-display text-[19px] leading-tight', bad && 'text-neg')}>{inr(a.balance)}</b>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      {m.below
-        .filter((a) => view !== 'check' && (!acct || a.id === acct))
-        .map((a) => (
-          <Callout key={a.id} tone="neg" title={`${a.label}: balance can't be negative`}>
-            {a.counted ? 'Look for a payment that was made from another account, press “Wrong account?” on it and choose the right one. Or a receipt is not entered yet.' : 'Opening balance missing or wrong account chosen. Enter what was in it on the first day: Settings → Money accounts.'}
-          </Callout>
-        ))}
+      {view !== 'check' && (
+        <section aria-label="Money now" className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+          <div className={cx('flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 py-4', m.below ? 'bg-neg text-white' : 'bg-brand text-brand-ink')}>
+            <span className="text-[12px] font-bold uppercase tracking-[.14em] opacity-85">Money now</span>
+            <b className="num font-display text-[30px] leading-none">{inr(m.total)}</b>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5 p-2.5" role="group" aria-label="Show only">
+            {['', ...HOW].map((h) => {
+              const Icon = h ? HOW_ICON[h] : WalletIcon;
+              return (
+                <button key={h || 'all'} type="button" aria-pressed={how === h} onClick={() => go({ how: h })} className={cx('flex min-h-11 items-center justify-center gap-1.5 rounded-xl border px-1 text-[13px] font-semibold transition', how === h ? 'border-brand bg-brand-soft text-brand' : 'border-line hover:border-brand/40')}>
+                  <Icon className="h-4 w-4 shrink-0" /> {h || 'All'}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      {m.below && view !== 'check' && (
+        <Callout tone="neg" title="Money now is below zero">
+          Probably money received is not entered yet, or a payment is entered twice. If the first day is wrong: Settings → Money.
+        </Callout>
+      )}
       {view === 'check' ? (
-        <BankCheckPanel acct={acct} onAcct={(id) => go({ acct: id })} />
+        <BankCheckPanel acct={acct} onAcct={setAcct} />
       ) : (
         <Card>
           <div className="flex flex-col gap-3">
@@ -140,31 +98,43 @@ export function BankingPage() {
                   <Input type="date" aria-label="To" className="w-[150px]" value={dates.to} min={dates.from} onChange={(e) => setDates({ ...dates, to: e.target.value })} />
                 </span>
               )}
-              <Button size="sm" variant="secondary" icon={FileTextIcon} className="ml-auto" onClick={() => downloadPdf('account', acct || 'all', span === 'all' ? {} : { from, to }).catch((e) => toast(e.message, 'neg'))}>
+              <Button size="sm" variant="secondary" icon={FileTextIcon} className="ml-auto" onClick={() => downloadPdf('account', how || 'all', span === 'all' ? {} : { from, to }).catch((e) => toast(e.message, 'neg'))}>
                 PDF statement
               </Button>
             </div>
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <Stat label={from ? `Opening · ${fmtDate(from)}` : 'Opening'} value={inr(st.opening)} icon={WalletIcon} tone="muted" onClick={() => nav(from ? `/today?${new URLSearchParams({ v: 'all', to: dayBefore(from), ...(acct ? { acct } : {}) })}` : '/sheet?t=opening')} />
-              <Stat label="Money in" value={inr(st.inn)} icon={ArrowDownLeftIcon} tone="ok" valueTone="text-pos" onClick={() => list('in')} />
-              <Stat label="Money out" value={inr(st.out)} icon={ArrowUpRightIcon} tone="warn" valueTone="text-neg" onClick={() => list('out')} />
-              <Stat label="Closing" value={inr(st.closing)} icon={LandmarkIcon} valueTone={st.closing < -0.5 ? 'text-neg' : ''} onClick={() => nav('/profit?t=total')} />
+            <div className={cx('grid grid-cols-2 gap-3', !how && 'lg:grid-cols-4')}>
+              {!how && <Stat label={from ? `Opening · ${fmtDate(from)}` : 'Opening'} value={inr(st.opening)} icon={WalletIcon} tone="muted" onClick={() => nav(from ? `/today?${new URLSearchParams({ v: 'all', to: dayBefore(from) })}` : '/sheet?t=opening')} />}
+              <Stat label={how ? `In by ${how}` : 'Money in'} value={inr(st.inn)} icon={ArrowDownLeftIcon} tone="ok" valueTone="text-pos" onClick={() => list('in')} />
+              <Stat label={how ? `Out by ${how}` : 'Money out'} value={inr(st.out)} icon={ArrowUpRightIcon} tone="warn" valueTone="text-neg" onClick={() => list('out')} />
+              {!how && <Stat label="Closing" value={inr(st.closing)} icon={LandmarkIcon} valueTone={st.closing < -0.5 ? 'text-neg' : ''} onClick={() => nav('/profit?t=total')} />}
             </div>
+            {!how && by.some((x) => x.n) && (
+              <dl className="grid gap-x-6 gap-y-1 rounded-2xl bg-surface2 px-4 py-3 text-[13px] sm:grid-cols-3">
+                {by.filter((x) => x.n).map((x) => (
+                  <div key={x.how} className="flex items-baseline justify-between gap-2">
+                    <dt className="text-muted">by {x.how}</dt>
+                    <dd className="num whitespace-nowrap">
+                      <b className="text-pos">+{inr(x.inn)}</b> <b className="ml-2 text-neg">−{inr(x.out)}</b>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             <div className="grid gap-2 sm:grid-cols-[1fr_200px]">
               <SearchInput value={q} onChange={setQ} placeholder="Search name, bill, UTR or amount" />
               <Select aria-label="Kind of entry" value={src} onChange={(e) => setSrc(e.target.value)} options={[['', 'All entries'], ...sources.map((x) => [x, x])]} />
             </div>
             <DataTable
-              exportName={picked ? `account-${accountLabel(picked)}` : 'cash-and-bank'}
+              exportName={how ? `money-${how.toLowerCase()}` : 'cash-and-bank'}
               exportRows={() => [
-                ['Date', 'Details', 'Kind', 'Reference', 'UTR', 'Account', 'How', 'In', 'Out', 'Balance'],
-                ['', 'Opening balance', '', '', '', '', '', '', '', st.opening],
-                ...st.rows.map((r) => [r.date, r.desc, r.src, c.billNo(r.ref), r.utr || '', r.acct, r.mode, r.inn || '', r.out || '', Math.round(r.bal * 100) / 100]),
+                ['Date', 'Details', 'Kind', 'Reference', 'UTR', 'How', 'In', 'Out', ...(how ? [] : ['Money now after it'])],
+                ...(how ? [] : [['', 'Opening balance', '', '', '', '', '', '', st.opening]]),
+                ...st.rows.map((r) => [r.date, r.desc, r.src, c.billNo(r.ref), r.utr || '', r.acct, r.inn || '', r.out || '', ...(how ? [] : [Math.round(r.bal * 100) / 100])]),
               ]}
               rows={rows}
-              rowKey={(r) => `${r.k?.join(':') || r.src}${r.desc}${r.acctId}${r.bal}${r.date}`}
+              rowKey={(r) => `${r.k?.join(':') || r.src}${r.desc}${r.acct}${r.bal}${r.date}`}
               dense
-              onRow={(r) => (r.k ? nav(entryPath({ ...r, key: r.rcpt ? `rcpt:${r.rcpt}` : '' })) : nav('/settings#money'))}
+              onRow={(r) => (r.k ? nav(entryPath({ ...r, key: r.rcpt ? `rcpt:${r.rcpt}` : '' })) : nav('/sheet?t=opening'))}
               empty="No entry for these dates"
               columns={[
                 { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
@@ -180,30 +150,30 @@ export function BankingPage() {
                   ),
                 },
                 { key: 'src', label: 'Kind', mobile: 'badge', render: (r) => <Badge tone={TONES[r.src]}>{r.src}</Badge> },
-                ...(acct ? [] : [{ key: 'acct', label: 'Account', mobile: 'sub', render: (r) => <span className="text-[12px] font-semibold text-muted">{r.acct}</span> }]),
+                ...(how ? [] : [{ key: 'acct', label: 'How', mobile: 'sub', render: (r) => <span className="text-[12px] font-semibold text-muted">{r.acct}</span> }]),
                 { key: 'in', label: 'In', num: true, mobile: 'none', render: (r) => (r.inn ? <span className="text-pos">{inr(r.inn)}</span> : '') },
                 { key: 'out', label: 'Out', num: true, mobile: 'none', render: (r) => (r.out ? <span className="text-neg">{inr(r.out)}</span> : '') },
                 { key: 'amt', label: 'Amount', mobile: 'amount', className: 'hidden', render: (r) => (r.inn ? <span className="text-pos">+{inr(r.inn)}</span> : <span className="text-neg">−{inr(r.out)}</span>) },
-                { key: 'bal', label: 'Balance', num: true, render: (r) => <b className={r.bal < -0.5 ? 'text-neg' : ''}>{inr(r.bal)}</b> },
+                ...(how ? [] : [{ key: 'bal', label: 'Money now', num: true, render: (r) => <b className={r.bal < -0.5 ? 'text-neg' : ''}>{inr(r.bal)}</b> }]),
                 {
                   key: 'fix',
                   label: '',
                   render: (r) =>
                     canFix(r) && (
                       <Button size="sm" variant="ghost" icon={Undo2Icon} onClick={(e) => (e.stopPropagation(), r.k[0] === 'transfer' ? del.ask(r.k[1]) : setFix(r))}>
-                        {r.k[0] === 'transfer' ? del.word : 'Wrong account?'}
+                        {r.k[0] === 'transfer' ? del.word : 'Paid another way?'}
                       </Button>
                     ),
                 },
               ]}
             />
-            <Hint>Money moved between our own accounts is not income or expense. Credit given lowers cash but comes back, so it is not an expense either.</Hint>
+            <Hint>Cash put into the bank is not income or expense, Money now stays the same. Credit given lowers it but comes back, so it is not an expense either.</Hint>
           </div>
         </Card>
       )}
-      {moving && <TransferSheet from={picked?.id} onClose={() => setMoving(false)} />}
+      {moving && <TransferSheet onClose={() => setMoving(false)} />}
       {del.ui}
-      {fix && <EntrySheet row={fix} onClose={() => setFix(null)} />}
+      {fix && <LabelSheet entry={fix} onClose={() => setFix(null)} />}
     </>
   );
 }

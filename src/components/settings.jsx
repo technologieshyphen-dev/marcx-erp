@@ -463,22 +463,22 @@ export function VisibilityCard() {
 export function BottomPagesCard() {
   const { S, act } = useStore();
   const [list, setList] = useState(() => {
-    const l = S.settings.bottomNav?.length ? S.settings.bottomNav : BOTTOM_DEFAULT;
-    return [0, 1, 2, 3].map((i) => l[i] || BOTTOM_DEFAULT[i]);
+    const l = S.settings.bottomNav?.length === BOTTOM_DEFAULT.length ? S.settings.bottomNav : BOTTOM_DEFAULT;
+    return [...l];
   });
   const pages = NAV_FLAT.map((n) => [n.to, n.label]);
   const twice = new Set(list).size < list.length;
   return (
-    <Card title="Bottom bar on the phone" icon={SmartphoneIcon} sub="Four pages beside + and More">
+    <Card title="Bottom bar on the phone" icon={SmartphoneIcon} sub="Three pages, the + in the centre, two pages and More">
       <div className="grid gap-3">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {list.map((to, i) => (
-            <Field key={i} label={`Place ${i + 1}`}>
+            <Field key={i} label={i < 3 ? `Left ${i + 1}` : `Right ${i - 2}`}>
               <Select value={to} onChange={(e) => setList(list.map((x, n) => (n === i ? e.target.value : x)))} options={pages} />
             </Field>
           ))}
         </div>
-        {twice && <Hint>Choose four different pages.</Hint>}
+        {twice && <Hint>Choose five different pages.</Hint>}
         <Button
           className="justify-self-start"
           disabled={twice}
@@ -494,7 +494,7 @@ export function BottomPagesCard() {
         >
           Save
         </Button>
-        <Hint>A login that cannot open one of these pages sees the next page it can.</Hint>
+        <Hint>A login that cannot open one of these pages sees another page it can open, so the + stays in the centre.</Hint>
       </div>
     </Card>
   );

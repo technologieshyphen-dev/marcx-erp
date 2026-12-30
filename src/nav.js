@@ -325,18 +325,20 @@ export const NAV_FLAT = NAV.flatMap((e) =>
 );
 export const navFor = (e) => NAV_FLAT.find((t) => (t.to === '/' ? e === '/' : e === t.to || e.startsWith(`${t.to}/`)));
 
-/** Pages the owner can put on the bottom bar of the phone (Settings); the first four are used from the start. */
-export const BOTTOM_DEFAULT = ['/', '/stock', '/sales', '/banking'];
+/** Bottom bar of the phone: three places, the + exactly in the centre, two places and More. The owner can choose other pages (Settings). */
+export const BOTTOM_DEFAULT = ['/', '/purchases', '/stock', '/sales', '/banking'];
+/** What a login gets in the place of a page it cannot open, so that both sides of the + stay equal. */
+const BOTTOM_MORE = ['/attendance', '/today', '/prices', '/contacts', '/receipts', '/bills'];
 const BOTTOM_LABEL = { '/': 'Home', '/attendance': 'Check in', '/stock': 'Stock', '/banking': 'Money', '/today': 'Today', '/receipts': 'Receipts', '/dues': 'Dues', '/investors': 'Investors', '/staff-profit': 'Staff', '/customer-documents': 'Files', '/bills': 'Bills', '/hr': 'Leave' };
 export const bottomLabel = (n) => BOTTOM_LABEL[n.to] || n.label.split(' ')[0];
 export const bottomPages = (user, settings) => {
-  const wanted = settings?.bottomNav?.length ? settings.bottomNav : BOTTOM_DEFAULT;
   const open = (to) => NAV_FLAT.find((n) => n.to === to && can(user, n.area));
-  const own = user?.role === 'staff' ? ['/', '/attendance', '/purchases', '/prices'] : user?.role === 'investor' ? ['/', '/investors'] : wanted;
-  const list = [...new Set(own)].map(open).filter(Boolean);
-  // a page this login cannot open: the next one it can
-  for (const to of [...BOTTOM_DEFAULT, '/purchases', '/contacts']) if (list.length < Math.min(4, own.length) && open(to) && !list.some((n) => n.to === to)) list.push(open(to));
-  return list.slice(0, 4);
+  if (user?.role === 'investor') return ['/', '/investors'].map(open).filter(Boolean);
+  const chosen = settings?.bottomNav?.length === BOTTOM_DEFAULT.length ? settings.bottomNav : BOTTOM_DEFAULT;
+  const list = [...new Set(chosen)].map(open).filter(Boolean);
+  for (const to of [...BOTTOM_DEFAULT, ...BOTTOM_MORE]) if (list.length < BOTTOM_DEFAULT.length && open(to) && !list.some((n) => n.to === to)) list.push(open(to));
+  // with “More” on the right there must be an odd number of pages, or the + leaves the centre
+  return list.slice(0, list.length % 2 ? list.length : list.length - 1);
 };
 
 /** Where an alert is put right, for this user. '' when their role cannot open it. */

@@ -454,7 +454,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
               {o.paidOn && o.paidOn !== TODAY && <Hint className="mt-1">The dealer paid on {fmtDate(o.paidOn)}; it is noted on the receipt.</Hint>}
             </div>
           )}
-          <AccountField className="col-span-2" label="Received in" use="in" acct={o.acct} mode={o.mode} onChange={set} />
+          <AccountField className="col-span-2" label="Received by" use="in" acct={o.acct} mode={o.mode} onChange={set} />
           <Field label="App / bank" className="col-span-2">
             <Input value={o.app} onChange={(e) => set({ app: e.target.value })} placeholder="GPay" />
           </Field>
@@ -694,7 +694,7 @@ function FixRow({ row, onClose, onSave }) {
           )}
           <div className="col-span-2">{inp('utr', 'UTR / transaction ID', { className: 'font-mono' })}</div>
           <div className="col-span-2">{inp('payer', 'Paid by')}</div>
-          <AccountField className="col-span-2" label="Received in" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+          <AccountField className="col-span-2" label="Received by" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
           {row.contact && (
             <div className="col-span-2">
               <b className="mb-2 block text-[13.5px]">What is it for? · {c.C(row.contact).name}</b>
@@ -796,7 +796,7 @@ export function ReceiptDetail({ id, onClose }) {
           rows={[
             ['Amount', inr(r.amount), true],
             ...(r.paidOn ? [['Dealer paid on', fmtDate(r.paidOn)]] : []),
-            ['Received in', `${c.acctOf(r)} · ${r.mode}${r.app ? ` · ${r.app}` : ''}`],
+            ['Received by', `${c.acctOf(r)}${r.app ? ` · ${r.app}` : ''}`],
             ...(r.read ? [['Read from the screenshot', `${r.read.amount ? inr(r.read.amount) : 'amount not read'} (${r.read.conf?.amount || 0}% sure)${r.checkedBy ? ` · checked by ${r.checkedBy}` : ''}`]] : []),
             ['UTR / transaction ID', <span className="font-mono">{r.utr || '—'}</span>],
             ['Paid by', r.payer || (r.payers || []).map((p) => `${p.name} ${inr(p.amount)}`).join(', ') || '—'],

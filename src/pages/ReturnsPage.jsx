@@ -85,7 +85,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
             <Field label="Refund received">
               <Input type="number" inputMode="decimal" value={f.refund} placeholder={String(Math.round(over))} onChange={(e) => setF({ ...f, refund: e.target.value })} />
             </Field>
-            <AccountField label="Received in" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+            <AccountField label="Received by" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
           </div>
         )}
         <Field label="Reason">

@@ -44,7 +44,7 @@ function CreditForm({ edit, onClose }) {
           </Field>
           <EntryDate value={f.date} edit={!!edit} onChange={(date) => setF({ ...f, date })} />
         </div>
-        <AccountField label="Given from" use="out" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+        <AccountField label="Given by" use="out" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
         <Field label="Note">
           <Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Room advance, personal …" />
         </Field>
@@ -86,7 +86,7 @@ function ReturnForm({ credit, onClose }) {
           </Field>
           <EntryDate label="Date" value={f.date} min={credit.date} onChange={(date) => setF({ ...f, date })} />
         </div>
-        <AccountField label="Received in" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+        <AccountField label="Received by" use="in" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
         <Field label="Remarks">
           <Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="How or why" />
         </Field>

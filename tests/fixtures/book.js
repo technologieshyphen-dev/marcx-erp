@@ -38,7 +38,7 @@ export function decemberBook(plan) {
   let serial = 0;
   const day = (n) => `2026-12-${String(6 + (n % 21)).padStart(2, '0')}`;
   const buy = (staff, price, date) =>
-    createPurchase(S, { date, staff, seller: { name: `Seller ${++i}`, phone: phone(100 + i) }, goods: 'received', byAdmin: true, payNow: price, ...via, lines: [{ cat: 'TV', brand: 'Sony', model: `Bravia ${i}`, serial: `SN${++serial}`, cond: 'Used', price }] }, 'Hawas');
+    createPurchase(S, { date, staff, seller: { name: `Seller ${++i}`, phone: phone(100 + i) }, goods: 'received', byAdmin: true, payNow: price, ...via, lines: [{ cat: 'TV', brand: 'Sony', model: `43 inch B${i}`, serial: `SN${++serial}`, cond: 'Used', price }] }, 'Hawas');
   const stockPrice = (last) => {
     const p = last ? left : each;
     left -= p;

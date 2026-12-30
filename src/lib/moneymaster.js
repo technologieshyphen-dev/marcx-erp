@@ -10,7 +10,8 @@
 import { addAdvance, addExpense, createPurchase, createSale, deliverSale, addCredit, addCreditReturn, recordDealerReceipt, recordPayment } from './actions.js';
 import { TODAY, fmtDate, inr, nextDocNo } from './format.js';
 import { createEngine } from './engine.js';
-import { findBySku } from './catalog.js';
+import { findBySku, findItem, makeSku } from './sku.js';
+import { categoryOf } from './catalog.js';
 import { payVia } from './money.js';
 import { applyOpening, contactOf, nameKey, personOf } from './opening.js';
 
@@ -372,8 +373,14 @@ export function applyMaster(e, model, { start = e.settings.openingDate, acct = '
     if (!it) {
       const name = text(p.product || sku);
       const guess = itemWords(name);
-      it = { id: uid('IT'), sku, cat: guess.cat, brand: guess.brand, model: guess.model, hsn: guess.hsn, gst: 18, buy: 0, sell: 0, legacy: true };
-      e.items.push(it);
+      // the new SKU when brand and model are clear; the code of the sheet stays with the item, so the next sheet finds it
+      const fresh = makeSku(guess, e.settings.brandCodes);
+      it = fresh && findItem(e.items, { sku: fresh }, e.settings.brandCodes);
+      if (it) it.codes = [...(it.codes || []), sku];
+      else {
+        it = { id: uid('IT'), sku: fresh || sku, ...(fresh ? { codes: [sku] } : {}), cat: guess.cat, brand: guess.brand, model: guess.model, hsn: guess.hsn, gst: 18, buy: 0, sell: 0, legacy: !fresh };
+        e.items.push(it);
+      }
     }
     return it.id;
   };
@@ -536,10 +543,10 @@ const BRAND_NAME = { blustar: 'Blue Star', bluestar: 'Blue Star', 'blue star': '
 function itemWords(name) {
   const t = name.toLowerCase();
   const b = BRANDS.find((x) => new RegExp(`(^|[^a-z])${x}`).test(t)) || '';
-  const cat = /iphone/.test(t) ? 'iPhone' : /macbook|laptop|^mac/.test(t) ? 'Laptop' : /\btv\b|bravia|inch|qled/.test(t) ? 'TV' : /fridge|\bltr\b|refrigerator/.test(t) ? 'Fridge' : /washing/.test(t) ? 'WM' : /\bton\b|\bstar\b|\bac\b/.test(t) ? 'AC' : 'Android';
+  const cat = /iphone/.test(t) ? 'iPhone' : /ipad/.test(t) ? 'iPad' : /macbook|^mac/.test(t) ? 'MacBook' : /laptop/.test(t) ? 'Laptop' : /\bwatch\b/.test(t) ? 'Watch' : /\btv\b|bravia|inch|qled/.test(t) ? 'TV' : /fridge|\bltr\b|refrigerator/.test(t) ? 'Fridge' : /washing/.test(t) ? 'WM' : /\bton\b|\bstar\b|\bac\b/.test(t) ? 'AC' : 'Android';
   const brand = BRAND_NAME[b] || title(b) || title(name.split(' ')[0]);
   const model = ['iphone', 'ipad', 'macbook', 'mac'].includes(b) ? name : text(name.replace(new RegExp(b || '^\\S+', 'i'), ' ')) || name;
-  return { cat, brand, model, hsn: { AC: '8415', TV: '8528', Fridge: '8418', WM: '8450', iPhone: '8517', Android: '8517', Laptop: '8471' }[cat] };
+  return { cat, brand, model, hsn: categoryOf(cat).hsn };
 }
 
 // ---------- the check -------------------------------------------------------------------------

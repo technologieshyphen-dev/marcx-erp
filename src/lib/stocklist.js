@@ -1,6 +1,7 @@
 // The items (SKUs) with what is in stock of them: for the SKU search box on the bills and for the Stock room list.
 import { CATEGORIES, categoryOf } from './catalog.js';
 import { tempName } from './series.js';
+import { codesOf } from './sku.js';
 
 /** Still ours and on hand (also when a dealer has it on approval). */
 export const HERE = ['in_stock', 'at_dealer'];
@@ -33,10 +34,10 @@ export function skuRows(S) {
   const here = new Map();
   for (const u of S.units || []) if (HERE.includes(u.status)) here.set(u.item, [...(here.get(u.item) || []), u]);
   return (S.items || [])
-    .filter((i) => !i.deleted)
+    .filter((i) => !i.deleted && !i.off)
     .map((item) => {
       const units = here.get(item.id) || [];
-      return { id: item.id, item, sku: item.sku || '', name: nameOf(item), cat: categoryOf(item.cat).label, stock: units.length, conds: condText(units), units };
+      return { id: item.id, item, sku: item.sku || '', old: item.codes || [], name: nameOf(item), cat: categoryOf(item.cat).label, stock: units.length, conds: condText(units), units };
     });
 }
 
@@ -67,8 +68,8 @@ export function searchSkus(rows, q, recent = []) {
     return { last, rows: rows.filter((r) => !last.includes(r)).sort((a, b) => (b.stock > 0) - (a.stock > 0) || catRank(a.item.cat) - catRank(b.item.cat) || a.sku.localeCompare(b.sku, undefined, { numeric: true })) };
   }
   const c = compact(t);
-  const rank = (r) => (compact(r.sku) === c ? 0 : compact(r.sku).startsWith(c) ? 1 : compact(r.sku).includes(c) ? 2 : `${r.name} `.toLowerCase().includes(`${t.toLowerCase()} `) ? 3 : 4);
-  return { last: [], rows: rows.filter((r) => wordsIn(t, `${r.sku} ${r.name} ${r.cat}`)).sort((a, b) => rank(a) - rank(b) || place(a) - place(b) || b.stock - a.stock || a.sku.localeCompare(b.sku, undefined, { numeric: true })) };
+  const rank = (r) => ([r.sku, ...(r.old || [])].some((x) => compact(x) === c) ? 0 : compact(r.sku).startsWith(c) ? 1 : compact(r.sku).includes(c) ? 2 : `${r.name} `.toLowerCase().includes(`${t.toLowerCase()} `) ? 3 : 4);
+  return { last: [], rows: rows.filter((r) => wordsIn(t, `${r.sku} ${r.name} ${r.cat} ${(r.old || []).join(' ')}`)).sort((a, b) => rank(a) - rank(b) || place(a) - place(b) || b.stock - a.stock || a.sku.localeCompare(b.sku, undefined, { numeric: true })) };
 }
 
 /** Units put together by SKU: [{ key, item, sku, name, cat, units, conds }], in the order of the item list. */
@@ -82,7 +83,7 @@ export function groupBySku(S, units) {
     groups.get(key).units.push(u);
   }
   return [...groups.values()]
-    .map((g) => ({ ...g, sku: g.item.sku || '', name: nameOf(g.item) || nameOf(g.units[0]), cat: categoryOf(g.item.cat).label, conds: condText(g.units) }))
+    .map((g) => ({ ...g, sku: g.item.sku || '', words: codesOf(g.item).join(' '), name: nameOf(g.item) || nameOf(g.units[0]), cat: categoryOf(g.item.cat).label, conds: condText(g.units) }))
     .sort((a, b) => catRank(a.item.cat) - catRank(b.item.cat) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 /** "12 days", or "3–40 days" for several units. */

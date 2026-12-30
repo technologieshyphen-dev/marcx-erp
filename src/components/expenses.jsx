@@ -40,7 +40,7 @@ export function ToDrawing({ x, onClose }) {
         <Field label="Reason" required hint="Kept in the log">
           <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="It was personal, not for the office" />
         </Field>
-        <Hint>The profit of that month goes up by {inr(x.amount)}, and the partner’s money goes down by the same amount. Cash and bank stay the same.</Hint>
+        <Hint>The profit of that month goes up by {inr(x.amount)}, and the partner’s money goes down by the same amount. Money now stays the same.</Hint>
       </div>
     </Sheet>
   );
@@ -81,7 +81,7 @@ export function MoveAdvances({ onClose }) {
       open
       onClose={onClose}
       title="Move salary advances into Payroll"
-      sub="One time. Same amount, date and account, so cash and bank do not change."
+      sub="One time. Same amount and date, so Money now does not change."
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -128,7 +128,7 @@ export function MoveAdvances({ onClose }) {
               </p>
             ))}
             <p>
-              Cash and bank: {inr(after.cash[1])}, {Math.abs(after.cash[0] - after.cash[1]) < 1 ? 'no change' : <b className="text-neg">was {inr(after.cash[0])}</b>}
+              Money now: {inr(after.cash[1])}, {Math.abs(after.cash[0] - after.cash[1]) < 1 ? 'no change' : <b className="text-neg">was {inr(after.cash[0])}</b>}
             </p>
           </div>
         )}

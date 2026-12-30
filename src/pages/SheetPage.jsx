@@ -1,16 +1,14 @@
 // "Sheet & opening": the company's Money Master sheet beside this system, and the position on the first day.
 //   Check     – read the sheet (link or file), bring in what is new, compare every total and every row
-//   Opening   – cash, banks, investments, credit, dealers' and customers' old balances, typed or from Excel
-//   Real money – what is really in each account today, so that the one total of the sheet is shared out
+//   Opening   – money (cash and bank together), investments, credit, dealers' and customers' old balances, typed or from Excel
 import { ArrowDownToLineIcon, CheckCircle2Icon, CheckIcon, FileSpreadsheetIcon, LinkIcon, PlusIcon, RefreshCwIcon, ScaleIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { EmailCode, ResetDemoCard } from '../components/remove.jsx';
-import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, Select, Sheet, Tabs, cx } from '../components/ui.jsx';
-import { addTransfer } from '../lib/actions.js';
+import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, PageHeader, Segmented, Sheet, Tabs, cx } from '../components/ui.jsx';
 import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { applyMaster, compareMaster, lookAt, newRows, openingOf, readMaster, readTabs, sheetAccount } from '../lib/moneymaster.js';
-import { accountLabel, openAccounts } from '../lib/money.js';
+import { HOW, accountForMode, poolOpening } from '../lib/money.js';
 import { OPEN_TYPES, applyOpening, checkOpening, openType, openingRows, openingTotals } from '../lib/opening.js';
 import { useOpenRef } from '../lib/openref.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
@@ -149,7 +147,7 @@ function BringIn({ model, start, late, onDone }) {
   const n = useMemo(() => newRows(model, S, start), [model, S, start]);
   const o = useMemo(() => openingOf(model, start), [model, start]);
   const look = useMemo(() => lookAt(model, start), [model, start]);
-  const [acct, setAcct] = useState('');
+  const [how, setHow] = useState('Bank');
   const [out, setOut] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const filled = first && ENTRIES.some((k) => (S[k] || []).length);
@@ -165,7 +163,7 @@ function BringIn({ model, start, late, onDone }) {
     setBusy(true);
     let done;
     const skip = n.expenses.filter((x) => out.has(x.key)).map((x) => ({ key: x.key, text: `${x.cat} · ${x.desc}`, amount: x.amount }));
-    const ok = act((s) => void (done = applyMaster(s, model, { start, acct, skip }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { undo: false });
+    const ok = act((s) => void (done = applyMaster(s, model, { start, acct: how === 'Bank' ? '' : accountForMode(s, how)?.id, skip }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { undo: false });
     if (ok) {
       const saved = await saveNow();
       setOut(new Set());
@@ -208,8 +206,8 @@ function BringIn({ model, start, late, onDone }) {
           </Callout>
         )}
         {!first && (
-          <Field label="Money account of these entries" hint="Choose the account this money really went through. One total for all of them.">
-            <Select value={acct || sheetAccount(S).id} onChange={(e) => setAcct(e.target.value)} options={openAccounts(S).map((a) => [a.id, accountLabel(a)])} />
+          <Field label="How were these paid?" hint="One answer for all of them. It is only a label, Money now is the same">
+            <Segmented value={how} onChange={setHow} options={HOW.map((h) => [h, h])} />
           </Field>
         )}
         <Button icon={ArrowDownToLineIcon} disabled={busy} onClick={go} className="sm:w-fit">
@@ -361,7 +359,7 @@ function OpeningTab() {
   const { S, act, user, toast } = useStore();
   const saved = useMemo(() => openingRows(S).map((r) => ({ ...r, key: r.id, amount: r.amount === '' ? '' : String(r.amount) })), [S]);
   const [rows, setRows] = useState(null);
-  const [date, setDate] = useState(S.accounts?.find((a) => a.counted && !a.closed)?.openingDate || S.settings.openingDate);
+  const [date, setDate] = useState(poolOpening(S).date);
   const list = rows || saved;
   const checked = checkOpening(list.filter((r) => String(r.name).trim() || String(r.amount).trim()));
   const bad = Object.fromEntries(checked.map((r) => [r.key, r.bad]));
@@ -371,7 +369,7 @@ function OpeningTab() {
   const template = () =>
     downloadXlsx('marcx-opening-template', [
       { name: 'Opening', rows: [['Type', 'Name', 'Amount', 'Phone', 'Note'], ...list.filter((r) => r.name).map((r) => [OPEN_TYPES[r.type], r.name, r.amount === '' ? '' : Number(r.amount), r.phone, r.note])] },
-      { name: 'How to fill', rows: [['Type', 'What it means'], ['Cash in hand', 'Money in the cash box on that morning'], ['Bank account', 'Balance of each bank on that morning, one line for each'], ['Investment (partner / investor)', 'What each person has in the company: given minus taken back'], ['Credit given (kadam)', 'Money lent that will come back'], ['Dealer owes us', 'What each dealer still has to give for old sales'], ['We owe (customer / seller)', 'What we still have to give for old purchases']] },
+      { name: 'How to fill', rows: [['Type', 'What it means'], ['Money (cash and bank together)', 'All the money of that morning, the cash box and the banks in one amount'], ['Investment (partner / investor)', 'What each person has in the company: given minus taken back'], ['Credit given (kadam)', 'Money lent that will come back'], ['Dealer owes us', 'What each dealer still has to give for old sales'], ['We owe (customer / seller)', 'What we still have to give for old purchases']] },
     ]).catch((e) => toast(e.message, 'neg'));
   const upload = async (file) => {
     try {
@@ -401,7 +399,7 @@ function OpeningTab() {
           </Callout>
         )
       )}
-      <Card title="What there was on the first day" sub="Cash, banks, investments, credit and old balances. Stock is entered as purchases." icon={ScaleIcon}>
+      <Card title="What there was on the first day" sub="Money, investments, credit and old balances. Stock is entered as purchases." icon={ScaleIcon}>
         <div className="mb-4 grid items-end gap-3 sm:grid-cols-[180px_auto_auto_1fr]">
           <Field label="Balances of the morning of" hint={`Books begin on ${fmtDate(S.settings.openingDate)}`}>
             <Input type="date" min={S.settings.openingDate} max={TODAY} value={date} onChange={(e) => setDate(e.target.value)} />
@@ -419,17 +417,19 @@ function OpeningTab() {
               <section key={type} className="rounded-xl border border-line p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <b className="text-[13.5px]">{label}</b>
-                  <Button size="sm" variant="soft" icon={PlusIcon} onClick={() => setRows([...list, EMPTY_ROW(type)])} aria-label={`Add: ${label}`}>
-                    Add
-                  </Button>
+                  {type !== 'money' && (
+                    <Button size="sm" variant="soft" icon={PlusIcon} onClick={() => setRows([...list, EMPTY_ROW(type)])} aria-label={`Add: ${label}`}>
+                      Add
+                    </Button>
+                  )}
                 </div>
                 {mine.map((r) => (
                   <div key={r.key} className="mt-2 grid grid-cols-[1fr_1fr_44px] items-center gap-2 border-t border-line pt-2 first:border-t-0 md:border-t-0 md:pt-0 md:grid-cols-[1.3fr_140px_150px_1.3fr_44px]">
-                    <Input aria-label="Name" list={`names-${type}`} value={r.name} placeholder={type === 'cash' ? 'Cash' : type === 'bank' ? 'Federal Bank' : 'Name'} onChange={(e) => set(r.key, { name: e.target.value })} className={cx('order-1 col-span-2 md:order-none md:col-span-1', bad[r.key] === 'Name is empty' && '!border-neg')} />
+                    <Input aria-label="Name" list={`names-${type}`} value={r.name} placeholder="Name" disabled={!!r.id && type === 'money'} onChange={(e) => set(r.key, { name: e.target.value })} className={cx('order-1 col-span-2 md:order-none md:col-span-1', bad[r.key] === 'Name is empty' && '!border-neg')} />
                     <Input aria-label="Amount" type="number" inputMode="decimal" value={r.amount} placeholder="₹" onChange={(e) => set(r.key, { amount: e.target.value })} className={cx('order-3 text-right md:order-none', /^Amount/.test(bad[r.key] || '') && '!border-neg')} />
                     {['receivable', 'payable'].includes(type) ? <Input aria-label="Mobile" inputMode="numeric" value={r.phone} placeholder="Mobile (if known)" onChange={(e) => set(r.key, { phone: e.target.value })} className="order-4 md:order-none" /> : <span className="hidden md:block" />}
-                    {['cash', 'bank'].includes(type) ? <span className="order-4 text-[12px] text-muted md:order-none">{r.note}</span> : <Input aria-label="Note" value={r.note} placeholder="Note" onChange={(e) => set(r.key, { note: e.target.value })} className={cx('order-5 md:order-none', ['receivable', 'payable'].includes(type) && 'col-span-2 md:col-span-1')} />}
-                    {['cash', 'bank'].includes(type) && r.id ? <span className="order-2 md:order-none" /> : (
+                    {type === 'money' ? <span className="order-4 text-[12px] text-muted md:order-none">The cash box and the banks, one amount</span> : <Input aria-label="Note" value={r.note} placeholder="Note" onChange={(e) => set(r.key, { note: e.target.value })} className={cx('order-5 md:order-none', ['receivable', 'payable'].includes(type) && 'col-span-2 md:col-span-1')} />}
+                    {type === 'money' && r.id ? <span className="order-2 md:order-none" /> : (
                       <button type="button" aria-label={`Remove ${r.name || 'row'}`} className="order-2 grid h-11 w-11 place-items-center rounded-xl text-muted hover:text-neg md:order-none" onClick={() => setRows(list.filter((x) => x.key !== r.key))}>
                         <XIcon className="h-4 w-4" />
                       </button>
@@ -480,63 +480,6 @@ function OpeningTab() {
   );
 }
 
-function RealMoneyTab() {
-  const { S, c, act, user } = useStore();
-  const box = sheetAccount(S);
-  const all = c.money();
-  const mine = all.accounts.filter((a) => a.id !== box?.id && !a.closed);
-  const [real, setReal] = useState({});
-  const [name, setName] = useState('');
-  const value = (a) => (real[a.id] === undefined ? String(Math.round(a.balance * 100) / 100) : real[a.id]);
-  const total = mine.reduce((s, a) => s + (Number(value(a)) || 0), 0);
-  const rest = Math.round((all.total - total) * 100) / 100;
-  if (!box) return <Callout tone="info" title="Not needed yet">This is for sharing out the one total of the Money Master sheet. Without the sheet, type the balances under “Opening”.</Callout>;
-  const addAccount = () =>
-    act(
-      (s) => {
-        const n = name.trim();
-        if (openAccounts(s).some((a) => a.name.toLowerCase() === n.toLowerCase())) throw new Error('This account is in the list already');
-        s.accounts.push({ id: `A${Date.now().toString(36)}`, kind: 'bank', name: n, last4: '', opening: 0, openingDate: s.settings.openingDate, counted: true, closed: false });
-      },
-      { action: 'Added money account', ref: name.trim() },
-      `${name.trim()} added. Type what is in it now.`
-    ) && setName('');
-  const save = () =>
-    act(
-      (s) => {
-        for (const a of mine) {
-          const d = Math.round(((Number(value(a)) || 0) - a.balance) * 100) / 100;
-          if (Math.abs(d) >= 0.01) addTransfer(s, { from: d > 0 ? box.id : a.id, to: d > 0 ? a.id : box.id, amount: Math.abs(d), date: TODAY, note: 'Counted today' }, user);
-        }
-      },
-      { action: 'Shared out the money of the sheet', ref: fmtDate(TODAY), detail: mine.map((a) => `${accountLabel(a)} ${inr(Number(value(a)) || 0)}`).join(' · ') },
-      'Every account now shows what is really in it'
-    ) && setReal({});
-  return (
-    <Card title="What is really there today" sub={`The books say ${inr(all.total)} in all. Count the cash, open each bank app, and type it here.`} icon={ScaleIcon}>
-      <div className="grid gap-2">
-        {mine.map((a) => (
-          <div key={a.id} className="grid grid-cols-[1fr_150px] items-center gap-3 rounded-xl border border-line p-3">
-            <span className="min-w-0">
-              <b className="block truncate text-[14px]">{a.label}</b>
-              <span className="text-[12px] text-muted">in the system {inr(a.balance)}</span>
-            </span>
-            <Input aria-label={`Really in ${a.label}`} type="number" inputMode="decimal" value={value(a)} onChange={(e) => setReal({ ...real, [a.id]: e.target.value })} className="text-right" />
-          </div>
-        ))}
-        <div className="flex gap-2">
-          <Input aria-label="New bank account" value={name} onChange={(e) => setName(e.target.value)} placeholder="Another bank account, e.g. Kotak" className="min-w-0 flex-1" />
-          <Button variant="secondary" icon={PlusIcon} disabled={!name.trim()} onClick={addAccount}>Add</Button>
-        </div>
-      </div>
-      <Callout className="mt-4" tone={near(rest, 0) ? 'ok' : 'warn'} title={near(rest, 0) ? 'All of it is found' : `${inr(Math.abs(rest))} ${rest > 0 ? 'is not in any account' : 'more than the books say'}`}>
-        {near(rest, 0) ? `${inr(total)} counted, the same as in the books.` : rest > 0 ? 'Probably an expense or a payment that is not entered. It stays in “Money Master (cash + bank)” until you find it.' : 'Probably money received that is not entered. The difference stays visible in “Money Master (cash + bank)”.'}
-      </Callout>
-      <Button className="mt-4" icon={CheckIcon} disabled={mine.every((a) => near(Number(value(a)) || 0, a.balance))} onClick={save}>Save what I counted</Button>
-    </Card>
-  );
-}
-
 export function SheetPage() {
   const { S } = useStore();
   const [params, setParams] = useSearchParams();
@@ -545,8 +488,8 @@ export function SheetPage() {
   return (
     <>
       <PageHeader title="Sheet & opening" sub={`Your Money Master sheet beside this system, from ${fmtDate(S.settings.openingDate)}`} />
-      <Tabs value={tab} onChange={(t) => setParams(t === 'check' ? {} : { t }, { replace: true })} items={[['check', 'Check with the sheet'], ['opening', 'Opening'], ['real', 'Real money']]} className="mb-4" />
-      {tab === 'opening' ? <OpeningTab /> : tab === 'real' ? <RealMoneyTab /> : <CheckTab model={model} setModel={setModel} />}
+      <Tabs value={tab} onChange={(t) => setParams(t === 'check' ? {} : { t }, { replace: true })} items={[['check', 'Check with the sheet'], ['opening', 'Opening']]} className="mb-4" />
+      {tab === 'opening' ? <OpeningTab /> : <CheckTab model={model} setModel={setModel} />}
     </>
   );
 }

@@ -3,7 +3,7 @@
 // sheet comes into the ERP, a price changed in the ERP goes into the sheet. When both changed, the owner chooses.
 //   "system" document → priceSheet: { id, link, at, base, conflicts, errors, error }   (base: what both sides had last time)
 import ExcelJS from 'exceljs';
-import { mergeSheet, priceTable, readPriceTable } from '../src/lib/prices.js';
+import { headKey, mergeSheet, ownColumn, priceTable, readPriceTable } from '../src/lib/prices.js';
 import { sheetRows } from '../src/lib/xlsx.js';
 
 const NAME = 'MARCX daily prices';
@@ -24,8 +24,8 @@ async function toExcel(rows) {
   rows.forEach((x) => ws.addRow(x));
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B3A6B' } };
-  [16, 12, 14, 30, 13, 13, 13, 13, 13, 14].forEach((w, i) => (ws.getColumn(i + 1).width = w));
-  for (const i of [5, 6, 7, 8]) ws.getColumn(i).numFmt = '#,##0';
+  [26, 12, 14, 26, 14, 12, 12, 15, 13, 15, 26, 13, 13].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  for (const i of [6, 7, 8, 9]) ws.getColumn(i).numFmt = '#,##0';
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 async function fromExcel(buffer) {
@@ -33,18 +33,21 @@ async function fromExcel(buffer) {
   await wb.xlsx.load(buffer);
   return sheetRows(wb.worksheets[0]);
 }
-/** The ERP's list in the sheet's own order; columns the owner added at the right stay as they are. */
+/** The ERP's list in the sheet's own order; columns the owner added himself stay, at the right. */
 function rebuild(state, table) {
   const fresh = priceTable(state);
-  const width = fresh[0].length;
-  const at = table.findIndex((x) => x.some((c) => /^sku$/i.test(String(c).trim())));
-  const head = at < 0 ? [] : table[at];
-  const same = fresh[0].every((h, i) => String(head[i] || '').trim().toLowerCase() === h.toLowerCase());
-  if (!same) return fresh;
+  const at = table.findIndex((x) => x.some((c) => headKey(c) === 'sku'));
+  if (at < 0) return fresh;
+  const head = table[at];
+  const col = head.findIndex((c) => headKey(c) === 'sku');
+  const more = head.map((h, i) => (String(h || '').trim() && !ownColumn(h) ? i : -1)).filter((i) => i >= 0);
   const key = (x) => String(x || '').trim().toUpperCase();
-  const old = new Map(table.slice(at + 1).filter((x) => key(x[0])).map((x, i) => [key(x[0]), { i, more: x.slice(width) }]));
-  const place = (x) => old.get(key(x[0]))?.i ?? 1e9;
-  return [[...fresh[0], ...head.slice(width)], ...fresh.slice(1).map((x) => [...x, ...(old.get(key(x[0]))?.more || [])]).sort((a, b) => place(a) - place(b))];
+  const old = new Map(table.slice(at + 1).filter((x) => key(x[col])).map((x, i) => [key(x[col]), { i, more: more.map((n) => x[n] ?? '') }]));
+  // a line that still has the old code of an item belongs to its new SKU
+  const names = new Map((state.items || []).map((i) => [key(i.sku), [i.sku, ...(i.codes || [])].map(key)]));
+  const was = (x) => (names.get(key(x[0])) || [key(x[0])]).map((k) => old.get(k)).find(Boolean);
+  const place = (x) => was(x)?.i ?? 1e9;
+  return [[...fresh[0], ...more.map((i) => head[i])], ...fresh.slice(1).map((x) => [...x, ...(was(x)?.more || [])]).sort((a, b) => place(a) - place(b))];
 }
 const view = (p, extra = {}) => ({ link: p?.link || '', at: p?.at || '', conflicts: p?.conflicts || [], errors: p?.errors || [], error: p?.error || '', ...extra });
 
@@ -104,7 +107,7 @@ async function sync(r, { choose = {}, force = false, by = 'Google Sheet' } = {})
       // a price both sides changed keeps the sheet's number there until the owner has chosen
       const wait = new Map(out.conflicts.map((c) => [`${c.sku.toUpperCase()}|${c.field}`, c.sheet]));
       const copy = structuredClone(now);
-      const book = rebuild(copy, table).map((x, i) => (i ? x.map((v, n) => wait.get(`${String(x[0]).toUpperCase()}|${{ 4: 'min', 5: 'max', 6: 'wholesale', 7: 'retail' }[n]}`) ?? v) : x));
+      const book = rebuild(copy, table).map((x, i) => (i ? x.map((v, n) => wait.get(`${String(x[0]).toUpperCase()}|${{ 5: 'min', 6: 'max', 7: 'wholesale', 8: 'retail' }[n]}`) ?? v) : x));
       const again = await r.storage.sheetInfo(p.id);
       // somebody typed in the sheet just now: the next sync does it
       if (again.changed === info.changed) seen = (await r.storage.writeSheet(p.id, await toExcel(book))).changed || again.changed;

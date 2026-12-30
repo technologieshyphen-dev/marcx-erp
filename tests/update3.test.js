@@ -35,6 +35,7 @@ test('salary: nothing day by day, an advance and the payment count on their date
 import { createEmptyData } from '../src/lib/setup.js';
 import { importPrices, mergeSheet, priceDays, priceRows, priceTable, pricesFor, readPriceTable, setPrice, addPricedItem, dayPrice } from '../src/lib/prices.js';
 import { decideChange, requestChange } from '../src/lib/approvals.js';
+import { priceShown } from '../src/lib/access.js';
 import { redactFor } from '../server/policy.js';
 import { startApi } from './helpers.js';
 import { startDriveMock } from './drive-mock.js';
@@ -75,14 +76,19 @@ test('prices from Excel: found by the SKU, updated and never doubled; a new SKU 
   const { S, ac } = shop();
   setPrice(S, { item: ac, min: 17000, max: 18000, wholesale: 20000, retail: 22000 }, 'Hawas');
   const table = priceTable(S);
+  const at = (h) => table[0].indexOf(h);
   const sku = S.items.find((i) => i.id === ac).sku;
-  table.find((r) => r[0] === sku)[7] = 21500;
-  table.push(['TVLG55', 'TV', 'LG', '55 inch', 20000, 22000, 25000, 27000], ['NOPE1', '', '', '', 1, 2, 3, 4]);
+  assert.equal(sku, 'DAI-AC-1.5T-3S');
+  const row = table.find((r) => r[0] === sku);
+  row[at('Retail price')] = 21500;
+  row[at('Buy max')] = '';
+  const more = (o) => table[0].map((h) => o[h] ?? '');
+  table.push(more({ SKU: 'LGE-TV-55-UR75', Category: 'TV', Brand: 'LG', 'Model / spec': '55 inch UR75', 'Retail price': 27000 }), more({ SKU: 'NOPE1', 'Retail price': 4 }));
   const out = importPrices(S, readPriceTable(table), 'Hawas');
-  assert.deepEqual([out.updated, out.added, out.errors.length], [1, 1, 1]);
-  assert.match(out.errors[0], /NOPE1.*new/);
+  assert.deepEqual([out.updated, out.added, out.errors.length], [1, 1, 1], JSON.stringify(out));
+  assert.match(out.errors[0], /NOPE1/);
   assert.equal(S.items.length, 3);
-  assert.deepEqual([dayPrice(S, ac).retail, dayPrice(S, ac).wholesale], [21500, 20000]);
+  assert.deepEqual([dayPrice(S, ac).retail, dayPrice(S, ac).wholesale, dayPrice(S, ac).max], [21500, 20000, 18000], 'an empty cell does not wipe a price');
   const again = importPrices(S, readPriceTable(table), 'Hawas');
   assert.deepEqual([again.updated, again.added, S.items.length, S.priceList.length], [0, 0, 3, 2]);
 });
@@ -95,13 +101,14 @@ test('Google Sheet: each side sends its changes to the other; both changed → t
   const base = mergeSheet(structuredClone(S), readPriceTable(table)).base;
   const row = (sku) => table.find((r) => r[0] === sku);
   const [a, t] = [ac, tv].map((id) => S.items.find((i) => i.id === id).sku);
-  row(a)[7] = 21000; // changed in the sheet
+  const [WHOLE, RETAIL] = ['Wholesale price', 'Retail price'].map((h) => table[0].indexOf(h));
+  row(a)[RETAIL] = 21000; // changed in the sheet
   setPrice(S, { item: tv, retail: 12000 }, 'Hawas'); // changed here
   let m = mergeSheet(S, readPriceTable(table), base);
   assert.deepEqual([m.fromSheet, m.toSheet, m.conflicts.length, m.writeSheet], [1, 1, 0, true]);
   assert.equal(dayPrice(S, ac).retail, 21000);
-  row(t)[7] = 12000;
-  row(a)[6] = 19000;
+  row(t)[RETAIL] = 12000;
+  row(a)[WHOLE] = 19000;
   setPrice(S, { item: ac, wholesale: 19500 }, 'Hawas');
   m = mergeSheet(S, readPriceTable(table), m.base);
   assert.deepEqual(m.conflicts.map((c) => [c.field, c.sheet, c.erp]), [['wholesale', 19000, 19500]]);
@@ -113,10 +120,10 @@ test('Google Sheet: each side sends its changes to the other; both changed → t
 
 test('a sheet that was emptied by mistake changes nothing', () => {
   const { S } = shop();
-  for (let i = 0; i < 8; i++) addPricedItem(S, { cat: 'TV', brand: 'LG', model: `${40 + i} inch`, retail: 20000 + i }, 'Hawas');
+  for (let i = 0; i < 8; i++) addPricedItem(S, { cat: 'TV', brand: 'LG', model: `${40 + i} inch LM5`, retail: 20000 + i }, 'Hawas');
   const table = priceTable(S);
   const { base } = mergeSheet(structuredClone(S), readPriceTable(table));
-  table.slice(1).forEach((r) => (r[7] = ''));
+  table.slice(1).forEach((r) => (r[table[0].indexOf('Retail price')] = ''));
   assert.throws(() => mergeSheet(S, readPriceTable(table), base), /Nothing was changed/);
 });
 
@@ -125,7 +132,7 @@ test('sale: staff sell at the retail price, a lower one waits for approval; the 
   setPrice(S, { item: ac, wholesale: 20000, retail: 22000 }, 'Hawas');
   const [u1, u2, u3] = ['SN1', 'SN2', 'SN3'].map((sn) => unitOf(S, ac, 17000, sn));
   const sale = (unit, price, more = {}) => ({ date: '2026-12-22', tax: 'bos', buyer: { name: 'Buyer', phone: '9847022222', type: 'customer' }, lines: [{ unit, price }], useAdvance: false, ...more });
-  assert.throws(() => A.createSale(S, sale(u1, 21000), asha.id), /retail price is ₹22,000/);
+  assert.throws(() => A.createSale(S, sale(u1, 21000), asha.id), /price of the list is ₹22,000/);
   A.createSale(S, sale(u1, 22000), asha.id);
   assert.ok(!S.audit.some((l) => l.action === 'Price changed on a sale'));
   requestChange(S, { action: 'saleBelowList', args: { sale: sale(u2, 21000), byId: asha.id, reason: 'Old model' }, ref: 'Buyer', summary: '' }, asha);
@@ -178,16 +185,16 @@ test('server: only the owner writes prices, nobody ticks his own wholesale switc
     assert.equal((await put(st.token, { ...price, retail: 1 })).status, 403);
     assert.equal((await put(ad.token, { ...price, retail: 1 })).status, 403, 'only the owner, not the other admin');
     assert.equal((await put(h.token, { ...price, retail: 22100 })).status, 200);
-    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { wholesale: true } }, st.token)).status, 403);
-    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { wholesale: true } }, ad.token)).status, 403);
+    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, st.token)).status, 403);
+    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, ad.token)).status, 403);
     assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, undefined);
-    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { wholesale: true } }, h.token)).status, 200);
+    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, h.token)).status, 200);
     assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, 20000);
     const rec = (price) => ({ id: `MRC-${price}`, date: S.purchases[0].date, contact: S.contacts[0].id, lines: [{ unit, price }], tax: 'bos', status: 'confirmed', exp: 0, comm: 0 });
     const send = (tok, r) => api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'sales', id: r.id, record: r }] }, tok);
     const no = await send(st.token, rec(21000));
     assert.equal(no.status, 403);
-    assert.match(no.body.error, /retail price/);
+    assert.match(no.body.error, /price of the list is ₹22100/);
     assert.equal((await send(st.token, rec(22100))).status, 200);
 
     // the Google Sheet, made, changed by the owner in Google, and read back
@@ -200,14 +207,15 @@ test('server: only the owner writes prices, nobody ticks his own wholesale switc
     const ws = wb.worksheets[0];
     assert.equal(ws.getRow(1).getCell(1).value, 'SKU');
     const line = [2, 3].find((n) => ws.getRow(n).getCell(1).value === price.sku);
-    ws.getRow(line).getCell(8).value = 23000;
-    ws.addRow(['PHAPL16', 'iPhone', 'Apple', 'iPhone 16', 50000, 52000, 55000, 58000]);
+    const col = (h) => ws.getRow(1).values.indexOf(h);
+    ws.getRow(line).getCell(col('Retail price')).value = 23000;
+    ws.addRow(['APL-IPH-16-128', 'iPhone', 'Apple', 'iPhone 16', '128GB', 50000, 52000, 55000, 58000]);
     file.content = Buffer.from(await wb.xlsx.writeBuffer());
     const sync = await api.call('POST', '/prices/sheet', { do: 'sync' }, h.token);
     assert.deepEqual([sync.body.done.fromSheet, sync.body.done.added, sync.body.conflicts.length], [2, 1, 0], JSON.stringify(sync.body));
     const now = (await api.call('GET', '/data', undefined, h.token)).body.state;
     assert.equal(now.priceList.find((r) => r.id === price.id).retail, 23000);
-    assert.ok(now.items.some((i) => i.sku === 'PHAPL16'));
+    assert.ok(now.items.some((i) => i.sku === 'APL-IPH-16-128'));
     assert.equal((await api.call('POST', '/prices/sheet', { do: 'unlink' }, h.token)).body.link, '');
   } finally {
     await api.close();
@@ -289,16 +297,17 @@ test('staff logins: made in one step, no password in the book, the owner alone d
   assert.deepEqual(A.staffWithoutLogin(S).map((x) => x.id), ['ST2', 'ST3', 'ST4'], 'not the owner himself, not OFFICE');
   A.makeStaffLogins(S, ['ST2', 'ST3', 'ST4'], 'USR1');
   const [n, a, l] = S.users.slice(-3);
-  assert.deepEqual([n.username, n.phone, n.role, n.staffId, n.pass, n.firstLogin, n.wholesale], ['nimi', '9847044444', 'staff', 'ST2', '', 'waiting', false]);
+  assert.deepEqual([n.username, n.phone, n.role, n.staffId, n.pass, n.firstLogin, priceShown(n)], ['nimi', '9847044444', 'staff', 'ST2', '', 'waiting', 'retail']);
   assert.deepEqual([a.username, l.username], ['asha2', 'alstaff']);
   assert.throws(() => A.makeStaffLogins(S, ['ST2'], 'USR1'), /has a login already/);
   assert.throws(() => A.makeStaffLogins(S, ['ST2'], n.id), /Only an admin/);
-  A.saveUser(S, { ...n, wholesale: true }, '', 'U9');
-  assert.equal(S.users.find((u) => u.id === n.id).wholesale, false, 'another admin cannot switch it on');
-  A.saveUser(S, { ...n, wholesale: true }, '', 'USR1');
-  assert.equal(S.users.find((u) => u.id === n.id).wholesale, true);
-  A.saveUser(S, { ...S.users.find((u) => u.id === n.id), name: 'Nimi K' }, '', 'U9');
-  assert.equal(S.users.find((u) => u.id === n.id).wholesale, true, 'and does not take it away by accident');
+  const shownTo = () => priceShown(S.users.find((u) => u.id === n.id));
+  A.saveUser(S, { ...n, priceShown: 'both' }, '', 'U9');
+  assert.equal(shownTo(), 'retail', 'another admin cannot switch it on');
+  A.saveUser(S, { ...n, priceShown: 'wholesale' }, '', 'USR1');
+  assert.equal(shownTo(), 'wholesale');
+  A.saveUser(S, { ...S.users.find((u) => u.id === n.id), name: 'Nimi K', priceShown: 'retail' }, '', 'U9');
+  assert.equal(shownTo(), 'wholesale', 'and does not take it away by accident');
 });
 
 // ---- Read with AI ----------------------------------------------------------------------------------------------------------

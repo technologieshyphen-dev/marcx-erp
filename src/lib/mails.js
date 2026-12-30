@@ -28,4 +28,5 @@ export const capitalMail = (kind, partner) => ({ introduced: 'invest', withdrawn
 export const INVESTOR_MAILS = ['invest', 'withdraw', 'commission', 'profit', 'share', 'account', 'proof'];
 
 /** Expenses that are money for a partner or investor: they lower the profit and never the money he put in. */
-export const PAID_TO_INVESTOR = { 'Investor profit': 'profit', Commission: 'commission' };
+export const INVESTOR_CATS = ['Investor profit', 'Investor commission'];
+export const PAID_TO_INVESTOR = { 'Investor profit': 'profit', 'Investor commission': 'commission', Commission: 'commission' }; // the last one: entries of before

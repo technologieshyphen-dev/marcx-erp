@@ -72,13 +72,14 @@ function ChartTooltip({ active, payload, label }) {
 function AttentionStrip() {
   let { c, S, user, system } = useStore();
   let nav = useNavigate();
-  let overdue = c.sales().filter((s) => c.saleDue(s) > 0 && c.overdueDays(s) > 0);
+  let full = seesCost(user);
+  let overdue = full ? c.sales().filter((s) => c.saleDue(s) > 0 && c.overdueDays(s) > 0) : [];
   let noBill = c.unitsWithoutBill();
   let noId = c.purchases().filter((p) => p.contact && !c.kycOf(p.contact).length);
   let old = c.stockUnits().filter((u) => u.status === 'in_stock' && c.unitAge(u) > S.settings.stockDays);
   let pend = pendingChanges(S, user);
   let cash = c.closing();
-  let low = c.hasMoney() && !c.money().below.length && cash < (+S.settings.minCash || 0);
+  let low = full && c.hasMoney() && !c.money().below.length && cash < (+S.settings.minCash || 0);
   let due = (S.followups || []).filter((f) => f.status === 'open' && f.due <= TODAY);
   let items = [
     ...(system?.alerts || []).map((a) => ({ t: a.t, v: a.lvl === 'crit' ? 'Urgent' : 'Check', s: a.d, go: a.go || '/settings#storage', tone: a.lvl === 'crit' ? 'neg' : 'warn' })),
@@ -87,7 +88,7 @@ function AttentionStrip() {
     noBill.length && { t: 'Items without bill', v: noBill.length, s: 'Collect from sellers', go: '/bills', tone: 'warn' },
     c.serialPending().length && { t: 'Serial number pending', v: c.serialPending().length, s: 'Look for the sticker', go: '/stock?f=noserial', tone: 'warn' },
     noId.length && { t: 'Purchases without seller ID', v: noId.length, s: 'Aadhaar / PAN photo', go: '/bills?f=kyc', tone: 'warn' },
-    old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
+    old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: full ? inr(old.reduce((a, u) => a + c.unitCost(u), 0)) : 'Offer them first', go: full ? '/reports?f=stock' : '/stock', tone: 'warn' },
     due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
     low && { t: 'Low cash', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
   ].filter(Boolean);
@@ -129,7 +130,8 @@ function OwnerHome() {
       v: n.reduce((t, n) => t + e.unitCost(n), 0),
     };
   }).filter((e) => e.n);
-  let h = Math.max(1, ...m.map((e) => e.v));
+  let full = seesCost(user);
+  let h = Math.max(1, ...m.map((e) => (full ? e.v : e.n)));
   let g = e
     .sales()
     .filter(taxOk)
@@ -194,7 +196,7 @@ function OwnerHome() {
         }
       />
       <CheckCard />
-      <MoneyNowCard />
+      {can(user, 'banking') && <MoneyNowCard />}
       <ProfitCards />
       <DuesCards />
       <PeriodChip />
@@ -204,10 +206,10 @@ function OwnerHome() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="In stock now" value={`${o.length} ${o.length === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `${inr(o.reduce((t, n) => t + e.unitCost(n), 0))} at purchase price` : ''} icon={BoxesIcon} onClick={() => a('/stock')} />
         <Stat label="Paid, still to come" value={`${s.length} ${s.length === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `${inr(s.reduce((t, n) => t + e.unitPaid(n), 0))} paid` : ''} icon={TruckIcon} tone="accent" onClick={() => a('/purchases?f=incoming')} />
-        <Stat label={`Sold in ${periodShort(month)}`} value={`${c.count} ${c.count === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `Profit from sales ${inrShort(c.gross)}` : ''} icon={ReceiptIcon} tone="ok" onClick={() => a('/sales')} />
+        {full && <Stat label={`Sold in ${periodShort(month)}`} value={`${c.count} ${c.count === 1 ? 'item' : 'items'}`} sub={`Profit from sales ${inrShort(c.gross)}`} icon={ReceiptIcon} tone="ok" onClick={() => a('/sales')} />}
         <Stat label={`Bought in ${periodShort(month)}`} value={`${boughtNow} ${boughtNow === 1 ? 'item' : 'items'}`} sub="All staff together" icon={ShoppingCartIcon} tone="warn" onClick={() => a(can(user, 'staffprofit', 'full') ? '/staff-profit' : '/purchases')} />
       </div>
-      <div className="grid gap-5 xl:grid-cols-3">
+      {full && <div className="grid gap-5 xl:grid-cols-3">
         <Card
           title="Month by month"
           sub="Profit from sales, and what is left after expenses"
@@ -293,8 +295,8 @@ function OwnerHome() {
           )}
         </Card>
         {can(user, 'partners') && <OwnMoneyCard />}
-      </div>
-      <OpsHome />
+      </div>}
+      {user.role !== 'billing' && <OpsHome />}
       <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
         <Card
           title="Needs attention"
@@ -337,7 +339,7 @@ function OwnerHome() {
         </Card>
         <Card
           title="Stock by kind"
-          sub="Not sold yet, at purchase price"
+          sub={full ? 'Not sold yet, at purchase price' : 'Not sold yet'}
           actions={
             <Button variant="ghost" size="sm" onClick={() => a('/stock')}>
               Stock room
@@ -357,14 +359,14 @@ function OwnerHome() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2 text-[13px]">
                       <b>{e.label}</b>
-                      <span className="num font-semibold">{inr(e.v)}</span>
+                      {full && <span className="num font-semibold">{inr(e.v)}</span>}
                     </div>
                     <div className="mt-1.5 flex items-center gap-2">
                       <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface2 ring-1 ring-line">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-brand to-accent"
                           style={{
-                            width: `${(e.v / h) * 100}%`,
+                            width: `${((full ? e.v : e.n) / h) * 100}%`,
                           }}
                         />
                       </div>
@@ -380,7 +382,7 @@ function OwnerHome() {
             })}
           </ul>
         </Card>
-        <Card
+        {full && <Card
           title="Recent sales"
           actions={
             <Button variant="ghost" size="sm" onClick={() => a('/sales')}>
@@ -417,7 +419,7 @@ function OwnerHome() {
               </li>
             ))}
           </ul>
-        </Card>
+        </Card>}
       </div>
     </>
   );

@@ -6,7 +6,7 @@ import { DOC_TYPES, MAX_DOCS_PER_PURCHASE, docHome, docLabel, docParty } from '.
 import { TODAY } from '../src/lib/format.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
 import { categoryDocs, clean, expenseFolder, kycFolder, purchaseFolder, receiptFolder, receiptsInbox, saleFolder, staffFolder } from './layout.js';
-import { canUseDeal, visibleDocs } from './policy.js';
+import { canSeeBill, canUseDeal, visibleDocs } from './policy.js';
 import { signData, readData } from './auth.js';
 
 const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
@@ -135,7 +135,7 @@ export async function openFile(r, user, id, { download = false } = {}) {
     const receipt = (state.receipts || []).find((x) => x.shot?.id === id);
     const staff = (state.staff || []).find((x) => x.photo?.id === id);
     const expense = (state.expenses || []).find((x) => x.bill?.id === id);
-    if (receipt && (money || user.role === 'billing')) what = receipt.shot.mime;
+    if (receipt && canSeeBill(state, user, 'receipts', receipt.id)) what = receipt.shot.mime;
     else if (expense && money) what = expense.bill.mime;
     else if (staff && (money || user.staffId === staff.id)) what = staff.photo.mime;
     else throw httpError(404, 'Not found');

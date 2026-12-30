@@ -399,14 +399,12 @@ function MyReport() {
           { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{x.name}</b><span className="block text-[12px] text-muted">{x.serial}</span></span> },
           { key: 'd', label: 'Bought on', mobile: 'sub', render: (x) => fmtDate(x.date) },
           { key: 'a', label: 'Days', num: true, mobile: 'badge', render: (x) => <Badge tone={x.days > 15 ? 'warn' : 'muted'}>{x.days} days</Badge> },
-          { key: 'p', label: 'Price', num: true, mobile: 'amount', render: (x) => inr(x.price) },
         ]} />
       </Card>
       <Card title="Sold this month">
         <DataTable rows={r.rows.map((x, i) => ({ ...x, id: i }))} empty="Nothing sold in this month" columns={[
           { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{x.name}</b>{x.type === 'return' && <Badge tone="neg" className="ml-1.5">came back</Badge>}<span className="block text-[12px] text-muted">{x.serial}</span></span> },
           { key: 'd', label: 'Sold on', mobile: 'sub', render: (x) => fmtDate(x.date) },
-          ...(mine.showProfit ? [{ key: 'p', label: 'Profit', num: true, mobile: 'amount', render: (x) => <Money v={x.profit} /> }] : []),
         ]} />
       </Card>
     </>

@@ -82,7 +82,7 @@ function CustomerList() {
 
 /** PDFs that belong to a deal: made from the book, so they are always right. */
 const madePdfs = (d, user) =>
-  user.role === 'staff' && d.kind !== 'Purchase'
+  (user.role === 'staff' && d.kind !== 'Purchase') || d.amount == null
     ? []
     : d.kind === 'Purchase'
       ? [['purchase', d.id, 'Purchase voucher']]
@@ -107,7 +107,7 @@ function Deal({ d, open, onToggle }) {
         <Badge tone={d.kind === 'Purchase' ? 'brand' : d.kind === 'Sale' ? 'ok' : 'accent'} className="justify-self-end md:justify-self-start">{d.kind}</Badge>
         <b className="col-span-2 font-mono text-[12.5px] md:col-span-1">{d.id}</b>
         <span className="col-span-2 min-w-0 text-[13px] md:col-span-1">{d.units.map((u) => `${u.brand} ${u.model} · ${u.serial}`).join(', ') || 'Payment'}</span>
-        <b className="num text-[13.5px]">{d.amount == null || (d.kind === 'Purchase' && !seesCost(user) && user.role !== 'staff') ? '' : inr(d.amount)}</b>
+        <b className="num text-[13.5px]">{d.amount == null ? '' : inr(d.amount)}</b>
         <span className="text-right text-[13px] md:text-left"><span className="text-muted md:hidden">Dealt by </span>{d.by || '—'}</span>
         <span className="text-[12.5px] text-muted">{teamsOf(S.settings).find((t) => t.id === d.team)?.name.replace(/ team$/i, '') || '—'}</span>
         <span className="flex items-center justify-end gap-2 text-[13px] font-semibold">
@@ -259,8 +259,7 @@ function CustomerRoom({ id }) {
           <DefList
             rows={[
               ['ID (KYC)', <span key="i" className="inline-flex flex-wrap items-center justify-end gap-x-4">{[['Aadhaar', r.aadhaar], ['PAN', r.pan]].map(([t, ok]) => (<span key={t} className="inline-flex items-center gap-1">{t} <Mark ok={ok} text={t} /></span>))}</span>],
-              ['Bought from them', seesCost(user) || user.role === 'staff' ? inr(sum('Purchase')) : '—'],
-              ['Sold to them', inr(sum('Sale'))],
+              ...(seesCost(user) ? [['Bought from them', inr(sum('Purchase'))], ['Sold to them', inr(sum('Sale'))]] : []),
               ...(seesDues(user) ? [['Balance', <b key="b" className={c.ledger(id).balance > 0.5 ? 'text-neg' : ''}>{inr(c.ledger(id).balance)}</b>, true]] : []),
             ]}
           />

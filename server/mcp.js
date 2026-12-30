@@ -2,7 +2,7 @@
 // using the same ERP logins and permissions. Every write becomes a draft / proforma / pending entry that
 // the user confirms in the app (Approvals → Confirm); nothing is posted to the books directly.
 import crypto from 'node:crypto';
-import { can, isAdmin, seesCost, teamsOf } from '../src/lib/access.js';
+import { can, isAdmin, seesCost, seesRange, teamsOf } from '../src/lib/access.js';
 import { createProforma } from '../src/lib/actions.js';
 import * as A from '../src/lib/actions.js';
 import { requestChange } from '../src/lib/approvals.js';
@@ -449,7 +449,7 @@ const TOOLS = [
       const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
       need(rows.length, `No price for "${model}"${condition ? ` (${condition})` : ''} in your list`);
       const team = (id) => teamsOf(S.settings).find((t) => t.id === id)?.name || id;
-      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', min: r.min, max: r.max, ...(r.wholesale ? { wholesale: r.wholesale } : {}), ...(r.retail ? { retail: r.retail } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
+      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(+r.max ? { min: r.min, max: r.max } : {}), ...(r.wholesale ? { wholesale: r.wholesale } : {}), ...(r.retail ? { retail: r.retail } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
     },
   },
   {
@@ -585,6 +585,7 @@ const TOOLS = [
         ...accountArg(S, a.account),
         ...(a.remark ? { remark: String(a.remark), remarkPrint: true } : {}),
         rangeReason: a.above_range_reason || '',
+        ...(seesRange(user, S.settings) ? {} : { hideRange: true }),
         kycReason: a.no_id_reason || '',
         notes: `Entered via ${via(user)}`,
       };

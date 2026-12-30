@@ -249,14 +249,14 @@ function UnitDetail({ id, onClose, onSend }) {
           ['SKU', s.sku || '—'],
           ['Bought in', r.pName(r.pOf(r.P(s.pb)))],
           ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
-          ['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`],
-          ['Handled by', r.staffName(c.staff)],
+          ...(c.contact ? [['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`]] : []),
+          ...(c.staff ? [['Handled by', r.staffName(c.staff)]] : []),
           ['Days in stock', s.status === 'sold' ? '—' : `${r.unitAge(s)} days`],
           s.dealer && [
             'At dealer',
             `${r.C(s.dealer).name} since ${fmtDate(s.sentOn)}${s.challan ? ` · ${s.challan}` : ''}`,
           ],
-          l && ['Sold', `${r.billNo(l.id)} · ${fmtDate(l.date)} · ${r.C(l.contact).name}`],
+          l?.id && l.contact && ['Sold', `${r.billNo(l.id)} · ${fmtDate(l.date)} · ${r.C(l.contact).name}`],
         ]}
       />
       <div className="mt-4 flex flex-wrap gap-2">
@@ -267,7 +267,7 @@ function UnitDetail({ id, onClose, onSend }) {
         >
           Open purchase bill
         </Button>
-        {l && (
+        {l?.id && (
           <Button variant="secondary" size="sm" onClick={() => o(`/sales?open=${encodeURIComponent(l.id)}`)}>
             Open sale invoice
           </Button>
@@ -354,7 +354,7 @@ export function StockPage() {
         sub={`Every item with its serial number or IMEI${seesCost(user) ? ', at purchase price' : ''}`}
         actions={
           <>
-            <Button
+            {seesCost(user) && <Button
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
@@ -393,7 +393,7 @@ export function StockPage() {
               className="hidden sm:inline-flex"
             >
               Excel, all details
-            </Button>
+            </Button>}
             {canAdd(user, 'purchases') && (
               <Button icon={PlusIcon} onClick={() => i('/purchases?new=1')}>
                 Purchase

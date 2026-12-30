@@ -286,7 +286,7 @@ test('API: files get a type each, also on a sale; the type is changed later; sta
   assert.equal(await open(inv), 404, 'the bill of somebody else is not for staff');
   const live = (await data()).state;
   await save(token, live, (x) => (x.sales[0].staff = x.users.find((u) => u.id === mine.users.find((k) => k.staffId)?.id)?.staffId));
-  assert.equal(await open(inv), 200, 'her own sale is');
+  assert.equal(await open(inv), 404, 'also not when the office wrote her name on it: it says who bought and for how much');
   assert.equal((await api.call('POST', `/documents/${d.id}/type`, { type: 'photo' }, nim)).status, 404, 'staff cannot open it by calling it a photo');
   // covered later: the open photo leaves Drive
   const m = (await up({ kind: 'kyc', pb }, 'aadhaar_front', { masked: true })).body;

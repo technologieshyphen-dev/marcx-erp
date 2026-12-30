@@ -7,7 +7,8 @@
 // loads the newer data and applies their change again, so nothing is overwritten and no bill number is
 // given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
 import crypto from 'node:crypto';
-import { isAdmin } from '../src/lib/access.js';
+import { isAdmin, seesRange } from '../src/lib/access.js';
+import { rangeFor, teamForStaff } from '../src/lib/actions.js';
 import { ENTRIES } from '../src/lib/live.js';
 import { offList } from '../src/lib/prices.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
@@ -317,6 +318,7 @@ export class Repo {
       const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
       if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
       if (!isAdmin(user)) await this.#checkListPrice(user, [...newSales, ...(byCollection.get('proformas') || []).filter((o) => o.op !== 'delete' && o.record?.status !== 'converted')], docs);
+      if (byCollection.has('purchases') && !seesRange(user, meta.settings || {})) await this.#checkRange(byCollection, docs);
       const writes = {};
       const applied = [];
       for (const name of names) {
@@ -384,6 +386,21 @@ export class Repo {
         const price = op.record.tax === 'full' ? (l.base ?? l.price / 1.18) : +l.price;
         if (price < (+u.price || 0) + (repair[u.id] || 0) + min - 0.5) throw httpError(403, `${u.serial}: the price is below the minimum — use “Send for approval” (Hawas or Rifan)`);
       }
+    }
+  }
+
+  /** A purchase by a login that does not see the buying rate: more than the rate is marked here, so it is listed for Hawas under “Bought for more”. */
+  async #checkRange(byCollection, docs) {
+    const more = await this.storage.readMany(['priceList', 'staff', 'users']);
+    if (!(more.priceList || []).length) return;
+    const units = new Map([...(docs.units || []), ...(byCollection.get('units') || []).filter((o) => o.record).map((o) => o.record)].map((u) => [u.id, u]));
+    for (const { op, record: pb } of byCollection.get('purchases')) {
+      if (op !== 'create' || !pb) continue;
+      const team = teamForStaff(more, pb.staff);
+      const seen = (pb.lines || []).map((id) => units.get(id)).filter(Boolean).map((u) => ({ u, rg: rangeFor(more, { item: u.item, cond: u.cond, team, staffId: pb.staff }) })).filter((x) => x.rg);
+      const lines = (list) => list.map(({ u, rg }) => ({ unit: u.id, sku: u.sku, serial: u.serial, price: +u.price, min: rg.min, max: rg.max, range: rg.id }));
+      const over = lines(seen.filter((x) => +x.u.price > +x.rg.max));
+      if (seen.length) pb.range = { status: over.length ? 'pending' : 'ok', reason: over.length ? 'This login does not see the buying rate' : '', over, below: lines(seen.filter((x) => +x.u.price < +x.rg.min)) };
     }
   }
 

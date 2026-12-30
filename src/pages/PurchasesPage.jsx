@@ -42,7 +42,7 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
 import { billName } from '../lib/series.js';
-import { can, canAdd, canAsk, isOwnOnly, seesCost } from '../lib/access.js';
+import { can, canAdd, canAsk, isOwnOnly, seesCost, seesDues, seesRange } from '../lib/access.js';
 import { alive, createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
@@ -473,7 +473,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
             <WhoField label="Bought by" required hint="Counts in their target" value={c.staff} onChange={(staff) => u({ staff })} />
           </div>
         </section>
-        <PriceLookup />
+        {seesCost(user) && <PriceLookup />}
         <section>
           <StepRow
             n={3}
@@ -635,12 +635,12 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         placeholder="₹"
                       />
                     </Field>
-                    {e.item && (
+                    {e.item && seesRange(user, S.settings) && (
                       <div className="col-span-2 md:col-span-6">
                         <BuyRate range={rangeOf(e)} price={+e.price} />
                       </div>
                     )}
-                    {e.item && (
+                    {e.item && seesCost(user) && (
                       <div className="col-span-2 md:col-span-6">
                         <PriceHistory itemId={e.item} />
                       </div>
@@ -778,7 +778,8 @@ function PurchaseDetail({ id, onClose }) {
   let m = n.C(d.contact);
   let h = S.pay.filter((e) => e.doc === d.id);
   let g = can(user, 'purchases', 'own');
-  let canSend = d.total != null && !!m.phone; // another team's purchase has no price and no seller for staff
+  let open = d.total != null; // an older bill comes without its price, except for the admins
+  let canSend = open && !!m.phone;
   return (
     <Modal
       open
@@ -788,7 +789,7 @@ function PurchaseDetail({ id, onClose }) {
       badge={
         <>
           <PurchaseStatus pb={d} />
-          <PayStatus status={f.pay} />
+          {open && <PayStatus status={f.pay} />}
         </>
       }
       footer={
@@ -801,17 +802,17 @@ function PurchaseDetail({ id, onClose }) {
                 {del.word}
               </Button>
             )}
-            <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
+            {open && <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
               Edit
-            </Button>
-            {d.lines.some((x) => ['in_stock', 'damaged', 'incoming'].includes(n.U(x)?.status)) && (
+            </Button>}
+            {can(user, 'returns') && d.lines.some((x) => ['in_stock', 'damaged', 'incoming'].includes(n.U(x)?.status)) && (
               <Button variant="secondary" icon={Undo2Icon} onClick={() => o(`/returns?f=purchases&new=purchase&pb=${encodeURIComponent(d.id)}`)}>
                 Purchase return
               </Button>
             )}
-            <Button variant="secondary" icon={FileTextIcon} onClick={() => downloadPdf('purchase', d.id).catch((e) => toast(e.message, 'neg'))}>
+            {open && <Button variant="secondary" icon={FileTextIcon} onClick={() => downloadPdf('purchase', d.id).catch((e) => toast(e.message, 'neg'))}>
               Voucher PDF
-            </Button>
+            </Button>}
             </MoreActions>
             {canSend && <SharePdfButton kind="purchase" id={d.id} phone={m.phone} label="Voucher on WhatsApp" text={`${S.settings.brand || S.settings.company}: purchase voucher ${d.id.replace(/^PB/, 'PV')} · ${inr(d.total)}. Thank you.`} />}
             {p > 0 && (
@@ -849,15 +850,19 @@ function PurchaseDetail({ id, onClose }) {
           </div>
         ) : (
           <Steps
-            steps={['Bill saved', 'Goods received', 'Seller paid']}
-            at={d.status === 'received' ? (f.pay === 'Paid' ? 3 : 2) : 1}
+            steps={['Bill saved', 'Goods received', ...(open ? ['Seller paid'] : [])]}
+            at={d.status === 'received' ? (open && f.pay === 'Paid' ? 3 : 2) : 1}
           />
         )}
         <DefList
           rows={[
-            ['Bill total', inr(d.total), true],
-            ['Paid', inr(n.pbPaid(d))],
-            ['Balance to pay seller', <span className={p ? 'text-neg' : ''}>{inr(p)}</span>],
+            ...(open
+              ? [
+                  ['Bill total', inr(d.total), true],
+                  ['Paid', inr(n.pbPaid(d))],
+                  ['Balance to pay seller', <span className={p ? 'text-neg' : ''}>{inr(p)}</span>],
+                ]
+              : []),
             ['Bought by', n.staffName(d.staff)],
             ['Counts in', n.pName(n.pOf(d))],
             ...(d.team ? [['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—']] : []),
@@ -892,6 +897,7 @@ function PurchaseDetail({ id, onClose }) {
           <h3 className="mb-2 text-[13.5px] font-bold">Items</h3>
           <DataTable
             dense
+            hide={open ? [] : ['p']}
             rows={d.lines.map(n.U).filter(Boolean)}
             onRow={(u) => openRef(u.id)}
             columns={[
@@ -950,7 +956,7 @@ function PurchaseDetail({ id, onClose }) {
           </div>
           {qcUnit && <ChecklistSheet unit={qcUnit} onClose={() => setQcUnit(null)} />}
         </div>
-        <div>
+        {open && <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Payments made</h3>
           <DataTable
             dense
@@ -982,7 +988,7 @@ function PurchaseDetail({ id, onClose }) {
               },
             ]}
           />
-        </div>
+        </div>}
       </div>
       <PaymentDialog
         open={s}
@@ -1150,7 +1156,7 @@ export function PurchasesPage() {
         sub="What we bought. Items go into the Stock room when they are received."
         actions={
           <>
-            <Button
+            {seesCost(user) && <Button
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
@@ -1206,8 +1212,8 @@ export function PurchasesPage() {
               className="hidden sm:inline-flex"
             >
               IMEI register
-            </Button>
-            <Button
+            </Button>}
+            {seesCost(user) && <Button
               variant="secondary"
               icon={DownloadIcon}
               onClick={() =>
@@ -1243,7 +1249,7 @@ export function PurchasesPage() {
               className="hidden sm:inline-flex"
             >
               Excel, all details
-            </Button>
+            </Button>}
             {canAdd(user, 'purchases') && (
               <Button icon={PlusIcon} onClick={() => setNew(true)}>
                 New purchase
@@ -1279,12 +1285,13 @@ export function PurchasesPage() {
               ['all', 'All', b.all.length],
               ['incoming', 'Not received yet', b.incoming.length],
               ['received', 'Received', b.received.length],
-              ['due', 'Payment due', b.due.length, 'neg'],
+              ...(seesDues(user) ? [['due', 'Payment due', b.due.length, 'neg']] : []),
               ['cancelled', 'Cancelled', b.cancelled.length],
             ]}
           />
           <DataTable
             exportName="purchases"
+            hide={seesDues(user) ? [] : ['total', 'paid', 'bal', 'pay']}
             rows={x}
             pick={del.pick}
             onRow={(e) => setOpenId(e.id)}
@@ -1398,12 +1405,14 @@ export function PurchasesPage() {
                   {x.length}
                   {' bills'}
                 </span>
-                <span className="num">
-                  {'Total '}
-                  {inr(S((e) => e.total))}
-                  {' · Due '}
-                  <span className="text-neg">{inr(S(e.pbDue))}</span>
-                </span>
+                {seesDues(user) && (
+                  <span className="num">
+                    {'Total '}
+                    {inr(S((e) => e.total))}
+                    {' · Due '}
+                    <span className="text-neg">{inr(S(e.pbDue))}</span>
+                  </span>
+                )}
               </div>
             }
           />

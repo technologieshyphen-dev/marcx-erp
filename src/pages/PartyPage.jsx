@@ -310,9 +310,9 @@ export function PartyPage() {
               { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{b.id}</b> },
               { key: 'd', label: 'Date', render: (b) => fmtDate(b.date) },
               { key: 'i', label: 'Items', mobile: 'title', render: (b) => b.lines.map((u) => c.uname(c.U(u))).join(', ') },
-              { key: 'n', label: 'Value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
+              ...(dues ? [{ key: 'n', label: 'Value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
               { key: 'p', label: 'Paid', num: true, render: (b) => inr(c.pbPaid(b)) },
-              { key: 'due', label: 'We owe', num: true, render: (b) => inr(c.pbDue(b)) },
+              { key: 'due', label: 'We owe', num: true, render: (b) => inr(c.pbDue(b)) }] : []),
             ]}
           />
         )}

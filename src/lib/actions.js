@@ -307,7 +307,7 @@ export function createPurchase(e, t, n) {
   if (over.length) {
     assert(
       String(t.rangeReason || '').trim().length >= 4,
-      `${over.map((x) => `${x.sku} ₹${x.price} is above the range max ₹${x.max}`).join('; ')} — write the reason (an admin must approve)`
+      `${over.map((x) => `${x.sku} ₹${x.price} is above the ${t.hideRange ? 'buying rate' : `range max ₹${x.max}`}`).join('; ')} — write the reason (an admin must approve)`
     );
   }
   e.purchases.push({

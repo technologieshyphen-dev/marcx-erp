@@ -10,17 +10,17 @@ import { EXCEL_NAME, buildWorkbook } from './excel.js';
 import { codeMail, linkMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
-import { can, isAdmin } from '../src/lib/access.js';
+import { can, isAdmin, seesDues, seesPast } from '../src/lib/access.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { BUILD } from '../src/lib/build.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { makeClient, mcpRoutes } from './mcp.js';
-import { canSeePurchase, canUseDeal, redactFor, visibleDocs } from './policy.js';
+import { canSeeBill, canSeePurchase, canUseDeal, redactFor, visibleDocs } from './policy.js';
 import { SHAREABLE_DOCS, changeDocType, docLabel, docParty, renameDocument, replaceDocument } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
-import { refreshToday } from '../src/lib/format.js';
+import { TODAY, refreshToday } from '../src/lib/format.js';
 import { periodOf } from '../src/lib/periods.js';
 import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
 import { arrange, arrangeStatus } from './arrange.js';
@@ -284,14 +284,25 @@ function cleanSetup(body) {
 
 const originOf = (req) => `${String(req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')).split(',')[0]}://${String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0]}`;
 
-/** One PDF, if this login may see that document. */
-async function makePdf(state, user, kind, id, from, to) {
-  // Purchase papers: whoever may see that purchase (staff: their own team), so the buyer can send the voucher himself.
+/**
+ * One PDF, if this login may see that document. Everybody but the admins and the CA opens only papers of what he entered today:
+ * they carry the price and the name. `link`: opened with a link that was checked when it was made, so the day no longer counts.
+ */
+async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
+  // Purchase papers: whoever may see that purchase (staff: their own), so the buyer can send the voucher himself.
   const paid = kind === 'payment' ? (state.pay || []).find((p) => p.id === id) : null;
   const ofPurchase = ['purchase', 'checklist', 'cover'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
+  const today = (collection, doc) => link || canSeeBill(state, user, collection, doc);
+  const onlyAdmins = 'Only Hawas and Rifan can open this paper. You can open the papers of what you entered today';
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
+    if (kind !== 'checklist' && !today('purchases', ofPurchase)) throw httpError(403, onlyAdmins);
   } else if (kind !== 'payslip' && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
+  else if (!seesPast(user) && !['payslip', 'account', 'statement'].includes(kind)) {
+    const ofSale = ['sale', 'challan'].includes(kind) ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : kind === 'payment' ? paid?.doc : '';
+    const ok = kind === 'receipt' ? today('receipts', id) : kind === 'proforma' ? redactFor(state, user).proformas.some((x) => x.id === id) || link : kind === 'approval' ? (state.units || []).some((u) => u.id === id && u.sentOn === TODAY) || link : !!ofSale && today('sales', ofSale);
+    if (!ok) throw httpError(403, onlyAdmins);
+  }
   if (kind === 'payslip') {
     const [period, staff] = String(id).split('|');
     const st = (state.staff || []).find((x) => x.id === staff);
@@ -306,7 +317,7 @@ async function makePdf(state, user, kind, id, from, to) {
     return { name: `Account ${id === 'all' ? 'all' : createEngine(state).accountName(id)}`, buffer: await accountPdf(state, id, from, to) };
   }
   if (kind === 'statement') {
-    if (user.role === 'billing' || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');
+    if (!seesDues(user) || !can(user, 'contacts')) throw httpError(403, 'Your role cannot make statements');
     const k = (state.contacts || []).find((x) => x.id === id);
     if (!k) throw httpError(404, 'Party not found');
     return { name: `Statement ${k.name}`, buffer: await statementPdf(state, id, from, to) };
@@ -777,7 +788,9 @@ const routes = [
     if (!current) throw httpError(404, 'Record not found');
     const record = { ...current, ...(body.record || body), id: params.id };
     const { rev } = await r.applyOps(user, [{ op: 'update', collection: params.collection, id: params.id, record }]);
-    return { record: params.collection === 'users' ? publicUser(record) : record, rev };
+    // only what this login may read comes back, not the whole stored record
+    const { state } = await r.loadState();
+    return { record: (sanitize(state, user)[params.collection] || []).find((x) => x.id === params.id) || { id: params.id }, rev };
   }],
   ['DELETE', '/records/:collection/:id', async ({ req, params }) => {
     const r = await repo();
@@ -946,7 +959,7 @@ const routes = [
     const { state } = await r.loadState();
     const by = (state.users || []).find((u) => u.id === t.by);
     if (!by?.active) throw httpError(410, 'This link has expired');
-    const out = await makePdf(state, by, t.k, t.i, t.f, t.t);
+    const out = await makePdf(state, by, t.k, t.i, t.f, t.t, { link: true });
     return { inline: { buffer: out.buffer, mime: 'application/pdf' } };
   }],
 

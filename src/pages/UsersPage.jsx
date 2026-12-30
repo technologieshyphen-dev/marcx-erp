@@ -153,7 +153,7 @@ function UserForm({ user, onClose }) {
         <Field label="Role">
           <div className="grid gap-2 sm:grid-cols-2">
             {Object.entries(ROLES)
-              .filter(([e]) => i.role === 'owner' || !['owner', 'admin'].includes(e) || user?.id === i.id)
+              .filter(([e]) => i.role === 'owner' || !['owner', 'admin', 'accountant'].includes(e) || user?.id === i.id)
               .map(([e, t]) => (
               <button
                 key={e}

@@ -403,10 +403,11 @@ export function VisibilityCard() {
       'Saved'
     );
   return (
-    <Card title="Who sees the staff profit" icon={EyeIcon}>
+    <Card title="Who sees what" icon={EyeIcon} sub="Old purchase rates, sold prices, buyers and the profit on an item are only for Hawas and Rifan">
       <div className="grid gap-3">
+        <Toggle checked={S.settings.staffSeesRange !== false} disabled={!owner} onChange={(v) => owner && set('staffSeesRange', v, 'Buying rate of today for staff')} label="Staff see today’s buying rate" hint="The range from the Prices page, on the purchase bill. Off: they see only the retail price, and you see under Prices, Bought for more, when they paid too much" />
         <Toggle checked={!!S.settings.staffProfitPartners} disabled={!owner} onChange={(v) => owner && set('staffProfitPartners', v, 'Staff profit report for partners')} label="Partners see the staff profit report" hint="Off: only Hawas" />
-        <Toggle checked={!!S.settings.staffSeesProfit} disabled={!owner} onChange={(v) => owner && set('staffSeesProfit', v, 'Own profit for staff')} label="Staff see their own profit" hint="Off: staff see only how many items they bought and sold, and their target" />
+        <Toggle checked={!!S.settings.staffSeesProfit} disabled={!owner} onChange={(v) => owner && set('staffSeesProfit', v, 'Own profit for staff')} label="Staff see their own profit" hint="The total of the month, never of one item. Off: staff see only how many items they bought and sold, and their target" />
       </div>
     </Card>
   );

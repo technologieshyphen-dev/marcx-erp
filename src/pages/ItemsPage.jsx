@@ -17,7 +17,7 @@ import {
   Tabs,
   Textarea,
 } from '../components/ui.jsx';
-import { can, isAdmin } from '../lib/access.js';
+import { can, isAdmin, seesCost } from '../lib/access.js';
 import { addItem, deleteRecord, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
 import { BRAND_CODES, CATEGORIES, brandCode, categoryOf, makeSku } from '../lib/catalog.js';
 import { inr } from '../lib/format.js';
@@ -394,6 +394,7 @@ export function ItemsPage() {
             </div>
             <DataTable
             exportName="items"
+              hide={seesCost(user) ? [] : ['lr']}
               rows={g}
               onRow={(e) => p && !e.deleted && c(e)}
               columns={[

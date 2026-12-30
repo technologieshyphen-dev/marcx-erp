@@ -7,7 +7,7 @@
 //   Data is never kept only in the browser (the browser holds just a cache of the Drive data).
 // A new install starts empty: the first visit shows the company + owner setup (no demo data).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { hashPassword, passwordProblem } from './lib/access.js';
+import { hashPassword, mayOpen, passwordProblem, seesPast } from './lib/access.js';
 import { createEngine } from './lib/engine.js';
 import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
@@ -20,7 +20,8 @@ import { BUILD } from './lib/build.js';
 import { DATA_VERSION } from './lib/migrate.js';
 
 const STORAGE_KEY = 'marcx-erp:local-book';
-const SERVER_CACHE_KEY = 'marcx-erp:drive-cache';
+const SERVER_CACHE_KEY = 'marcx-erp:book';
+const OLD_CACHE_KEY = 'marcx-erp:drive-cache'; // copies from before 30-12-2026 still hold old prices: they are removed
 const SESSION_KEY = 'marcx-session';
 /** The change that waits for “Undo”: if the phone dies in these seconds it is sent when the app opens again. */
 const UNSENT_KEY = 'marcx-erp:unsent';
@@ -57,6 +58,16 @@ const writeJson = (key, value) => {
     return false;
   }
 };
+/** The last book stays on the device for a quick start, with its day: a login without the old prices reads its own ones of today only. */
+const cacheBook = (state) => writeJson(SERVER_CACHE_KEY, { ...state, cachedOn: TODAY });
+const readCache = () => {
+  try {
+    localStorage.removeItem(OLD_CACHE_KEY);
+  } catch {}
+  const { cachedOn, ...book } = readJson(SERVER_CACHE_KEY) || {};
+  const me = book.users?.find((u) => u.id === readSession());
+  return me && (seesPast(me) || cachedOn === TODAY) ? book : null;
+};
 const readSession = () => {
   try {
     return localStorage.getItem(SESSION_KEY) || '';
@@ -72,7 +83,7 @@ const writeSession = (id) => {
 };
 
 export function StoreProvider({ children }) {
-  const [state, setState] = useState(() => readJson(SERVER_CACHE_KEY) || createEmptyData());
+  const [state, setState] = useState(() => readCache() || createEmptyData());
   const [sessionId, setSessionId] = useState(readSession);
   const [toasts, setToasts] = useState([]);
   const [theme, setTheme] = useState(() => {
@@ -128,18 +139,20 @@ export function StoreProvider({ children }) {
     if (h.before === syncedRef.current) {
       clearTimeout(timer.current);
       setSync((s) => ({ ...s, status: 'saved', pending: 0 }));
-      writeJson(SERVER_CACHE_KEY, h.before);
+      cacheBook(h.before);
     }
     toast('Taken back. Nothing was saved.');
   }, [releaseHold, toast]);
 
   /** Replaces the whole state with what the server has (after login, a pull or a restore). */
+  const loadedOn = useRef('');
   const adoptServerState = useCallback((serverState, rev) => {
+    loadedOn.current = TODAY;
     stateRef.current = serverState;
     syncedRef.current = serverState;
     revRef.current = rev;
     setState(serverState);
-    writeJson(SERVER_CACHE_KEY, serverState);
+    cacheBook(serverState);
     setSync((s) => ({ ...s, status: 'saved', rev, message: '', pending: 0 }));
   }, []);
 
@@ -272,7 +285,7 @@ export function StoreProvider({ children }) {
         revRef.current = res.rev;
         retry.current = 0;
         setSync((s) => ({ ...s, status: 'saved', rev: res.rev, savedAt: new Date().toISOString(), message: '', pending: 0 }));
-        writeJson(SERVER_CACHE_KEY, stateRef.current);
+        cacheBook(stateRef.current);
         flushing.current = null;
         if (stateRef.current !== syncedRef.current) schedule();
         else if (res.behind || hasShifts(shifts)) pull();
@@ -337,7 +350,8 @@ export function StoreProvider({ children }) {
             if (!document.querySelector('[role=dialog], dialog[open]')) window.location.reload();
             return;
           }
-          if (rev <= revRef.current) return;
+          // a new day: what a staff login entered yesterday now comes without its price
+          if (rev <= revRef.current && loadedOn.current === TODAY) return;
         }
         const { state: serverState, rev } = await api.data();
         if (!force && syncedRef.current && stateRef.current !== syncedRef.current) return;
@@ -361,7 +375,7 @@ export function StoreProvider({ children }) {
       writeJson(STORAGE_KEY, state);
       setSync((s) => ({ ...s, status: 'local', savedAt: new Date().toISOString() }));
     } else if (mode === 'server' && syncedRef.current && state !== syncedRef.current) {
-      writeJson(SERVER_CACHE_KEY, state);
+      cacheBook(state);
       setSync((s) => ({ ...s, status: hold.current ? 'held' : 'saving' }));
       schedule();
     }
@@ -419,7 +433,7 @@ export function StoreProvider({ children }) {
       clearInterval(id);
     };
   }, [watches, loadSystem]);
-  const alerts = useMemo(() => [...(watches ? system.alerts || [] : []), ...engine.alerts()].sort((a, b) => 'crit warn info'.indexOf(a.lvl) - 'crit warn info'.indexOf(b.lvl)), [engine, system, watches]);
+  const alerts = useMemo(() => [...(watches ? system.alerts || [] : []), ...engine.alerts().filter((a) => mayOpen(user, a.go))].sort((a, b) => 'crit warn info'.indexOf(a.lvl) - 'crit warn info'.indexOf(b.lvl)), [engine, system, watches, user]);
 
   /** Runs a mutation on a copy of the state; returns '' on success or the error message. */
   const update = useCallback(
@@ -563,6 +577,9 @@ export function StoreProvider({ children }) {
     if (modeRef.current === 'server') flush();
     writeSession('');
     setSessionId('');
+    try {
+      localStorage.removeItem(SERVER_CACHE_KEY); // the next person on this phone starts without this book
+    } catch {}
     if (modeRef.current === 'server') {
       tokenStore.set('');
       syncedRef.current = null;

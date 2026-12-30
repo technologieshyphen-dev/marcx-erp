@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { AddDocSheet, BillBadge, KycBadge } from '../components/documents.jsx';
 import { inr } from '../lib/format.js';
 import { Button, Card, DataTable, PageHeader, SearchInput, Select, Stat, Tabs } from '../components/ui.jsx';
-import { isAdmin, teamsOf } from '../lib/access.js';
+import { isAdmin, seesCost, teamsOf } from '../lib/access.js';
 import { addFollowup, setBillStatus } from '../lib/actions.js';
 import { TODAY, fmtDate, waLink } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
@@ -108,7 +108,7 @@ export function BillsPage() {
                 { key: 's', label: 'Bought by', render: (p) => c.staffName(p.staff) },
                 { key: 'r', label: 'Why', render: (p) => p.kycSkip?.reason || '' },
                 { key: 'st', label: 'ID', mobile: 'badge', render: (p) => <KycBadge contact={p.contact} /> },
-                { key: 'v', label: 'Value', num: true, mobile: 'amount', render: (p) => (p.total == null ? '' : inr(p.total)) },
+                ...(seesCost(user) ? [{ key: 'v', label: 'Value', num: true, mobile: 'amount', render: (p) => (p.total == null ? '' : inr(p.total)) }] : []),
                 {
                   key: 'x',
                   label: '',

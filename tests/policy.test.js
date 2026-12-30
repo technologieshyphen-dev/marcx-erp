@@ -53,7 +53,8 @@ test('staff see only their team: no partners, no other team prices or costs', as
   assert.deepEqual(s.priceList.map((r) => r.id), ['PL1']);
   assert.equal(s.units.find((u) => u.id === 'U1'), undefined); // sold by somebody else: not sent at all
   assert.equal(s.sales.length, 0); // other people's sales are not sent
-  assert.equal(s.units.find((u) => u.id === 'U2').price, 20000); // own team: visible
+  assert.equal(s.units.find((u) => u.id === 'U2').price, null); // his own purchase, but entered by somebody else: no price
+  assert.deepEqual(s.purchases.map((p) => [p.id, p.total, p.contact]), [['PB1', null, ''], ['PB2', null, 'K1']]);
   assert.ok(!s.users.find((u) => u.id === 'RIFAN').pass && !('email' in s.users.find((u) => u.id === 'RIFAN')));
   // cannot write sales or price lists
   assert.equal((await sync(tok.RAVI, [{ op: 'update', collection: 'sales', id: 'INV1', record: { id: 'INV1', status: 'cancelled' } }])).status, 403);
@@ -62,7 +63,7 @@ test('staff see only their team: no partners, no other team prices or costs', as
 
 test('billing login sees tax invoices only and never purchase costs', async () => {
   const s = (await api.call('GET', '/data', undefined, tok.BILL)).body.state;
-  assert.deepEqual(s.sales.map((x) => x.id), ['INV1']);
+  assert.deepEqual(s.sales, []); // the bills of others say who bought and for how much
   assert.ok(s.units.every((u) => u.price === null));
   assert.ok(s.purchases.every((p) => p.total === null && !p.contact));
   assert.ok(!s.contacts[0].idno);
@@ -90,8 +91,8 @@ test('admin (Rifan) cannot create or change owner / admin logins; office sees no
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'X', record: user('X', 'owner') }])).status, 403);
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'Y', record: user('Y', 'staff', { team: 'retail' }) }])).status, 200);
   const s = (await api.call('GET', '/data', undefined, tok.OFFICE)).body.state;
-  // the money itself stays in the accounts, without saying whose it is
-  assert.ok(s.capital.every((x) => x.who === '' && !('remark' in x)));
+  assert.deepEqual(s.capital, []);
+  assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'CA', record: user('CA', 'accountant') }])).status, 403, 'a login that sees the whole book is for Hawas to give');
   assert.equal((await sync(tok.OFFICE, [{ op: 'create', collection: 'capital', id: 'C-X', record: { id: 'C-X', who: '', kind: 'introduced', amount: 1 } }])).status, 403);
   assert.equal(s.settings.profitSplits, undefined);
   // settings: office may not change company settings, and a trimmed copy never wipes hidden ones

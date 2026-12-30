@@ -15,25 +15,25 @@ export const ROLES = {
     label: 'Accountant / CA',
     short: 'CA',
     tone: 'ok',
-    desc: 'All books, GST workspace, reports; no settings or users',
+    desc: 'All books with every price, buyer and profit, GST workspace, reports; no settings or users. Only Hawas can make this login',
   },
   ops: {
     label: 'Office manager',
     short: 'Office',
     tone: 'accent',
-    desc: 'Buying, stock, sales, HR & leave; views money',
+    desc: 'Buying, stock, sales, documents, HR & leave. No old prices, buyers, dues, profit or bank',
   },
   staff: {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Attendance, leave and pay of their own; adds purchases and sales; sees the price list. No other sales, no cost, profit or cash',
+    desc: 'Attendance, leave and pay of their own; adds purchases and sales; sees the retail price. No old prices, no buyers, no cost, profit or cash',
   },
   billing: {
     label: 'Billing – GST bills only',
     short: 'Billing',
     tone: 'accent',
-    desc: 'Creates and sees only GST bills (and their notes / returns); no purchase prices, profit or partners',
+    desc: 'Makes GST bills only, and sees the ones of today. No old prices, buyers, profit or partners',
   },
   investor: {
     label: 'Partner / investor (own account only)',
@@ -114,29 +114,21 @@ export const PERMISSIONS = {
     followups: ACCESS_FULL,
     custdocs: ACCESS_FULL,
   },
+  // No page with old prices, buyers, dues or bank lines: those are for Hawas and Rifan only.
   ops: {
     items: ACCESS_FULL,
     attendance: ACCESS_FULL,
-    today: ACCESS_VIEW,
-    dues: ACCESS_VIEW,
-    receipts: ACCESS_VIEW,
     hr: ACCESS_FULL,
-    gst: ACCESS_VIEW,
     home: ACCESS_FULL,
     alerts: ACCESS_FULL,
     stock: ACCESS_FULL,
     purchases: ACCESS_FULL,
     sales: ACCESS_FULL,
     contacts: ACCESS_FULL,
-    payments: ACCESS_VIEW,
-    banking: ACCESS_VIEW,
     expenses: ACCESS_VIEW,
-    reports: ACCESS_VIEW,
     docs: ACCESS_FULL,
     approvals: ACCESS_OWN,
     prices: ACCESS_VIEW,
-    returns: ACCESS_FULL,
-    exports: ACCESS_FULL,
     bills: ACCESS_FULL,
     followups: ACCESS_FULL,
     custdocs: ACCESS_FULL,
@@ -165,7 +157,6 @@ export const PERMISSIONS = {
     sales: ACCESS_FULL,
     contacts: ACCESS_FULL,
     docs: ACCESS_VIEW,
-    returns: ACCESS_FULL,
     approvals: ACCESS_OWN,
     prices: ACCESS_OWN,
     followups: ACCESS_OWN,
@@ -181,10 +172,23 @@ PERMISSIONS.admin = { ...PERMISSIONS.owner };
 /** Roles that may approve change requests and see everything. */
 export const ADMIN_ROLES = ['owner', 'admin'];
 export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
-/** Purchase cost, profit and partner figures are hidden from these roles (also removed by the server). */
-/** Staff logins do not carry the receipts, so what a dealer paid or still owes is not shown to them (it would be wrong). */
-export const seesDues = (u) => !!u && !['staff', 'investor'].includes(u.role);
-export const seesCost = (u) => !!u && !['staff', 'billing', 'investor'].includes(u.role);
+/**
+ * Old prices: what we paid before, what an item was sold for, who bought it, the profit on an item, dues.
+ * Only Hawas and Rifan (and an accountant, whose login only Hawas can make: he works with the whole book).
+ * Every other login gets them neither on the screen nor from the server (server/policy.js). What somebody
+ * entered today stays readable for him until midnight, so that he can finish the bill and send it.
+ */
+export const seesPast = (u) => isAdmin(u) || u?.role === 'accountant';
+export const seesDues = seesPast;
+export const seesCost = seesPast;
+/** Today's buying rate from the Prices page: Hawas can hide it from everybody who does not see the old prices (Settings). */
+export const seesRange = (u, settings) => seesPast(u) || (!!u && ['staff', 'ops'].includes(u.role) && settings?.staffSeesRange !== false);
+/** May this login open the page a link leads to? Used for alerts, which are worked out from what the login has. */
+const LINK_AREA = { profit: 'partners', dues: 'dues', party: 'dues', banking: 'banking', payments: 'payments', receipts: 'receipts', expenses: 'expenses', credit: 'credit', reports: 'reports', gst: 'gst', investors: 'investors', payroll: 'payroll', returns: 'returns', settings: 'settings', users: 'users', audit: 'audit', sheet: 'settings' };
+export const mayOpen = (u, path) => {
+  const page = String(path || '').split(/[/?#]/)[1] || '';
+  return !LINK_AREA[page] || !!PERMISSIONS[u?.role]?.[LINK_AREA[page]];
+};
 /** May this login see the wholesale price? The owner and the admins always; for everybody else Hawas ticks it in Users & roles. */
 export const seesWholesale = (u) => isAdmin(u) || (!!u && u.role !== 'investor' && u.wholesale === true);
 /** Pages whose "New / Add" button the owner can switch on or off for each login. */

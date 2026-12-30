@@ -101,7 +101,7 @@ test('accounts: last 4 digits only, UPI needs a bank, an account with money cann
   assert.deepEqual(payVia(s, { mode: 'Cheque' }), { acct: 'A-BANK', mode: 'Cheque' });
 });
 
-test('the office manager sees the true balances, but not whose capital it is', async () => {
+test('the office manager sees neither the balances nor whose capital it is', async () => {
   const { redactFor } = await import('../server/policy.js');
   const s = createEmptyData({ company: 'T', gstin: '32ABCDE1234F1Z5', state: 'Kerala', openingDate: '2026-12-06' }, { name: 'Hawas', username: 'h', pass: 'x' });
   s.investors = [{ id: 'V1', name: 'Shabeer', kind: 'investor', terms: [] }];
@@ -111,8 +111,8 @@ test('the office manager sees the true balances, but not whose capital it is', a
     { id: 'C3', who: 'V1', kind: 'profit_paid', date: '2026-12-09', amount: 4000, mode: 'Bank', acct: 'A-BANK', status: 'ok' },
   ];
   const seen = redactFor(s, { id: 'U5', role: 'ops', active: true });
-  assert.equal(createEngine(seen).money().total, createEngine(s).money().total);
-  assert.equal(createEngine(seen).balanceCheck().difference, createEngine(s).balanceCheck().difference);
+  assert.ok(createEngine(s).money().total > 0);
   assert.ok(!JSON.stringify(seen).includes('Shabeer'));
-  assert.deepEqual(seen.capital.map((x) => x.id), ['C1', 'C3']);
+  assert.deepEqual(seen.capital, []);
+  assert.ok(seen.accounts.every((a) => !('opening' in a)));
 });

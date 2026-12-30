@@ -530,8 +530,8 @@ test('API: staff see their own work only, and no profit unless Hawas allows it',
   const s = await data(tok.asha);
   const me = s.users.find((u) => u.id === 'Asha').staffId;
   assert.equal(s.sales.length, 0);
-  assert.ok(s.purchases.filter((p) => p.total != null).every((p) => p.staff === me));
-  assert.ok(s.units.every((u) => u.price == null || s.purchases.find((p) => p.id === u.pb).staff === me));
+  assert.ok(s.purchases.every((p) => p.total === null && (!p.staff || p.staff === me)));
+  assert.ok(s.units.every((u) => u.price === null));
   for (const c of ['investors', 'capital', 'credits', 'expenses', 'shares', 'mails', 'receipts']) assert.deepEqual(s[c] || [], [], c);
   assert.ok(s.contacts.every((k) => !('opening' in k) && !('openingLines' in k)));
   assert.equal(s.mine.months['2026-12'].bought, 4);
@@ -542,7 +542,7 @@ test('API: staff see their own work only, and no profit unless Hawas allows it',
   await save(tok.hawas, (x) => (x.settings.staffSeesProfit = true));
   assert.equal((await data(tok.asha)).mine.months['2026-12'].profit, 21000);
   // adds a sale in her own name, but not in another one's
-  const unit = s.units.find((u) => u.status === 'in_stock' && u.price != null);
+  const unit = s.units.find((u) => u.status === 'in_stock');
   const sale = (staff) => (x) => A.createSale(x, { date: TODAY, tax: 'bos', staff, buyer: { name: 'Walk in', phone: '9847055555', type: 'customer' }, lines: [{ unit: unit.id, price: 99000 }] }, 'Asha');
   assert.equal((await send(tok.asha, await data(tok.asha), sale('S1'))).status, 403);
   const after = await save(tok.asha, sale(me));

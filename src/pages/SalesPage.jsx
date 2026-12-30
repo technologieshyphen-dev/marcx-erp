@@ -101,7 +101,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let [l, u] = useState(() => {
     let e = preset && c.U(preset);
     let t =
-      e?.status === 'at_dealer'
+      e?.status === 'at_dealer' && e.dealer
         ? {
             ...c.C(e.dealer),
             _filled: e.dealer,
@@ -403,12 +403,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {' · '}
                         {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
                         {' days '}
-                        {e.status === 'at_dealer' && (
-                          <b className="text-warn">
-                            {'· at '}
-                            {c.C(e.dealer).name}
-                          </b>
-                        )}
+                        {e.status === 'at_dealer' && <b className="text-warn">{`· at ${e.dealer ? c.C(e.dealer).name : 'a dealer'}`}</b>}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1">
                         <BillBadge unit={e} short />
@@ -683,6 +678,7 @@ function SaleDetail({ id, onClose }) {
               Cancel
             </Button>
             <SharePdfButton kind="sale" id={h.id} phone={_.phone} text={T} />
+            {can(user, 'returns') && <>
             <Button
               variant="secondary"
               icon={CircleMinusIcon}
@@ -717,6 +713,7 @@ function SaleDetail({ id, onClose }) {
                           >
               Debit note
             </Button>
+            </>}
             <Button
               variant="secondary"
               icon={FileTextIcon}

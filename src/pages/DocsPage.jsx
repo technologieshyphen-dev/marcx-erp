@@ -675,7 +675,7 @@ function listDocuments(e, t) {
         amt: t.price,
       })
     );
-  t.purchases.forEach((t) =>
+  t.purchases.filter((t) => t.total != null).forEach((t) =>
     n.push({
       id: `PV:${t.id}`,
       no: t.id.replace('PB', 'PV'),

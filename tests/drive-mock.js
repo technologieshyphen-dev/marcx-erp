@@ -6,6 +6,7 @@ export async function startDriveMock() {
   const files = new Map(); // id -> { id, name, mimeType, parents, appProperties, content, trashed, modifiedTime }
   const calls = [];
   const mails = [];
+  const broken = new Set(); // ids of files that Google refuses to change
   let seq = 0;
 
   const matches = (f, query) => {
@@ -152,6 +153,7 @@ export async function startDriveMock() {
     if (m && req.method === 'PATCH') {
       const f = files.get(m[1]);
       if (!f) return json(404, { error: { message: 'File not found' } });
+      if (broken.has(m[1])) return json(403, { error: { message: 'The user does not have write access' } });
       f.content = /json|text|csv/.test(String(req.headers['content-type']).replace('spreadsheetml', '')) ? raw : rawBuf;
       f.modifiedTime = new Date().toISOString();
       return json(200, pub(f));
@@ -162,6 +164,7 @@ export async function startDriveMock() {
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     files,
+    broken,
     ocr,
     quota,
     calls,

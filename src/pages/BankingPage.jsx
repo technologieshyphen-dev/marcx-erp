@@ -10,38 +10,37 @@ import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { MONEY_RECORDS, accountLabel } from '../lib/money.js';
 import { periodShort } from '../lib/periods.js';
+import { isDocNo } from '../lib/series.js';
+import { useRemove } from '../components/remove.jsx';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { downloadPdf } from '../sync/client.js';
 
 const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Income: 'ok', Investor: 'brand', Partner: 'brand', Credit: 'accent', Payroll: 'muted', Opening: 'muted', Transfer: 'accent', Stock: 'warn' };
 
-/** Correct an entry that was booked to the wrong account, or cancel a move. */
+/** Correct an entry that was booked to the wrong account. */
 function EntrySheet({ row, onClose }) {
   const { user } = useStore();
   const change = useChange();
   const [to, setTo] = useState({ acct: '', mode: '' });
   const [reason, setReason] = useState('');
   const [kind, id] = row.k;
-  const transfer = kind === 'transfer';
   const send = () => {
-    const ok = transfer
-      ? change('voidTransfer', { id, reason }, { ref: id, summary: inr(row.inn || row.out), okMessage: 'Move cancelled' })
-      : change('moveEntry', { kind, id, acct: to.acct, reason }, { ref: row.ref || row.desc, summary: `${row.acct} → other account · ${inr(row.inn || row.out)}`, okMessage: 'Moved to the right account' });
+    const ok = change('moveEntry', { kind, id, acct: to.acct, reason }, { ref: row.ref || row.desc, summary: `${row.acct} → other account · ${inr(row.inn || row.out)}`, okMessage: 'Moved to the right account' });
     if (ok) onClose();
   };
   return (
     <Sheet
       open
       onClose={onClose}
-      title={transfer ? 'Cancel this move?' : 'Wrong account?'}
+      title="Wrong account?"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
-          <Button variant={transfer ? 'danger' : 'primary'} disabled={(!transfer && !to.acct) || reason.trim().length < 4} onClick={send}>
-            {isAdmin(user) ? (transfer ? 'Cancel the move' : 'Move to this account') : 'Send for approval'}
+          <Button disabled={!to.acct || reason.trim().length < 4} onClick={send}>
+            {isAdmin(user) ? 'Move to this account' : 'Send for approval'}
           </Button>
         </>
       }
@@ -53,9 +52,9 @@ function EntrySheet({ row, onClose }) {
             {fmtDate(row.date)} · {row.acct} · <b className={row.inn ? 'text-pos' : 'text-neg'}>{inr(row.inn || row.out)}</b> {row.inn ? 'in' : 'out'}
           </span>
         </div>
-        {!transfer && <AccountField label="The right account" use="fix" acct={to.acct} mode={to.mode} onChange={setTo} />}
+        <AccountField label="The right account" use="fix" acct={to.acct} mode={to.mode} onChange={setTo} />
         <Field label="Reason" required hint="Kept in the audit log">
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={transfer ? 'Entered by mistake' : 'It was paid from the bank'} />
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="It was paid from the bank" />
         </Field>
       </div>
     </Sheet>
@@ -77,10 +76,11 @@ export function BankingPage() {
   const [dates, setDates] = useState({ from: range.start, to: TODAY });
   const [moving, setMoving] = useState(false);
   const [fix, setFix] = useState(null);
+  const del = useRemove('transfers');
   const m = c.money();
   const [from, to] = span === 'month' ? [range.start, range.end] : span === 'dates' ? [dates.from, dates.to] : ['', '9999-12-31'];
   const st = c.accountStatement(acct, from, to);
-  const rows = st.rows.filter((r) => (!src || r.src === src) && textMatch(q, [r.desc, r.ref, r.mode, r.src, r.utr, r.acct, String(r.inn || r.out)])).reverse();
+  const rows = st.rows.filter((r) => (!src || r.src === src) && textMatch(q, [r.desc, r.ref, c.billNo(r.ref), r.mode, r.src, r.utr, r.acct, String(r.inn || r.out)])).reverse();
   const picked = m.accounts.find((a) => a.id === acct);
   const mayFix = can(user, 'banking', 'full') || canAsk(user, 'payments');
   const sources = [...new Set(c.cashEntries().map((r) => r.src))];
@@ -159,7 +159,7 @@ export function BankingPage() {
               exportRows={() => [
                 ['Date', 'Details', 'Kind', 'Reference', 'UTR', 'Account', 'How', 'In', 'Out', 'Balance'],
                 ['', 'Opening balance', '', '', '', '', '', '', '', st.opening],
-                ...st.rows.map((r) => [r.date, r.desc, r.src, r.ref, r.utr || '', r.acct, r.mode, r.inn || '', r.out || '', Math.round(r.bal * 100) / 100]),
+                ...st.rows.map((r) => [r.date, r.desc, r.src, c.billNo(r.ref), r.utr || '', r.acct, r.mode, r.inn || '', r.out || '', Math.round(r.bal * 100) / 100]),
               ]}
               rows={rows}
               rowKey={(r) => `${r.k?.join(':') || r.src}${r.desc}${r.acctId}${r.bal}${r.date}`}
@@ -175,7 +175,7 @@ export function BankingPage() {
                   render: (r) => (
                     <div>
                       <b className="font-semibold">{r.desc}</b>
-                      <span className="block text-[11.5px] font-normal text-muted">{[/\//.test(r.ref) ? r.ref : '', r.utr && r.utr !== r.ref ? r.utr : '', r.via && `by ${r.via}`].filter(Boolean).join(' · ')}</span>
+                      <span className="block text-[11.5px] font-normal text-muted">{[isDocNo(r.ref) ? c.billNo(r.ref) : '', r.utr && r.utr !== r.ref ? r.utr : '', r.via && `by ${r.via}`].filter(Boolean).join(' · ')}</span>
                     </div>
                   ),
                 },
@@ -190,8 +190,8 @@ export function BankingPage() {
                   label: '',
                   render: (r) =>
                     canFix(r) && (
-                      <Button size="sm" variant="ghost" icon={Undo2Icon} onClick={(e) => (e.stopPropagation(), setFix(r))}>
-                        {r.k[0] === 'transfer' ? 'Cancel' : 'Wrong account?'}
+                      <Button size="sm" variant="ghost" icon={Undo2Icon} onClick={(e) => (e.stopPropagation(), r.k[0] === 'transfer' ? del.ask(r.k[1]) : setFix(r))}>
+                        {r.k[0] === 'transfer' ? del.word : 'Wrong account?'}
                       </Button>
                     ),
                 },
@@ -202,6 +202,7 @@ export function BankingPage() {
         </Card>
       )}
       {moving && <TransferSheet from={picked?.id} onClose={() => setMoving(false)} />}
+      {del.ui}
       {fix && <EntrySheet row={fix} onClose={() => setFix(null)} />}
     </>
   );

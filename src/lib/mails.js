@@ -1,0 +1,31 @@
+// The kinds of e-mail the system sends. Each has a switch in Settings (settings.mails), on from the start.
+/** [id, label, hint, group] */
+export const MAIL_TYPES = [
+  ['invest', 'Money put in', 'To the partner or investor', 'Partners and investors'],
+  ['withdraw', 'Money taken out', 'To the partner or investor', 'Partners and investors'],
+  ['commission', 'Commission paid', 'To the partner or investor', 'Partners and investors'],
+  ['profit', 'Profit paid', 'To the investor', 'Partners and investors'],
+  ['share', 'Profit share paid', 'To the partner', 'Partners and investors'],
+  ['account', 'Other entries on the account', 'Profit share written, moved between accounts, entry cancelled', 'Partners and investors'],
+  ['salary', 'Salary slip', 'To the staff member when the salary is paid, with the PDF', 'Staff'],
+  ['advance', 'Advance slip', 'To the staff member when an advance is given, with the PDF', 'Staff'],
+  ['link', 'Login links', 'First login and “Get a sign-in link by e-mail”', 'Logins and codes'],
+  ['login', 'Login codes', 'The code after the password (Hawas, Rifan, the CA)', 'Logins and codes'],
+  ['code', 'Codes for deleting and for Settings', 'Always on: without the code nothing can be deleted', 'Logins and codes'],
+  ['approval', 'Approval requests', 'With “Approve” and “Reject”', 'For the company'],
+  ['report', 'Month report saved', '', 'For the company'],
+  ['storage', 'Google Drive almost full', '', 'For the company'],
+];
+export const ALWAYS_ON = ['code'];
+/** Entries of the log from before the kinds had their own names. */
+const OLD = { proof: 'Partner / investor', capital: 'Partner / investor' };
+export const mailLabel = (kind) => MAIL_TYPES.find(([id]) => id === kind)?.[1] || OLD[kind] || kind;
+/** Is this kind switched on? The login code follows “Two-step sign-in”. */
+export const mailOn = (settings, kind) => (ALWAYS_ON.includes(kind) ? true : kind === 'login' ? !!settings?.twoStep : settings?.mails?.[kind] !== false);
+/** Which kind an entry on a capital account is. */
+export const capitalMail = (kind, partner) => ({ introduced: 'invest', withdrawn: 'withdraw', drawings: 'withdraw', profit_paid: partner ? 'share' : 'profit' })[kind] || 'account';
+/** Kinds that belong to partners and investors: only the owner sees them in the log. */
+export const INVESTOR_MAILS = ['invest', 'withdraw', 'commission', 'profit', 'share', 'account', 'proof'];
+
+/** Expenses that are money for a partner or investor: they lower the profit and never the money he put in. */
+export const PAID_TO_INVESTOR = { 'Investor profit': 'profit', Commission: 'commission' };

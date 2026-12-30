@@ -1,6 +1,6 @@
 // Everything that happened on a day, in the order of time: money in and out, and the bills written.
 import { indiaTime } from './format.js';
-import { billName } from './series.js';
+import { billName, buyName } from './series.js';
 
 export const MOVE_TYPES = {
   sale: 'Sale bill', receipt: 'Money from dealer', purchase: 'Purchase bill', payment: 'Payment to seller', expense: 'Expense', saleExp: 'Expense of a sale', repair: 'Repair', income: 'Other income', credit: 'Credit given', creditBack: 'Credit came back',
@@ -32,7 +32,7 @@ export function attachMoves(e, api) {
     });
     api.purchases().forEach((p) => {
       const k = api.C(p.contact);
-      add({ date: p.date, type: 'purchase', person: k.name, phone: k.phone, bill: p.total, no: p.id, ref: p.id, desc: p.lines.map((u) => api.uname(api.U(u))).join(', '), staff: p.staff || '', go: `/purchases?open=${enc(p.id)}` }, p);
+      add({ date: p.date, type: 'purchase', person: k.name, phone: k.phone, bill: p.total, no: buyName(p), ref: p.id, desc: p.lines.map((u) => api.uname(api.U(u))).join(', '), staff: p.staff || '', go: `/purchases?open=${enc(p.id)}` }, p);
     });
     api.cashEntries().forEach((x) => {
       const [kind, id] = x.k || [];

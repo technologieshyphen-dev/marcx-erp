@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router';
 import { can, isAdmin } from '../lib/access.js';
 import { TODAY, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { REPORTS, buildReports, compareMonths, reportRange } from '../lib/monthreport.js';
-import { refPath } from '../lib/openref.js';
+import { refPath } from '../lib/refpath.js';
 import { periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';

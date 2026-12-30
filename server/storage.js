@@ -220,8 +220,8 @@ export class DriveStorage {
     return { id: f.id, link: f.webViewLink || '' };
   }
   // ---- a real Google Sheet, written and read as Excel (needs nothing but the Drive permission the app has) ----
-  async makeSheet(name, buffer) {
-    const f = await drive.createFile({ name, parent: (await this.folder()).id, content: buffer, mimeType: 'application/vnd.google-apps.spreadsheet', contentType: SHEET, appProperties: { marcxKey: 'price-sheet' } });
+  async makeSheet(name, buffer, key = 'price-sheet') {
+    const f = await drive.createFile({ name, parent: (await this.folder()).id, content: buffer, mimeType: 'application/vnd.google-apps.spreadsheet', contentType: SHEET, appProperties: { marcxKey: key } });
     return this.sheetInfo(f.id);
   }
   async sheetInfo(id) {

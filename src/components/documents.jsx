@@ -411,7 +411,7 @@ export function DocRow({ doc, showDeal, note }) {
   const [sheet, setSheet] = useState('');
   const kyc = isKycType(doc.type);
   const locked = !doc.fileId; // an ID file this login may not open
-  const deal = doc.pb || doc.sale || doc.rcpt || '';
+  const deal = c.billNo(doc.pb || doc.sale || doc.rcpt || '');
   const share = SHAREABLE_DOCS.includes(doc.type);
   const mayChange = !locked && (!kyc || canOpenKyc(user)) && user.role !== 'investor';
   const act = 'min-h-10 min-w-10';
@@ -647,7 +647,7 @@ export function ShareDocsSheet({ unitIds = [], docs: given, phone, title, onClos
       {uniq.length ? (
         <div className="grid gap-3">
           {uniq.map((d) => (
-            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${docLabel(d)} · ${c.U(d.unit)?.serial || d.pb || d.sale || d.rcpt || ''}`} hint={d.original?.shop || d.note || ''} />
+            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${docLabel(d)} · ${c.U(d.unit)?.serial || c.billNo(d.pb || d.sale || d.rcpt || '')}`} hint={d.original?.shop || d.note || ''} />
           ))}
           <Field label="Link works for">
             <Segmented

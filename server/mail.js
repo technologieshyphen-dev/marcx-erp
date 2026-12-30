@@ -2,7 +2,7 @@
 // (the refresh token needs the gmail.send scope – see scripts/google-auth.mjs).
 import { config } from './config.js';
 import { googleCreds } from './credentials.js';
-import { DriveError, accessToken } from './google.js';
+import { DriveError, accessToken, accountOf } from './google.js';
 
 const encodeHeader = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString('base64')}?=`);
 
@@ -11,13 +11,23 @@ export async function mailAvailable() {
   return c?.kind === 'oauth' && (!c.scope || c.scope.includes('gmail.send'));
 }
 
-export async function sendMail({ to, subject, text, html }) {
+/** The Google account every e-mail is sent from: the one that is connected in Settings. */
+export async function companyMail() {
+  return (await googleCreds())?.email || (await accountOf().catch(() => '')) || '';
+}
+
+const fold = (b64) => b64.replace(/(.{76})/g, '$1\r\n');
+const ascii = (name) => String(name).replace(/[^\x20-\x7e]/g, '-').replace(/["\\]/g, '');
+/** to: one address or several with a comma. files: [{ name, content: Buffer, mime }] */
+export async function sendMail({ to, subject, text, html, files = [] }) {
   if (!(await mailAvailable())) throw new DriveError('E-mail is not set up (needs the Google OAuth login with Gmail permission).', 503);
   const boundary = `b${Date.now().toString(36)}`;
+  const outer = `m${boundary}`;
   const mime = [
     `To: ${to}`,
     `Subject: ${encodeHeader(subject)}`,
     'MIME-Version: 1.0',
+    ...(files.length ? [`Content-Type: multipart/mixed; boundary="${outer}"`, '', `--${outer}`] : []),
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
     `--${boundary}`,
@@ -29,6 +39,8 @@ export async function sendMail({ to, subject, text, html }) {
     '',
     html || String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>'),
     `--${boundary}--`,
+    ...files.flatMap((f) => [`--${outer}`, `Content-Type: ${f.mime || 'application/pdf'}; name="${ascii(f.name)}"`, 'Content-Transfer-Encoding: base64', `Content-Disposition: attachment; filename="${ascii(f.name)}"; filename*=UTF-8''${encodeURIComponent(f.name)}`, '', fold(f.content.toString('base64'))]),
+    ...(files.length ? [`--${outer}--`] : []),
   ].join('\r\n');
   const token = await accessToken();
   const res = await fetch(`${config.gmailApi}/users/me/messages/send`, {

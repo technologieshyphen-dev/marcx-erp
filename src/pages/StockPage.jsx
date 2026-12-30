@@ -222,7 +222,7 @@ function UnitDetail({ id, onClose, onSend }) {
           ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
           ...(s.warrantyTill ? [['Warranty till', fmtDate(s.warrantyTill)]] : []),
           ['Bought in', r.pName(r.pOf(r.P(s.pb)))],
-          ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
+          ['Bought on', `${fmtDate(c.date)} · ${r.billNo(c.id)}`],
           ...(c.contact ? [['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`]] : []),
           ...(c.staff ? [['Handled by', r.staffName(c.staff)]] : []),
           ['Days in stock', s.status === 'sold' ? '—' : `${r.unitAge(s)} days`],
@@ -401,7 +401,7 @@ export function StockPage() {
   };
   const unitWords = (u) => {
     const pb = c.P(u.pb) || {};
-    return [u.id, u.serial, u.tempId, u.cond, c.C(pb.contact).name, pb.staff && c.staffName(pb.staff), u.dealer && c.C(u.dealer).name, ...c.docsOf(u.pb, u.id).flatMap((d) => [d.original?.billNo, d.original?.shop])].filter(Boolean).join(' ');
+    return [u.id, u.serial, u.tempId, u.pb, c.billNo(u.pb), u.cond, c.C(pb.contact).name, pb.staff && c.staffName(pb.staff), u.dealer && c.C(u.dealer).name, ...c.docsOf(u.pb, u.id).flatMap((d) => [d.original?.billNo, d.original?.shop])].filter(Boolean).join(' ');
   };
   let hit = false; // the search found single units (a serial number), so they are shown at once
   let groups = groupBySku(S, all.filter(fits)).map((g) => {

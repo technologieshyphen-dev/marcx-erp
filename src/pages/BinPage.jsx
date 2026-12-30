@@ -1,5 +1,5 @@
-import { RotateCcwIcon, Trash2Icon } from 'lucide-react';
-import { useState } from 'react';
+import { RotateCcwIcon, SheetIcon, Trash2Icon } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Callout, Card, DataTable, Empty, PageHeader, SearchInput } from '../components/ui.jsx';
 import { restoreRecord } from '../lib/actions.js';
 import { daysBetween, fmtDateTime, inr, TODAY } from '../lib/format.js';
@@ -8,9 +8,13 @@ import { BIN_DAYS, REMOVABLE } from '../lib/remove.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 
-/** Deleted records wait here for 30 days. Only admins see this page. */
+/** Deleted records wait here for 30 days. Admins see them; only the owner deletes. The Google Sheet keeps every one for ever. */
 export function BinPage() {
-  const { S, act, toast, saveNow, syncNow } = useStore();
+  const { S, act, user, toast, saveNow, syncNow } = useStore();
+  const [sheet, setSheet] = useState(null);
+  useEffect(() => {
+    if (user.role === 'owner') api.deletedSheet().then(setSheet, () => null);
+  }, [user.role, S.bin]);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState('');
   const hidden = ['items', 'users', 'contacts', 'proformas'].flatMap((c) =>
@@ -35,7 +39,19 @@ export function BinPage() {
   };
   return (
     <>
-      <PageHeader title="Recycle bin" sub={`Deleted records stay here for ${BIN_DAYS} days and can be put back with everything that belonged to them.`} />
+      <PageHeader
+        title="Recycle bin"
+        sub={`Deleted records stay here for ${BIN_DAYS} days and can be put back with everything that belonged to them.`}
+        actions={
+          sheet?.link && (
+            <a href={sheet.link} target="_blank" rel="noreferrer">
+              <Button variant="secondary" icon={SheetIcon}>
+                Google Sheet of all deleted records
+              </Button>
+            </a>
+          )
+        }
+      />
       <Card>
         <div className="flex flex-col gap-3">
           <SearchInput value={q} onChange={setQ} placeholder="Search number, name, reason…" />
@@ -57,7 +73,7 @@ export function BinPage() {
           ) : (
             <Empty icon={Trash2Icon} text="The recycle bin is empty" />
           )}
-          <Callout tone="info">After {BIN_DAYS} days a record is gone for good, together with its photos. Who deleted it, when and why stays in the audit log for ever.</Callout>
+          <Callout tone="info">After {BIN_DAYS} days a record is gone for good, together with its photos. Who deleted it, when and why stays in the audit log for ever{user.role === 'owner' ? ', and the Google Sheet “MARCX deleted records” keeps a copy of every detail' : ''}.</Callout>
         </div>
       </Card>
     </>

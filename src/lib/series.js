@@ -58,7 +58,7 @@ export function takeSaleNo(e) {
 export function setSaleSeries(e, { prefix, next }) {
   const p = String(prefix || '').trim().toUpperCase();
   if (!PREFIX_RE.test(p)) throw new Error('Prefix: 2 to 5 letters, for example MRC');
-  if (['PB', 'PM', 'PR', 'PF', 'CN', 'DN', 'SR', 'RF', 'RR', 'DC', 'CR', 'TR', 'CAP', 'HR', 'PRN', 'MX', 'INV', 'BOS'].includes(p)) throw new Error(`${p} is used for another kind of entry — choose other letters`);
+  if (['PB', 'PM', 'PR', 'PF', 'CN', 'DN', 'SR', 'RF', 'RR', 'DC', 'CR', 'TR', 'CAP', 'HR', 'PRN', 'MX', 'TMP', 'INV', 'BOS'].includes(p)) throw new Error(`${p} is used for another kind of entry — choose other letters`);
   const last = lastSaleNo({ ...e, n: {} }, p);
   const n = Math.round(+next);
   if (!(n > 0)) throw new Error('Type the next bill number');
@@ -76,3 +76,83 @@ export function startSaleSeries(e) {
   const p = sheetPrefix(e);
   return p ? setSaleSeries(e, { prefix: p, next: lastSaleNo(e, p) + 1 }) : '';
 }
+
+// ---- purchase bills: MX-444, MX-445 … --------------------------------------------------------------------------------
+//   settings.purchaseNo = { prefix: 'MX', next: 444 }   the owner lines it up with his sheet
+//   n['MX'] = 443                                         the last number given
+// The bills of before keep their number (PB/26-27/0061) in the book; people see the number of the sheet: MX-442.
+export const BUY = 'MX';
+const BUY_ID = /^MX-(\d{1,6})$/;
+/** All sheet numbers a purchase carries: "Sheet: mrc-386", "Sheet bill mrc-442", "mrc 442". The first one is its number. */
+function buySheetNos(p) {
+  if (!p || BUY_ID.test(p.id)) return [];
+  const own = sheetNo(p);
+  const text = `${p.remark || ''} ${p.notes || ''}`;
+  const more = [...text.matchAll(/\bmrc[\s.:#-]*(\d{1,6})\b/gi), ...text.matchAll(/\bsheet\s+(?:bill|no|number|item)\b[\s.:#(-]*(?:no\b[\s.:#-]*)?(\d{1,6})\b/gi)].map((m) => +m[1]);
+  return [...new Set([...(own ? [own.no] : []), ...more])];
+}
+/** The number people know a purchase by: its own MX number, else the number of the sheet, else the old PB number. */
+export function buyName(p) {
+  const [no] = buySheetNos(p);
+  return no ? `${BUY}-${no}` : p?.id || '';
+}
+/** Is this the number of a purchase bill (and not of a sale)? */
+export const isBuyNo = (v) => /^PB\//.test(v || '') || BUY_ID.test(v || '');
+/** A number of the book, not a free text: PM/26-27/0001, MRC-440, MX-444. */
+export const isDocNo = (v) => /\/|^[A-Z]{2,5}-\d+$/.test(v || '');
+/** The old number of a bill that is shown with its sheet number, else ''. */
+export const oldBuyNo = (p) => (p && buyName(p) !== p.id ? p.id : '');
+/** Purchases that keep the PB number, because nobody wrote a sheet number on them. */
+export const withoutSheetNo = (e) => (e.purchases || []).filter((p) => !BUY_ID.test(p.id) && buyName(p) === p.id);
+
+export function lastBuyNo(e) {
+  let last = +e.n?.[BUY] || 0;
+  for (const p of e.purchases || []) last = Math.max(last, +(BUY_ID.exec(p.id)?.[1] || 0), ...buySheetNos(p));
+  return last;
+}
+export const buySeries = (e) => !!e.settings?.purchaseNo && e.n?.[BUY] != null;
+export const nextBuyName = (e) => (buySeries(e) ? `${BUY}-${(+e.n[BUY] || 0) + 1}` : '');
+export function takeBuyNo(e) {
+  e.n[BUY] = (+e.n[BUY] || 0) + 1;
+  // a number that was written on an older bill meanwhile is not given twice
+  while ((e.purchases || []).some((p) => p.id === `${BUY}-${e.n[BUY]}` || buySheetNos(p).includes(e.n[BUY]))) e.n[BUY]++;
+  return `${BUY}-${e.n[BUY]}`;
+}
+/** Owner: the number of the next purchase, to line it up with the sheet again. */
+export function setBuySeries(e, next) {
+  const last = lastBuyNo({ ...e, n: {} });
+  const n = Math.round(+next);
+  if (!(n > 0) || n > 999999) throw new Error('Type the next purchase number');
+  if (n <= last) throw new Error(`${BUY}-${last} is used already. The next number must be ${last + 1} or more`);
+  e.settings.purchaseNo = { prefix: BUY, next: n };
+  (e.n ||= {})[BUY] = n - 1;
+  return `${BUY}-${n}`;
+}
+/** Once, on the server: purchases go on after the last number of the sheet. → 'MX-444' when it was switched on now, else ''. */
+export function startBuySeries(e) {
+  if (e.settings?.purchaseNo) return '';
+  let last = lastBuyNo(e);
+  for (const s of e.sales || []) last = Math.max(last, sheetNo(s)?.no || 0);
+  return setBuySeries(e, last + 1);
+}
+
+// ---- temporary serial numbers: TMP-26-0001 ------------------------------------------------------------------------------
+const OLD_TEMP = /\bMX-(\d{2}-\d{4,})\b/g;
+/** They were called MX-26-0001. That looks like a purchase number now. */
+export const tempName = (v) => (typeof v === 'string' ? v.replace(OLD_TEMP, 'TMP-$1') : v);
+/** Units and counters with the old prefix get the new one; the digits stay. → how many units */
+export function renameTemps(e) {
+  let n = 0;
+  for (const u of e.units || []) {
+    const next = [tempName(u.serial), tempName(u.tempId)];
+    if (next[0] === u.serial && next[1] === u.tempId) continue;
+    Object.assign(u, { serial: next[0], ...(u.tempId ? { tempId: next[1] } : {}) });
+    n++;
+  }
+  for (const k of Object.keys(e.n || {})) {
+    const m = /^MX-(\d{2})$/.exec(k);
+    if (m) e.n[`TMP-${m[1]}`] = Math.max(+e.n[`TMP-${m[1]}`] || 0, +e.n[k] || 0);
+  }
+  return n;
+}
+export const hasOldTemps = (e) => (e.units || []).some((u) => tempName(u.serial) !== u.serial || tempName(u.tempId) !== u.tempId);

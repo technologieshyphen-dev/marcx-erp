@@ -5,7 +5,7 @@ import { CapitalStatement, printTable } from '../components/capital.jsx';
 import { Behind, Info, MoneyLines } from '../components/entry.jsx';
 import { PayProfitSheet, behindMonth, behindTotal } from '../components/profit.jsx';
 import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, Money, PageHeader, PeriodChip, PromptDialog, Select, Sheet, Tabs, cx } from '../components/ui.jsx';
-import { isAdmin } from '../lib/access.js';
+import { seesInvestors } from '../lib/access.js';
 import { closeMonth, payPartner, setProfitSplit } from '../lib/actions.js';
 import { stateOn } from '../lib/asof.js';
 import { createEngine } from '../lib/engine.js';
@@ -79,7 +79,8 @@ function ThisMonth() {
   const { c, S, act, user, month, setMonth, mode, saveNow, toast } = useStore();
   const nav = useNavigate();
   const change = useChange();
-  const admin = isAdmin(user);
+  // sharing the profit, closing the month and the names of partners and investors: only Hawas
+  const owner = seesInvestors(user);
   const m = c.monthProfit(month);
   const pl = m.pl;
   const [list, setList] = useState(null);
@@ -115,7 +116,7 @@ function ThisMonth() {
       ...(pl.sal ? [['− Salaries and advances paid', inr(pl.sal)]] : []),
       ...(pl.oinc ? [['+ Other income', inr(pl.oinc)]] : []),
       ...m.investors.map((r) => [`− ${r.p.name} (outside investor)`, inr(r.share)]),
-      ['Profit for partners', inr(m.partnersProfit)],
+      ...(owner ? [['Profit for partners', inr(m.partnersProfit)]] : []),
       ...m.partners.map((r) => [`${r.p.name} ${r.pct}%`, inr(r.share)]),
       ['GST on this profit, still to pay', inr(m.marginGst)],
     ]);
@@ -133,9 +134,9 @@ function ThisMonth() {
               ...m.expensesByCat.map(([k, v]) => ({ key: k, label: k, amount: -v, onClick: see(`cat:${k}`), indent: true })),
               pl.sal > 0 && { label: 'Salaries', sub: 'Salary and advances paid in this month', amount: -pl.sal, onClick: see('sal'), indent: true },
               pl.oinc > 0 && { label: 'Other income', sub: 'Bank interest, cashback …', amount: pl.oinc, onClick: see('oinc'), indent: true },
-              { label: 'Outside investors’ profit share', sub: m.investors.length ? m.investors.map((r) => r.p.name).join(', ') : 'Nobody has a share in this month', amount: -m.investorTotal, onClick: () => nav('/investors?t=investor'), strong: true },
+              owner && { label: 'Outside investors’ profit share', sub: m.investors.length ? m.investors.map((r) => r.p.name).join(', ') : 'Nobody has a share in this month', amount: -m.investorTotal, onClick: () => nav('/investors?t=investor'), strong: true },
               ...m.investors.filter((r) => r.share).map((r) => ({ key: r.p.id, label: r.p.name, sub: r.how, amount: -r.share, onClick: () => nav(`/investors?open=${encodeURIComponent(r.p.id)}&m=${month}`), indent: true })),
-              { label: 'Profit for partners', amount: m.partnersProfit, onClick: () => setSplit(true), strong: true, tone: m.partnersProfit < 0 ? 'neg' : 'pos' },
+              owner && { label: 'Profit for partners', amount: m.partnersProfit, onClick: () => setSplit(true), strong: true, tone: m.partnersProfit < 0 ? 'neg' : 'pos' },
               ...m.partners.map((r) => ({ key: r.p.id, label: `${r.p.name} · ${r.pct}%`, sub: m.closed ? (r.share > 0 ? (r.toPay > 0.5 ? `Paid ${inr(r.paid)}, ${inr(r.toPay)} open` : 'Paid') : '') : r.drawings ? `Took out ${inr(r.drawings)} this month` : '', amount: r.share, onClick: () => setStmt(r.p.id), indent: true, tone: r.share < 0 ? 'neg' : '' })),
             ]}
           />
@@ -144,21 +145,21 @@ function ThisMonth() {
         <div className="flex flex-col gap-4">
           <Card
             title={m.closed ? 'This month is closed' : ended ? 'Close this month' : 'This month is running'}
-            sub={m.closed ? `By ${m.closed.by}` : ended ? 'Closing writes each share to its account. The numbers above are right also without it.' : `It ends on ${fmtDate(c.pRange(month).end)}, the salary day`}
+            sub={m.closed ? `By ${m.closed.by}` : ended ? (owner ? 'Closing writes each share to its account. The numbers above are right also without it.' : 'Hawas closes the month. The numbers above are right also without it.') : `It ends on ${fmtDate(c.pRange(month).end)}, the salary day`}
             icon={m.closed ? LockIcon : LockOpenIcon}
           >
             <div className="flex flex-wrap gap-2">
-              {admin && !m.closed && ended && (
+              {owner && !m.closed && ended && (
                 <Button icon={LockIcon} disabled={closing} onClick={close}>
                   {closing ? 'Saving the report…' : 'Close month'}
                 </Button>
               )}
-              {admin && m.closed && (
+              {owner && m.closed && (
                 <Button variant="secondary" icon={LockOpenIcon} onClick={() => setReopen(true)}>
                   Open again
                 </Button>
               )}
-              {admin && (
+              {owner && (
                 <Button variant="secondary" icon={PencilIcon} onClick={() => setSplit(true)}>
                   Partners’ shares
                 </Button>
@@ -167,7 +168,7 @@ function ThisMonth() {
                 Print
               </Button>
             </div>
-            {m.closed && (
+            {m.closed && owner && (
               <ul className="mt-4 divide-y divide-line rounded-xl border border-line">
                 {m.partners.map((r) => (
                   <li key={r.p.id} className="flex flex-wrap items-center gap-3 px-3.5 py-2.5">
@@ -178,7 +179,7 @@ function ThisMonth() {
                         {r.paid ? ` · paid ${inr(r.paid)}` : ''}
                       </span>
                     </span>
-                    {r.toPay > 0.5 && admin ? (
+                    {r.toPay > 0.5 && owner ? (
                       <Button size="sm" onClick={() => setPay(r)}>
                         Mark paid
                       </Button>

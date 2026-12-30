@@ -10,7 +10,6 @@ import {
   Input,
   Modal,
   PageHeader,
-  PromptDialog,
   SearchInput,
   Select,
   Sheet,
@@ -18,12 +17,13 @@ import {
   Textarea,
 } from '../components/ui.jsx';
 import { can, isAdmin, seesCost } from '../lib/access.js';
-import { addItem, deleteRecord, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
+import { addItem, importItems, restoreRecord, setBrandCode } from '../lib/actions.js';
 import { BRAND_CODES, CATEGORIES, brandCode, categoryOf, makeSku } from '../lib/catalog.js';
 import { inr } from '../lib/format.js';
 import { pricesFor } from '../lib/prices.js';
 import { textMatch } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
+import { useRemove } from '../components/remove.jsx';
 import { useStore } from '../store.jsx';
 function ItemForm({ item, onClose }) {
   let { S, act } = useStore();
@@ -307,7 +307,7 @@ function BrandCodes() {
 }
 export function ItemsPage() {
   let { S, c: t, user, act } = useStore();
-  let [removing, setRemoving] = useState(null);
+  let del = useRemove('items');
   let [r, i] = useState('');
   let [a, o] = useState('');
   let [s, c] = useState(undefined);
@@ -469,8 +469,8 @@ export function ItemsPage() {
                             Restore
                           </Button>
                         ) : (
-                          <Button size="sm" variant="ghost" className="text-neg" onClick={() => setRemoving(e)}>
-                            Delete
+                          <Button size="sm" variant="ghost" className="text-neg" onClick={() => del.ask(e.id)}>
+                            {del.word}
                           </Button>
                         )}
                       </span>
@@ -487,16 +487,7 @@ export function ItemsPage() {
         </Card>
       )}
       {s !== undefined && <ItemForm item={s} onClose={() => c(undefined)} />}
-      <PromptDialog
-        open={!!removing}
-        onClose={() => setRemoving(null)}
-        title={`Delete ${removing?.sku}?`}
-        label="Reason"
-        okText="Delete"
-        tone="danger"
-        hint="Not possible while units of this item are in stock. It can be restored."
-        onOk={(reason) => act((n) => deleteRecord(n, { collection: 'items', id: removing.id, reason }, user), { action: 'Deleted item', ref: removing.sku, detail: reason }, 'Item deleted') && setRemoving(null)}
-      />
+      {del.ui}
       {l && <ItemImport onClose={() => u(false)} />}
     </>
   );

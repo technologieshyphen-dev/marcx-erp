@@ -7,7 +7,7 @@ import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
 import { waitUntil } from '@vercel/functions';
 import { EXCEL_NAME, buildWorkbook } from './excel.js';
-import { codeMail, linkMail, mailAvailable, maskEmail, sendMail } from './mail.js';
+import { codeMail, companyMail, linkMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
 import { can, isAdmin, seesDues, seesPast } from '../src/lib/access.js';
@@ -27,13 +27,16 @@ import { arrange, arrangeStatus } from './arrange.js';
 import { resetDemo, startReal } from './start.js';
 import { MAX_PHOTO, openFile, placeAgain, saveUpload, startUpload, uploadPiece } from './files.js';
 import { rulesOf } from './layout.js';
-import { accountPdf, payslipPdf, pdfFor, savePdfs, statementPdf } from './pdf.js';
+import { accountPdf, advancePdf, payslipPdf, pdfFor, savePdfs, statementPdf } from './pdf.js';
 import { readData, signData } from './auth.js';
 import { markAttendance } from '../src/lib/attendance.js';
 import { approvalMails, isLive } from '../src/lib/live.js';
 import { applyOpening, openingTotals } from '../src/lib/opening.js';
-import { startSaleSeries } from '../src/lib/series.js';
-import { decideByMail, decideOne, decidePage, mailPeople, mailRequests } from './notify.js';
+import { hasOldTemps, renameTemps, startBuySeries, startSaleSeries } from '../src/lib/series.js';
+import { deletedBy, isDelete } from '../src/lib/approvals.js';
+import { mailOn } from '../src/lib/mails.js';
+import { deletedSheet, keepCopies } from './deleted.js';
+import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailPeople, mailRequests, salaryMail, sendLogged, sendNow, staffMail } from './notify.js';
 import * as wa from './whatsapp.js';
 import { aiStatus, aiToken, readPhoto } from './ai.js';
 import { kickPriceSync, makePriceSheet, sheetStatus, syncPrices, unlinkPriceSheet } from './pricesheet.js';
@@ -97,8 +100,8 @@ let lastExcelKick = 0;
  * month's registers and the PDFs of new invoices and receipts in Google Drive.
  */
 function scheduleExcel(r, changed = null, ops = []) {
-  // proof mails to partners and investors go out whatever the way the entry was made
-  if (ops?.some((o) => o.collection === 'capital')) later(mailPeople(r, ops), '[mail]');
+  // the e-mails to partners, investors and staff go out whatever the way the entry was made
+  if (hasPeople(ops)) later(mailPeople(r, ops), '[mail]');
   if (ops?.length) later(wa.onSaved(r, ops), '[whatsapp]');
   if (changed?.some((c) => ['priceList', 'items'].includes(c))) later(kickPriceSync(r, { now: true }), '[prices]');
   if (changed && changed.length && changed.every((c) => ['audit', 'users', 'followups', 'changes', 'mails', 'attendance', 'waLog'].includes(c))) return Promise.resolve();
@@ -223,10 +226,11 @@ async function checkLogin(r, login, password) {
   // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
   const twoStep = state.settings?.twoStep && ['owner', 'admin', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
   if (twoStep) {
-    if (!user.email) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
+    const to = await codeTo(user, 'login', state.settings);
+    if (!to.length) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
     const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
-    await sendMail({ to: user.email, ...codeMail(code, { company: state.settings.company }) });
-    return { twoStep: true, challenge: id, sentTo: maskEmail(user.email), role: user.role };
+    await sendNow(r, { to: to.join(', '), ...codeMail(code, { company: state.settings.company }) }, { kind: 'login', title: 'Login code', name: user.name, later });
+    return { twoStep: true, challenge: id, sentTo: to.map(maskEmail).join(' and '), role: user.role };
   }
   return { user, state, rev };
 }
@@ -235,23 +239,38 @@ function session(user, state, rev, hours) {
   return { token: issueToken(user, hours), user: publicUser(user), state: sanitize(state, user), rev };
 }
 
-/** Sends the 6-digit code an admin must type before records are deleted or the book is reset. */
+/**
+ * Where a code goes. Deleting: only the company mailbox (the connected Google account). The owner's other codes: the company
+ * mailbox and his own address. Any other login gets its own login code, else that person could never sign in.
+ */
+async function codeTo(user, purpose, settings) {
+  const box = await companyMail();
+  if (purpose === 'remove') return [box || user.email].filter(Boolean);
+  if (user.role !== 'owner') return [user.email].filter(Boolean);
+  const own = String(settings?.codeMails || user.email || '').split(/[,;\s]+/).filter((x) => EMAIL_RE.test(x));
+  const seen = new Set();
+  return [box, ...own].filter((x) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
+}
+
+/** Sends the 6-digit code the owner must type before records are deleted or the book is reset. */
 const CODE_FOR = { remove: 'delete or cancel records', reset: 'reset all demo data', opening: 'change the opening position', live: 'switch “Live” off' };
-const OWNER_CODES = ['reset', 'opening', 'live'];
 async function sendCode(r, user, purpose) {
   if (!CODE_FOR[purpose]) throw httpError(400, 'Unknown code');
-  if (OWNER_CODES.includes(purpose) ? user.role !== 'owner' : !isAdmin(user)) throw httpError(403, OWNER_CODES.includes(purpose) ? 'Only the super admin can do this' : 'Only Hawas or Rifan can delete directly — send a request instead');
-  if (!user.email) throw httpError(400, 'Your login has no e-mail address. Add it in Users & roles, then try again.');
+  if (user.role !== 'owner') throw httpError(403, purpose === 'remove' ? 'Only Hawas can delete. Use “Ask to delete”' : 'Only the super admin can do this');
   if (!(await mailAvailable())) throw httpError(503, 'E-mail codes are off. Turn them on in Settings → Security, then try again.');
   const meta = await r.meta();
+  const to = await codeTo(user, purpose, meta?.settings);
+  if (!to.length) throw httpError(400, 'Your login has no e-mail address. Add it in Users & roles, then try again.');
   const { id, code } = await createChallenge(r, { purpose, uid: user.id });
-  await sendMail({ to: user.email, ...codeMail(code, { company: meta?.settings?.company || 'MARCX ERP', purpose: CODE_FOR[purpose] }) });
-  return { challenge: id, sentTo: maskEmail(user.email) };
+  await sendNow(r, { to: to.join(', '), ...codeMail(code, { company: meta?.settings?.company || 'MARCX ERP', purpose: CODE_FOR[purpose] }) }, { kind: 'code', title: `Code to ${CODE_FOR[purpose]}`, name: user.name, later });
+  return { challenge: id, sentTo: to.map(maskEmail).join(' and ') };
 }
 async function checkCode(r, user, body, purpose) {
   const ch = await spendChallenge(r, String(body.challenge || ''), body.code, purpose);
   if (ch.uid !== user.id) throw httpError(403, 'This code was sent to another login');
 }
+/** The copies of everything a list of requests would delete. */
+const copiesFor = (r, state, list, user) => keepCopies(r, state, user, list.map((c) => ({ items: deletedBy(c), reason: c.reason, askedBy: c.byName })));
 const logLine = (user, action, ref, detail) => ({ id: `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date().toISOString(), user: user.name, action, ref, detail });
 const removalLog = (done) => done.map((d) => `${d.ref}${d.party ? ` (${d.party})` : ''} ₹${Math.round(d.amount).toLocaleString('en-IN')} ${d.how === 'cancel' ? 'cancelled' : 'deleted'}`).join(' · ').slice(0, 1500);
 
@@ -297,11 +316,17 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
     if (kind !== 'checklist' && !today('purchases', ofPurchase)) throw httpError(403, onlyAdmins);
-  } else if (kind !== 'payslip' && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
-  else if (!seesPast(user) && !['payslip', 'account', 'statement'].includes(kind)) {
+  } else if (!['payslip', 'advance'].includes(kind) && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
+  else if (!seesPast(user) && !['payslip', 'advance', 'account', 'statement'].includes(kind)) {
     const ofSale = ['sale', 'challan'].includes(kind) ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : kind === 'payment' ? paid?.doc : '';
     const ok = kind === 'receipt' ? today('receipts', id) : kind === 'proforma' ? redactFor(state, user).proformas.some((x) => x.id === id) || link : kind === 'approval' ? (state.units || []).some((u) => u.id === id && u.sentOn === TODAY) || link : !!ofSale && today('sales', ofSale);
     if (!ok) throw httpError(403, onlyAdmins);
+  }
+  if (kind === 'advance') {
+    const x = (state.advances || []).find((a) => a.id === id);
+    if (!x) throw httpError(404, 'Advance not found');
+    if (!can(user, 'payroll', 'full') && !(can(user, 'payroll', 'own') && user.staffId === x.staff)) throw httpError(403, 'You can open only your own slips');
+    return { name: `Advance slip ${createEngine(state).staffName(x.staff)} ${x.date}`, buffer: await advancePdf(state, x) };
   }
   if (kind === 'payslip') {
     const [period, staff] = String(id).split('|');
@@ -334,11 +359,18 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
   return out;
 }
 
-/** Bills that carry the sheet's MRC numbers: new bills go on with that series. Done once, it changes no bill. */
-const needsSeries = (state) => !state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] }));
+/**
+ * Bills that carry the sheet's MRC numbers: new sales go on with that series, new purchases with MX-444 …
+ * Temporary serials are called TMP-26-0001 (they were MX-26-0001). Done once, it changes no bill, date or amount.
+ */
+const needsSeries = (state) => !state.settings?.purchaseNo || hasOldTemps(state) || (!state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] })));
 function beginSeries(s) {
   const next = startSaleSeries(s);
   if (next) s.audit.unshift(logLine({ name: 'System' }, 'Bill numbers go on from the sheet', next, 'The next sale bill gets this number. It can be changed in Settings before that bill is made.'));
+  const buy = startBuySeries(s);
+  if (buy) s.audit.unshift(logLine({ name: 'System' }, 'Purchase numbers go on from the sheet', buy, 'The next purchase bill gets this number. Hawas can change it in Settings.'));
+  const temps = renameTemps(s);
+  if (temps) s.audit.unshift(logLine({ name: 'System' }, 'Temporary serial numbers renamed', 'TMP-26-…', `${temps} item(s): MX-26-0001 is called TMP-26-0001 now, the digits stay. MX- is only for purchase bills.`));
 }
 
 const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
@@ -581,6 +613,7 @@ const routes = [
     if (body?.email !== undefined) {
       if (!EMAIL_RE.test(mail)) throw httpError(400, `${target.name}: the e-mail address looks wrong`);
       if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Turn it on in Settings → Security, then try again.');
+      if (!mailOn((await r.meta())?.settings, 'link')) throw httpError(409, 'Login links by e-mail are switched off. Turn them on in Settings → E-mails');
     }
     const key = crypto.randomBytes(18).toString('base64url');
     const now = Date.now();
@@ -598,7 +631,7 @@ const routes = [
     const url = `${siteOf(req)}/#welcome=${target.id}.${key}`;
     if (!mail) return { url, until, username: target.username };
     try {
-      await sendMail({ to: mail, ...linkMail({ name: target.name, url, company: (await r.meta())?.settings?.company || 'MARCX ERP', first: true }) });
+      await sendNow(r, { to: mail, ...linkMail({ name: target.name, url, company: (await r.meta())?.settings?.company || 'MARCX ERP', first: true }) }, { kind: 'link', title: 'First-login link', name: target.name, later });
     } catch (e) {
       await r.mutate(user.name, (s) => {
         const u = s.users.find((x) => x.id === target.id);
@@ -644,7 +677,7 @@ const routes = [
     const r = await repo();
     const needle = String(body.login || '').trim().toLowerCase();
     if (!needle) throw httpError(400, 'Type your e-mail, user name or mobile first');
-    if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Sign in with the password, or ask Hawas.');
+    if (!(await mailAvailable()) || !mailOn((await r.meta())?.settings, 'link')) throw httpError(503, 'E-mail is off. Sign in with the password, or ask Hawas.');
     const site = siteOf(req);
     later(
       (async () => {
@@ -658,7 +691,7 @@ const routes = [
         const key = crypto.randomBytes(24).toString('base64url');
         auth.links[sha(key)] = { uid: user.id, at: now, exp: now + LINK_TTL };
         await r.storage.write('auth', auth);
-        await sendMail({ to: user.email, ...linkMail({ name: user.name, url: `${site}/#enter=${key}`, company: (await r.meta())?.settings?.company || 'MARCX ERP' }) });
+        await sendNow(r, { to: user.email, ...linkMail({ name: user.name, url: `${site}/#enter=${key}`, company: (await r.meta())?.settings?.company || 'MARCX ERP' }) }, { kind: 'link', title: 'Sign-in link', name: user.name });
       })(),
       '[sign-in link]'
     );
@@ -977,7 +1010,7 @@ const routes = [
   ['POST', '/remove', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can delete directly — send a request instead');
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can delete. Use “Ask to delete”');
     const args = { items: (Array.isArray(body.items) ? body.items : []).map((x) => ({ collection: String(x.collection), id: String(x.id) })), reason: body.reason };
     // Checked first on a copy, so a code is never used up for something that cannot be done.
     const { state } = await r.loadState();
@@ -987,12 +1020,49 @@ const routes = [
       throw httpError(400, e.message);
     }
     await checkCode(r, user, body, 'remove');
+    // First the copy in the Google Sheet. Without it nothing is deleted.
+    const copies = await keepCopies(r, (await r.loadState()).state, user, [args]);
     const done = await r.mutate(user.name, (s) => {
       const out = removeMany(s, args, user);
-      s.audit.unshift(logLine(user, out.some((d) => d.how === 'delete') ? 'Deleted records' : 'Cancelled records', `${out.length} record${out.length === 1 ? '' : 's'}`, `${String(args.reason).trim()} · ${removalLog(out)} · e-mail code checked`));
+      s.audit.unshift(logLine(user, out.some((d) => d.how === 'delete') ? 'Deleted records' : 'Cancelled records', `${out.length} record${out.length === 1 ? '' : 's'}`, `${String(args.reason).trim()} · ${removalLog(out)} · e-mail code checked · copy ${copies.ids[0] || ''}`));
       return out;
+    }).catch(async (e) => {
+      await copies.undo(e.message);
+      throw e;
     });
-    return { done };
+    return { done, sheet: copies.link };
+  }],
+  ['GET', '/deleted-sheet', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can open this');
+    return deletedSheet(r);
+  }],
+  // Where the e-mails come from and where the owner's codes go (Settings → E-mails).
+  ['GET', '/mail-info', async ({ req }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can open this');
+    const settings = (await r.meta())?.settings;
+    return { on: await mailAvailable(), from: await companyMail(), codes: await codeTo(user, 'login', settings), deletes: await codeTo(user, 'remove', settings) };
+  }],
+  // A slip again, or for the first time because the e-mail address was added later.
+  ['POST', '/mail/slip', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!can(user, 'payroll', 'full')) throw httpError(403, 'Your role cannot send slips');
+    if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Turn it on in Settings, then try again.');
+    const { state } = await r.loadState();
+    const adv = body.advance ? (state.advances || []).find((x) => x.id === String(body.advance)) : null;
+    const kind = body.advance ? 'advance' : 'salary';
+    if (!mailOn(state.settings, kind)) throw httpError(409, 'This e-mail is switched off in Settings → E-mails');
+    if (kind === 'advance' ? !adv : !/^\d{4}-(0[1-9]|1[0-2])$/.test(body.period || '')) throw httpError(400, 'Which slip?');
+    const staff = adv ? adv.staff : String(body.staff || '');
+    if (!staffMail(state, staff)) throw httpError(400, 'This staff member has no e-mail address. Add it in Payroll → Staff');
+    const m = adv ? await advanceMail(state, adv) : await salaryMail(state, { staff, period: body.period });
+    if (!m) throw httpError(404, 'There is no slip for this month');
+    if (!(await sendLogged(r, [m]))) throw httpError(502, 'The e-mail could not be sent. The reason is in Settings → E-mails');
+    return { sentTo: maskEmail(m.to) };
   }],
   ['POST', '/bin/:id/restore', async ({ req, params }) => {
     const r = await repo();
@@ -1016,15 +1086,34 @@ const routes = [
     if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can approve');
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 100);
     if (!ids.length) throw httpError(400, 'Choose a request');
-    const mail = await mailAvailable();
+    const mail = (await mailAvailable()) && mailOn((await r.meta())?.settings, 'approval');
     const made = [];
+    // Requests to delete: Hawas alone, and the copies are written first.
+    let copies = null;
+    let noCopy = '';
+    if (body.approve && user.role === 'owner') {
+      const { state } = await r.loadState();
+      const list = ids.map((id) => (state.changes || []).find((x) => x.id === id)).filter((c) => {
+        if (c?.status !== 'pending' || !isDelete(c.action) || c.by === user.id) return false;
+        try {
+          return !!decideOne(structuredClone(state), { id: c.id, approve: true, comment: '' }, user);
+        } catch {
+          return false; // the answer below says why
+        }
+      });
+      if (list.length) copies = await copiesFor(r, state, list, user).catch((e) => ((noCopy = e.message), null));
+    }
     const answer = await r.mutate(user.name, (s) => {
       made.length = 0; // the save may run again when two people save at once
       const results = [];
       for (const id of ids) {
         const c = (s.changes || []).find((x) => x.id === id);
         try {
-          if (body.approve && c?.action === 'deleteMany' && c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list, or ask the other admin');
+          if (body.approve && isDelete(c?.action)) {
+            if (user.role !== 'owner') throw new Error('Only Hawas can approve a delete');
+            if (c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list');
+            if (noCopy) throw new Error(noCopy);
+          }
           // In "Live" nobody approves his own change here: that is what the e-mail is for.
           if (body.approve && isLive(s.settings) && mail && c?.by === user.id && c.action !== 'confirmDraft') throw new Error(`Your own request is approved in the e-mail sent to ${approvalMails(s).map(maskEmail).join(', ')}`);
           made.push(...decideOne(s, { id, approve: !!body.approve, comment: String(body.comment || '') }, user).made);
@@ -1034,6 +1123,9 @@ const routes = [
         }
       }
       return { results };
+    }).catch(async (e) => {
+      await copies?.undo(e.message);
+      throw e;
     });
     if (made.length) later(wa.onSaved(r, made), '[whatsapp]');
     return answer;
@@ -1052,7 +1144,7 @@ const routes = [
   ['GET', '/decide/:token', async ({ req, params }) => decidePage(await repo(), params.token, new URL(req.url, 'http://local').searchParams.get('a') || '')],
   ['POST', '/decide/:token', async ({ params, body }) => {
     const r = await repo();
-    return decideByMail(r, params.token, body || {}, (made) => made?.length && later(wa.onSaved(r, made), '[whatsapp]'));
+    return decideByMail(r, params.token, body || {}, (made) => made?.length && later(wa.onSaved(r, made), '[whatsapp]'), (state, list, user) => copiesFor(r, state, list, user));
   }],
   // Check in / check out: the time is the server's.
   ['POST', '/attendance', async ({ req, body }) => {
@@ -1160,9 +1252,10 @@ const routes = [
     const { state } = await r.loadState();
     // the staff profit is for Hawas, and for the partners only when he allows it
     const hidden = user.role === 'owner' || (user.role === 'admin' && state.settings.staffProfitPartners) ? [] : ['staff'];
+    if (user.role !== 'owner') hidden.push('capital'); // partners and investors
     const wanted = (Array.isArray(body.only) && body.only.length ? body.only.map(String) : chosenReports(state.settings)).filter((id) => !hidden.includes(id));
     if (!wanted.length) throw httpError(403, 'Only Hawas can open this report');
-    const rep = await makeReport(state, when, wanted);
+    const rep = await makeReport(user.role === 'owner' ? state : redactFor(state, user), when, wanted);
     const pdf = body.kind === 'pdf';
     return { file: { name: `MARCX ${rep.name.replace(/[^\w .-]+/g, '-')}.${pdf ? 'pdf' : 'xlsx'}`, mime: pdf ? 'application/pdf' : XLSX, buffer: await (pdf ? rep.pdf() : rep.xlsx()) } };
   }],

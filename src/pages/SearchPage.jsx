@@ -4,7 +4,7 @@ import { UnitStatus } from '../components/status.jsx';
 import { Card, Empty, PageHeader } from '../components/ui.jsx';
 import { can } from '../lib/access.js';
 import { alive } from '../lib/actions.js';
-import { billName } from '../lib/series.js';
+import { billName, oldBuyNo } from '../lib/series.js';
 import { fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
@@ -48,10 +48,10 @@ export function SearchPage() {
       'Purchase bills',
       ShoppingCartIcon,
       S.purchases
-        .filter((e) => textMatch(t, [e.id, billName(e), c.C(e.contact).name, c.C(e.contact).phone, e.remark, e.notes, ...e.lines.map((u) => c.U(u)?.serial)]))
+        .filter((e) => textMatch(t, [e.id, billName(e), c.billNo(e.id), c.C(e.contact).name, c.C(e.contact).phone, e.remark, e.notes, ...e.lines.map((u) => c.U(u)?.serial)]))
         .map((e) => ({
           k: e.id,
-          t: billName(e) === e.id ? e.id : `${e.id} (${billName(e)})`,
+          t: `${c.billNo(e.id)}${oldBuyNo(e) ? ` (old number ${e.id})` : ''}`,
           s: [fmtDate(e.date), c.C(e.contact).name, e.lines.map((u) => c.uname(c.U(u))).join(', ')].filter(Boolean).join(' · ') + rem(e),
           r: e.total == null ? '' : inr(e.total),
           go: `/purchases?open=${encodeURIComponent(e.id)}`,

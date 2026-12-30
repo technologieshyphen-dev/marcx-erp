@@ -25,7 +25,8 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { BillNumberCard, BottomPagesCard, HolidayCard, LiveCard, OfficeTimesCard, ReportSettingsCard, VisibilityCard } from '../components/settings.jsx';
+import { MailLogCard, MailsCard } from '../components/mails.jsx';
+import { BillNumberCard, BottomPagesCard, HolidayCard, LiveCard, OfficeTimesCard, PurchaseNumberCard, ReportSettingsCard, VisibilityCard } from '../components/settings.jsx';
 import { isAdmin } from '../lib/access.js';
 import { isLive } from '../lib/live.js';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
@@ -81,7 +82,7 @@ export function SettingsPage() {
   const SECTIONS = [
     { id: 'live', label: 'Live & approvals', show: admin, cards: [<LiveCard key="live" />] },
     { id: 'reports', label: 'Month & reports', wide: true, cards: [<ReportSettingsCard key="rep" />, <PeriodRulesCard key="rule" />] },
-    { id: 'bills', label: 'Bills', cards: [<BillNumberCard key="no" />,
+    { id: 'bills', label: 'Bills', cards: [<PurchaseNumberCard key="buyno" />, <BillNumberCard key="no" />,
           <Card key="sell" title="Selling and GST" sub="Rules for every sale" icon={CalculatorIcon}>
             <div className="grid grid-cols-2 gap-3">
               {l('minProfit', 'Minimum profit per item ₹', 'A sale with less needs a reason and an approval', 'number')}
@@ -96,6 +97,7 @@ export function SettingsPage() {
     ] },
     { id: 'attendance', label: 'Staff & leave', cards: [<OfficeTimesCard key="office" />, <HolidayCard key="hol" />, <VisibilityCard key="see" />] },
     { id: 'smart', label: 'AI & WhatsApp', wide: true, show: admin, cards: [<AssistantsCard key="chat" />, <AiCard key="ai2" />, <WhatsAppCard key="wa" />] },
+    { id: 'mails', label: 'E-mails', wide: true, show: user.role === 'owner', cards: [<MailsCard key="mails" />, <MailLogCard key="maillog" />] },
     { id: 'accounts', label: 'Money accounts', wide: true, cards: [<MoneyAccountsCard key="money" />] },
     { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
     { id: 'company', label: 'Company', cards: [

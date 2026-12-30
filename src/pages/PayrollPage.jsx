@@ -1,4 +1,4 @@
-import { ArrowDownToLineIcon, BadgeIndianRupeeIcon, CalendarCheckIcon, CheckIcon, FileSpreadsheetIcon, FileTextIcon, HandCoinsIcon, LockOpenIcon, PencilIcon, PlusIcon, RotateCcwClockIcon, ScrollTextIcon, UserIcon } from 'lucide-react';
+import { ArrowDownToLineIcon, BadgeIndianRupeeIcon, CalendarCheckIcon, CheckIcon, FileSpreadsheetIcon, FileTextIcon, HandCoinsIcon, LockOpenIcon, MailIcon, PencilIcon, PlusIcon, RotateCcwClockIcon, ScrollTextIcon, UserIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AccountField, startVia } from '../components/money.jsx';
 import { FileButtons } from '../components/capture.jsx';
@@ -16,7 +16,7 @@ import { PAYSLIP_WORDS, payslipLines } from '../lib/payslip.js';
 import { periodName, periodShort, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { downloadXlsx, readXlsx } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
-import { downloadPdf, fileUrl, prepareFile, uploadFile } from '../sync/client.js';
+import { api, downloadPdf, fileUrl, prepareFile, uploadFile } from '../sync/client.js';
 
 const periodOptions = (e, t, n = 2) => Array.from({ length: n * 2 + 1 }, (_, r) => shiftPeriod(t, r - n)).map((t) => [t, `${periodShort(t)} · ${periodSpan(t, e.RULES)}`]);
 const STATE = { draft: ['Draft', 'muted'], approved: ['Approved', 'brand'], paid: ['Paid', 'ok'], part: ['Part paid', 'warn'] };
@@ -48,7 +48,7 @@ function StaffForm({ staff, onClose }) {
   const [f, setF] = useState(() =>
     staff
       ? { ...staff, ...c.salaryAt(staff, month), team: staff.team || '', payTo: { upi: '', bank: '', account: '', ifsc: '', ...staff.payTo }, openingAdvance: staff.openingAdvance || '', effectiveFrom: month }
-      : { name: '', phone: '', designation: '', team: '', joined: TODAY, basic: '', allow: '', other: '', target: '', rate: '', profitPct: '', bonus: '', payTo: { upi: '', bank: '', account: '', ifsc: '' }, idno: '', left: '', openingAdvance: '', effectiveFrom: c.curPeriod() }
+      : { name: '', phone: '', designation: '', team: '', email: '', joined: TODAY, basic: '', allow: '', other: '', target: '', rate: '', profitPct: '', bonus: '', payTo: { upi: '', bank: '', account: '', ifsc: '' }, idno: '', left: '', openingAdvance: '', effectiveFrom: c.curPeriod() }
   );
   const [busy, setBusy] = useState(false);
   const set = (x) => setF((o) => ({ ...o, ...x }));
@@ -96,6 +96,9 @@ function StaffForm({ staff, onClose }) {
           </Field>
           <Field label="Mobile" hint="Can be added later">
             <Input inputMode="numeric" value={f.phone} onChange={(e) => set({ phone: e.target.value.replace(/\D/g, '').slice(0, 10) })} />
+          </Field>
+          <Field label="E-mail" hint="The salary slip and the advance slip go here" className="col-span-2">
+            <Input type="email" inputMode="email" autoCapitalize="none" value={f.email || ''} onChange={(e) => set({ email: e.target.value })} placeholder="name@gmail.com" />
           </Field>
           <Field label="Role">
             <Input value={f.designation} onChange={(e) => set({ designation: e.target.value })} placeholder="Purchase executive" />
@@ -498,6 +501,34 @@ function SheetRowForm({ line, onClose }) {
   );
 }
 
+/** Where the slips of a staff member go: the address on the staff card, else of the own login. */
+const slipMail = (S, st) => st.email || (S.users || []).find((u) => u.staffId === st.id && !u.deleted && u.active)?.email || '';
+/** Sends a slip again (or later, because the address was added later). */
+function MailSlip({ to, slip, ...rest }) {
+  const { toast, saveNow } = useStore();
+  const [busy, setBusy] = useState(false);
+  const send = async (e) => {
+    e.stopPropagation();
+    if (!to) return toast('No e-mail address: add it in Payroll → Staff', 'neg');
+    setBusy(true);
+    try {
+      const saved = await saveNow();
+      if (saved.error) throw new Error(saved.error);
+      const r = await api.mailSlip(slip);
+      toast(`Slip sent to ${r.sentTo}`);
+    } catch (x) {
+      toast(x.message, 'neg');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button variant="secondary" icon={MailIcon} disabled={busy} onClick={send} {...rest}>
+      {busy ? 'Sending…' : 'E-mail'}
+    </Button>
+  );
+}
+
 /** Payslip on screen, the same lines as the PDF. */
 function PayslipDialog({ line, onClose }) {
   const { S, c, user, act, toast } = useStore();
@@ -528,6 +559,7 @@ function PayslipDialog({ line, onClose }) {
           <Button variant="secondary" icon={FileTextIcon} onClick={() => downloadPdf('payslip', id).catch((e) => toast(e.message, 'neg'))}>
             PDF
           </Button>
+          {can(user, 'payroll', 'full') && <MailSlip to={slipMail(S, line.st)} slip={{ staff: line.st.id, period: line.p }} />}
           <SharePdfButton kind="payslip" id={id} phone={line.st.phone} variant="ok" text={`${S.settings.brand || S.settings.company} — payslip of ${line.st.name} for ${periodName(line.p)}. Net pay ${inr(line.net)}.`} />
         </>
       }
@@ -1003,7 +1035,7 @@ function AllStaff({ onOpen, onLedger }) {
 }
 const s0 = (left) => (left ? 'Left on' : 'Joined');
 function AdvancesList({ onOpen }) {
-  let { S, c, month } = useStore();
+  let { S, c, month, user, toast } = useStore();
   let del = useRemove('advances');
   let r = (S.advances || [])
     .filter((e) => c.pOf(e) === month || c.pDate(e.date) === month)
@@ -1051,12 +1083,19 @@ function AdvancesList({ onOpen }) {
           {
             key: 'x',
             label: '',
-            render: (e) =>
-              del.allowed && (
-                <Button size="sm" variant="ghost" className="text-neg" onClick={(ev) => (ev.stopPropagation(), del.ask(e.id))}>
-                  {del.word}
+            render: (e) => (
+              <span className="flex justify-end gap-1">
+                <Button size="sm" variant="ghost" icon={FileTextIcon} onClick={(ev) => (ev.stopPropagation(), downloadPdf('advance', e.id).catch((x) => toast(x.message, 'neg')))}>
+                  Slip
                 </Button>
-              ),
+                {can(user, 'payroll', 'full') && <MailSlip size="sm" variant="ghost" to={slipMail(S, S.staff.find((x) => x.id === e.staff) || {})} slip={{ advance: e.id }} />}
+                {del.allowed && (
+                  <Button size="sm" variant="ghost" className="text-neg" onClick={(ev) => (ev.stopPropagation(), del.ask(e.id))}>
+                    {del.word}
+                  </Button>
+                )}
+              </span>
+            ),
           },
         ]}
       />

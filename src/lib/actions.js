@@ -6,9 +6,10 @@ import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { payVia } from './money.js';
+import { PAID_TO_INVESTOR } from './mails.js';
 import { offList, pricesFor } from './prices.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
-import { saleSeries, takeSaleNo } from './series.js';
+import { buyName, buySeries, saleSeries, takeBuyNo, takeSaleNo } from './series.js';
 const assert = (e, t) => {
   if (!e) {
     throw Error(t);
@@ -193,9 +194,10 @@ export function kycNeed(e, contactId, total, newFiles = []) {
   let above = +e.settings.kycAbove || 0;
   return { need: total > above && level !== 'files', level, above };
 }
-/** Temporary number of a unit whose serial cannot be read: MX-26-0001. */
+/** Temporary number of a unit whose serial cannot be read: TMP-26-0001. */
 export function nextTempId(e, date) {
-  let r = `MX-${String(date || TODAY).slice(2, 4)}`;
+  let r = `TMP-${String(date || TODAY).slice(2, 4)}`;
+  e.n[r] ||= e.n[r.replace('TMP', 'MX')] || 0; // the count goes on from the old name
   let id;
   do {
     e.n[r] = (e.n[r] || 0) + 1;
@@ -211,9 +213,9 @@ export function addSerial(e, { unit, serial, approvedBy }, user) {
   assert(u.status !== 'sold' || approvedBy, 'This unit is already sold — an admin must approve the serial number');
   let v = String(serial || '').trim().toUpperCase();
   assert(v, 'Type or scan the serial number');
-  assert(!/^MX-\d{2}-\d{4,}$/.test(v), 'That is a temporary number — type the serial on the machine');
+  assert(!/^(MX|TMP)-\d{2}-\d{4,}$/.test(v), 'That is a temporary number — type the serial on the machine');
   let twin = e.units.find((x) => x.id !== u.id && String(x.serial).toUpperCase() === v && !GONE.includes(x.status));
-  assert(!twin, `Serial / IMEI ${v} is already in the system (${twin?.pb})`);
+  assert(!twin, `Serial / IMEI ${v} is already in the system (${buyName(byId(e.purchases, twin?.pb)) || twin?.pb})`);
   Object.assign(u, { tempId: u.serial, serial: v, serialAdded: { at: new Date().toISOString(), by: user?.name || approvedBy || '', reason: u.noSerial.reason } });
   delete u.noSerial;
   return u.id;
@@ -255,7 +257,7 @@ export function createPurchase(e, t, n) {
   let kyc = kycNeed(e, r, a, t.kycFiles || []);
   let kycReason = String(t.kycReason || '').trim();
   assert(!kyc.need || t.byAdmin || kycReason.length >= 4, `Seller ID photo is needed${kyc.above ? ` for purchases above ${inr(kyc.above)}` : ''} — add Aadhaar / PAN in step 5, or write why it is missing`);
-  let s = nextDocNo(e, 'PB', t.date);
+  let s = buySeries(e) ? takeBuyNo(e) : nextDocNo(e, 'PB', t.date);
   let c = t.goods === 'received';
   let billDate = t.date;
   let l = t.lines.map((t) => {
@@ -898,6 +900,8 @@ export function returnFromDealer(e, t) {
 export function addExpense(e, t) {
   assert(t.date, 'Date is required');
   assert(t.cat, 'Choose a category');
+  let person = t.who && PAID_TO_INVESTOR[t.cat] ? byId(e.investors, t.who) : null;
+  assert(t.cat !== 'Investor profit' || person, 'Investor profit: choose the investor');
   assert(+t.amount > 0, 'Enter the amount');
   let n = newId('E');
   let limit = +e.settings.expenseLimit || 0;
@@ -910,7 +914,8 @@ export function addExpense(e, t) {
     ...(gstPart ? { gstPart } : {}),
     date: t.date,
     cat: t.cat,
-    desc: (t.desc || '').trim() || t.cat,
+    desc: (t.desc || '').trim() || (person ? `${t.cat} · ${person.name}` : t.cat),
+    ...(person ? { who: person.id, ...(t.span?.from ? { span: { from: t.span.from, to: t.span.to } } : {}) } : {}),
     ...payVia(e, t),
     amount: +t.amount,
     exclude: !!t.exclude,
@@ -1020,6 +1025,7 @@ export function paySalary(e, t) {
 export function saveStaff(e, t) {
   assert(String(t.name || '').trim(), 'Name is required');
   assert(!t.phone || MOBILE_RE.test(t.phone), 'Mobile number must be 10 digits starting 6–9 (or leave it empty and add it later)');
+  assert(!t.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(t.email).trim()), 'The e-mail address looks wrong');
   let n = {
     basic: +t.basic || 0,
     allow: +t.allow || 0,
@@ -1037,6 +1043,7 @@ export function saveStaff(e, t) {
     name: t.name.trim(),
     phone: t.phone || '',
     designation: (t.designation || '').trim(),
+    ...(t.email !== undefined ? { email: String(t.email || '').trim() } : {}),
     joined: t.joined || TODAY,
     salaryType: 'monthly',
     ...(t.team != null ? { team: t.team } : {}),
@@ -1271,9 +1278,6 @@ export function addLeave(e, t) {
     note: (t.note || '').trim(),
   });
   return n;
-}
-export function deleteLeave(e, t) {
-  e.leaves = (e.leaves || []).filter((e) => e.id !== t);
 }
 export function addLetter(e, t) {
   assert(t.staff && t.kind, 'Choose staff and letter type');
@@ -1780,6 +1784,8 @@ export function editExpense(e, t) {
     ...(t.acct || (t.mode && t.mode !== x.mode) ? payVia(e, { acct: t.acct, mode: t.mode || x.mode }) : {}),
     remarks: t.remarks != null ? String(t.remarks).trim() : x.remarks || '',
   });
+  assert(x.cat !== 'Investor profit' || x.who, 'Investor profit is paid on the page of the investor');
+  if (x.who && !PAID_TO_INVESTOR[x.cat]) for (let k of ['who', 'span']) delete x[k];
   if (x.cat === 'GST payment') {
     x.gstPart = 0;
     x.gstPart = Math.min(x.amount, Math.max(0, createEngine(e).gstCollectedDue()));
@@ -2098,6 +2104,16 @@ export function setShare(e, { who, key, expenses, fixed, pct, pctOf, note }) {
   return shareId(who, key);
 }
 /** Closes one period of an investor: his share is written to his account and stays as it is. */
+/** "Pay profit" / "Pay commission" on the page of an investor: an expense with the name. The owner types the amount himself. */
+export function payInvestor(e, { who, cat = 'Investor profit', amount, date, acct, mode, remark, span }) {
+  let p = byId(e.investors, who);
+  assert(p, 'Choose the partner or investor');
+  assert(PAID_TO_INVESTOR[cat], 'Profit or commission?');
+  assert(+amount > 0, 'Type the amount');
+  assert(!date || date <= TODAY, 'The payment date is in the future');
+  return addExpense(e, { cat, who, amount: +amount, date: date || TODAY, acct, mode, remarks: remark, span, byAdmin: true });
+}
+
 export function closeShare(e, { who, key, closing = '' }, by, eng = createEngine(e)) {
   let x = eng.shareOf(who, key);
   assert(!x.closed, 'This period is closed already');

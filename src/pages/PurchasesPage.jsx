@@ -41,8 +41,8 @@ import {
   periodMatch,
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
-import { billName } from '../lib/series.js';
-import { can, canAdd, canAsk, isOwnOnly, seesCost, seesDues, seesRange } from '../lib/access.js';
+import { billName, buyName, nextBuyName, oldBuyNo } from '../lib/series.js';
+import { can, canAdd, canAsk, isOwnOnly, seesCost, seesDues, seesRange, seesInvestors } from '../lib/access.js';
 import { createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
@@ -186,7 +186,7 @@ function KnownSeller({ id, onRepeat }) {
   let bills = c
     .purchases()
     .filter((p) => p.contact === id)
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    .sort((a, b) => b.date.localeCompare(a.date) || String(b.enteredAt || '').localeCompare(String(a.enteredAt || '')) || b.id.localeCompare(a.id));
   let last = bills[0];
   let unit = last && c.U(last.lines.at(-1));
   // A staff login has only its own bills; of the others' the server tells how many, when and which item, without a price.
@@ -224,7 +224,7 @@ function KnownSeller({ id, onRepeat }) {
           {bills.map((p) => (
             <li key={p.id} className="flex items-start gap-3 px-3 py-2">
               <span className="min-w-0 flex-1">
-                <b>{fmtDate(p.date)}</b> <span className="text-muted">{p.id}</span>
+                <b>{fmtDate(p.date)}</b> <span className="text-muted">{c.billNo(p.id)}</span>
                 <span className="block text-muted">{p.lines.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial || ''})`).join(', ')}</span>
               </span>
               {p.total != null && <b className="num">{inr(p.total)}</b>}
@@ -637,7 +637,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         No serial number
                       </label>
                       {e.noSerial && (
-                        <Field label="Why is there no serial number?" required hint="The item gets a temporary number like MX-26-0001. Add the real one later from the Stock room.">
+                        <Field label="Why is there no serial number?" required hint="The item gets a temporary number like TMP-26-0001. Add the real one later from the Stock room.">
                           <Input value={e.noSerialReason} onChange={(ev) => d(t, { noSerialReason: ev.target.value })} placeholder="Sticker removed" />
                           <div className="mt-1.5 flex flex-wrap gap-1.5">
                             {['Sticker removed', 'Cannot be read', 'Will add later'].map((x) => (
@@ -693,7 +693,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                 })
               }
             />
-            {f > 0 && seesCost(user) && <FundField value={c.fund} onChange={(fund) => u({ fund })} total={f} />}
+            {f > 0 && seesInvestors(user) && <FundField value={c.fund} onChange={(fund) => u({ fund })} total={f} />}
             <RemarksField remark={c.remark} remarkPrint={c.remarkPrint} onChange={u} />
             {overAny && (
               <Field label="Why more than the buying rate?" required className="sm:col-span-2" hint="Hawas or Rifan approves it. It is listed under Prices, Bought for more">
@@ -772,8 +772,8 @@ function PurchaseDetail({ id, onClose }) {
     <Modal
       open
       onClose={onClose}
-      title={d.id}
-      sub={[fmtDate(d.date), m.name, m.phone || 'no mobile', billName(d) !== d.id && `sheet ${billName(d)}`].filter(Boolean).join(' · ')}
+      title={buyName(d)}
+      sub={[fmtDate(d.date), m.name, m.phone || 'no mobile', oldBuyNo(d) && `old number ${d.id}`].filter(Boolean).join(' · ')}
       badge={
         <>
           <PurchaseStatus pb={d} />
@@ -802,7 +802,7 @@ function PurchaseDetail({ id, onClose }) {
               Voucher PDF
             </Button>}
             </MoreActions>
-            {canSend && <SharePdfButton kind="purchase" id={d.id} phone={m.phone} label="Voucher on WhatsApp" text={`${S.settings.brand || S.settings.company}: purchase voucher ${d.id.replace(/^PB/, 'PV')} · ${inr(d.total)}. Thank you.`} />}
+            {canSend && <SharePdfButton kind="purchase" id={d.id} phone={m.phone} label="Voucher on WhatsApp" text={`${S.settings.brand || S.settings.company}: purchase voucher ${buyName(d)} · ${inr(d.total)}. Thank you.`} />}
             {p > 0 && (
               <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
                 Record payment
@@ -854,7 +854,7 @@ function PurchaseDetail({ id, onClose }) {
             ['Bought by', n.staffName(d.staff)],
             ['Counts in', n.pName(n.pOf(d))],
             ...(d.team ? [['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—']] : []),
-            ...(seesCost(user) ? [['Money of', <span className="inline-flex flex-wrap items-center justify-end gap-2">{d.fund?.length ? d.fund.map((x) => `${n.person(x.who).name} ${inr(x.amount)}`).join(', ') : 'Company'}{d.status !== 'cancelled' && canAsk(user, 'purchases') && <Button size="sm" variant="ghost" onClick={() => setFunding(true)}>Change</Button>}</span>]] : []),
+            ...(seesInvestors(user) ? [['Money of', <span className="inline-flex flex-wrap items-center justify-end gap-2">{d.fund?.length ? d.fund.map((x) => `${n.person(x.who).name} ${inr(x.amount)}`).join(', ') : 'Company'}{d.status !== 'cancelled' && canAsk(user, 'purchases') && <Button size="sm" variant="ghost" onClick={() => setFunding(true)}>Change</Button>}</span>]] : []),
             ...(d.range?.over?.length
               ? [
                   [
@@ -981,7 +981,7 @@ function PurchaseDetail({ id, onClose }) {
       <PaymentDialog
         open={s}
         onClose={() => c(false)}
-        title={`Pay seller · ${d.id}`}
+        title={`Pay seller · ${buyName(d)}`}
         max={p}
         onSave={(e) =>
           act(
@@ -1019,7 +1019,7 @@ function FundSheet({ pb, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={`Whose money paid ${pb.id}?`}
+      title={`Whose money paid ${buyName(pb)}?`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -1051,7 +1051,7 @@ function EditPurchase({ pb, onClose }) {
     <Modal
       open
       onClose={onClose}
-      title={`Edit ${pb.id}`}
+      title={`Edit ${buyName(pb)}`}
       sub="The old values stay in the history"
       footer={
         <>
@@ -1127,6 +1127,7 @@ export function PurchasesPage() {
   let x = (b[i] || b.all).filter((t) =>
     textMatch(o, [
       t.id,
+      buyName(t),
       billName(t),
       e.C(t.contact).name,
       e.C(t.contact).phone,
@@ -1141,7 +1142,7 @@ export function PurchasesPage() {
     <>
       <PageHeader
         title="Purchases"
-        sub="What we bought. Items go into the Stock room when they are received."
+        sub={`What we bought. Items go into the Stock room when they are received.${nextBuyName(t) ? ` The next bill is ${nextBuyName(t)}.` : ''}`}
         actions={
           <>
             {seesCost(user) && <Button
@@ -1181,7 +1182,7 @@ export function PurchasesPage() {
                         r.model,
                         r.serial,
                         r.cond,
-                        t.id,
+                        buyName(t),
                         t.date,
                         e.pShort(e.pOf(t)),
                         e.C(t.contact).name,
@@ -1220,7 +1221,7 @@ export function PurchasesPage() {
                     'Goods',
                   ],
                   ...x.map((t) => [
-                    t.id,
+                    buyName(t),
                     t.date,
                     e.C(t.contact).name,
                     e.C(t.contact).phone,
@@ -1289,7 +1290,7 @@ export function PurchasesPage() {
                 key: 'id',
                 label: 'Bill no',
                 mobile: 'sub',
-                render: (t) => <span className="font-semibold text-brand">{t.id}{billName(t) !== t.id && <span className="block text-[12px] font-normal text-muted">{billName(t)}</span>}</span>,
+                render: (t) => <span className="whitespace-nowrap font-semibold text-brand">{buyName(t)}{oldBuyNo(t) && <span className="block text-[11.5px] font-normal text-muted">old {t.id}</span>}</span>,
               },
               {
                 key: 'date',

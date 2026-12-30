@@ -30,18 +30,18 @@ export function customerIndex(S, c) {
     const units = p.lines.map((u) => c.U(u)).filter(Boolean);
     const x = of(p.contact);
     x.units.push(...units);
-    x.deals.push({ kind: 'Purchase', id: p.id, date: p.date, rec: p, units, amount: p.total, by: c.staffName(p.staff), staff: p.staff, team: p.team || '', files: get('pb', p.id) });
+    x.deals.push({ kind: 'Purchase', id: p.id, no: c.billNo(p.id), date: p.date, rec: p, units, amount: p.total, by: c.staffName(p.staff), staff: p.staff, team: p.team || '', files: get('pb', p.id) });
   }
   for (const s of c.sales()) {
     const units = s.lines.map((l) => c.U(l.unit)).filter(Boolean);
     const x = of(s.contact);
     x.units.push(...units);
-    x.deals.push({ kind: 'Sale', id: s.id, date: s.date, rec: s, units, amount: c.saleTotal(s), by: c.userName(s.by), user: s.by, team: '', files: get('sale', s.id) });
+    x.deals.push({ kind: 'Sale', id: s.id, no: c.billNo(s.id), date: s.date, rec: s, units, amount: c.saleTotal(s), by: c.userName(s.by), user: s.by, team: '', files: get('sale', s.id) });
   }
   for (const r of S.receipts || []) {
     const files = get('rcpt', r.id);
     if (r.status === 'cancelled' || (!files.length && !r.shot?.id)) continue;
-    of(r.contact).deals.push({ kind: 'Receipt', id: r.id, date: r.date, rec: r, units: [], amount: r.amount, by: r.checkedBy || '', team: '', files });
+    of(r.contact).deals.push({ kind: 'Receipt', id: r.id, no: r.id, date: r.date, rec: r, units: [], amount: r.amount, by: r.checkedBy || '', team: '', files });
   }
   for (const [id, x] of by) {
     x.free = get('contact', id);
@@ -69,4 +69,4 @@ export function customerRow(k, x, c) {
   };
 }
 /** Words for the search box: name, mobile, bill numbers, serials, the original shop. */
-export const customerWords = (r) => [r.k.name, r.k.phone, r.k.place, ...r.x.deals.map((d) => d.id), ...r.x.units.flatMap((u) => [u.serial, u.tempId]), ...r.x.files.flatMap((d) => [d.original?.shop, d.original?.billNo, d.typeName])];
+export const customerWords = (r) => [r.k.name, r.k.phone, r.k.place, ...r.x.deals.flatMap((d) => [d.id, d.no]), ...r.x.units.flatMap((u) => [u.serial, u.tempId]), ...r.x.files.flatMap((d) => [d.original?.shop, d.original?.billNo, d.typeName])];

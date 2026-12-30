@@ -103,7 +103,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
       return { head: ['Date', 'Bill', 'Item', 'Serial', 'Bought by', 'Bought for', 'Sold for', 'Profit', 'Note'], rows, right: [5, 6, 7], foot: ['Total', '', '', '', '', r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6])), r2(sum(rows, (r) => r[7])), ''] };
     },
     purchases() {
-      const rows = c.purchases().filter(inR).sort(byDate).map((p) => [p.id, p.date, c.C(p.contact).name, p.lines.map((u) => c.uname(c.U(u))).join(' | '), c.staffName(p.staff), r2(c.pbNet(p)), r2(c.pbPaid(p)), r2(c.pbDue(p))]);
+      const rows = c.purchases().filter(inR).sort(byDate).map((p) => [c.billNo(p.id), p.date, c.C(p.contact).name, p.lines.map((u) => c.uname(c.U(u))).join(' | '), c.staffName(p.staff), r2(c.pbNet(p)), r2(c.pbPaid(p)), r2(c.pbDue(p))]);
       return { head: ['Bill', 'Date', 'Seller', 'Items', 'Bought by', 'Amount', 'Paid', 'Still to pay'], rows, right: [5, 6, 7], foot: [`${rows.length} bills`, '', '', '', '', r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6])), r2(sum(rows, (r) => r[7]))] };
     },
     stock() {
@@ -134,7 +134,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
     },
     dealers: () => dues(c.dealersOwe(), 'Dealer'),
     payments() {
-      const rows = S.pay.filter((p) => p.kind === 'out' && p.type !== 'refund' && live(p) && inR(p)).sort(byDate).map((p) => [p.id, p.date, c.C(p.contact || c.P(p.doc)?.contact).name, String(p.doc).startsWith('OPEN:') ? 'Old balance' : p.doc, c.acctOf(p), p.ref || '', r2(p.amount)]);
+      const rows = S.pay.filter((p) => p.kind === 'out' && p.type !== 'refund' && live(p) && inR(p)).sort(byDate).map((p) => [p.id, p.date, c.C(p.contact || c.P(p.doc)?.contact).name, String(p.doc).startsWith('OPEN:') ? 'Old balance' : c.billNo(p.doc), c.acctOf(p), p.ref || '', r2(p.amount)]);
       return { head: ['No.', 'Date', 'Seller', 'For', 'From', 'Bank / UPI number', 'Amount'], rows, right: [6], foot: [`${rows.length} payments`, '', '', '', '', '', r2(sum(rows, (r) => r[6]))] };
     },
     sellers: () => dues(c.weOwe(), 'Seller'),

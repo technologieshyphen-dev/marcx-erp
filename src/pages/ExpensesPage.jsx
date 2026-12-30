@@ -22,7 +22,7 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { can, canAdd, canAsk, isAdmin } from '../lib/access.js';
+import { can, canAdd, canAsk, isAdmin, seesInvestors } from '../lib/access.js';
 import { addCapitalEntry, addExpense } from '../lib/actions.js';
 import { advanceCandidates } from '../lib/salary.js';
 import { EnteredBy, EntryDate } from '../components/entry.jsx';
@@ -32,6 +32,7 @@ import { useChange } from '../lib/useChange.js';
 import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
 import { FileButtons } from '../components/capture.jsx';
 import { EXPENSE_CATS } from '../lib/constants.js';
+import { PAID_TO_INVESTOR } from '../lib/mails.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
@@ -50,6 +51,8 @@ function ExpenseForm({ onClose, edit }) {
   let [who, setWho] = useState('');
   let nav = useNavigate();
   let partners = c.partners();
+  // Profit and commission for a partner or investor: with the name, only by Hawas.
+  let people = seesInvestors(user) ? S.investors.filter((p) => !p.of) : [];
   let drawing = !edit && kind === 'drawing';
   let [r, i] = useState({
     spentBy: user.staffId || '',
@@ -135,7 +138,7 @@ function ExpenseForm({ onClose, edit }) {
         )}
         <Field label="Category" className={cx(drawing && 'hidden')}>
           <div className="flex flex-wrap gap-1.5">
-            {EXPENSE_CATS.map((e) => (
+            {EXPENSE_CATS.filter((e) => e !== 'Investor profit' || people.length || edit?.cat === e).map((e) => (
               <button
                 key={e}
                 type="button"
@@ -155,6 +158,11 @@ function ExpenseForm({ onClose, edit }) {
             ))}
           </div>
         </Field>
+        {!drawing && !edit && people.length > 0 && PAID_TO_INVESTOR[r.cat] && (
+          <Field label="Paid to (partner or investor)" required={r.cat === 'Investor profit'} hint="It shows in their history, and they get the e-mail">
+            <Select value={r.who || ''} onChange={(e) => s({ who: e.target.value })} options={[['', r.cat === 'Commission' ? 'Somebody else' : 'Choose…'], ...people.map((p) => [p.id, p.name])]} />
+          </Field>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Amount" required>
             <Input

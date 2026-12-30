@@ -11,7 +11,9 @@ import { binFiles, emptyOldBin } from '../src/lib/remove.js';
 import { periodOf, periodRange, shiftPeriod } from '../src/lib/periods.js';
 import { buildWorkbook, sheetsWorkbook } from './excel.js';
 import { BACKUPS, DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
-import { mailAvailable, sendMail } from './mail.js';
+import { mailOn } from '../src/lib/mails.js';
+import { mailAvailable } from './mail.js';
+import { sendLogged } from './notify.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -182,10 +184,10 @@ export async function assertRoom(r) {
 export const human = (n) => (n >= GB ? `${(n / GB).toFixed(1)} GB` : n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 async function warnAdmins(r, state, st) {
-  if (!['red', 'stop'].includes(st.level) || !(await mailAvailable())) return false;
+  if (!['red', 'stop'].includes(st.level) || !mailOn(state.settings, 'storage') || !(await mailAvailable())) return false;
   const to = (state.users || []).filter((u) => u.active && ['owner', 'admin'].includes(u.role) && u.email).map((u) => u.email);
   const text = `Google Drive (${st.account}) is ${st.pct}% full: ${human(st.used)} of ${human(st.limit)}.\n\nAt 98% the app stops taking new photos and PDFs. The books are still saved. Please delete old mails / photos on that Google account, or decide about more space.\n\nNothing is bought automatically.`;
-  for (const mail of to) await sendMail({ to: mail, subject: `MARCX ERP: Google Drive ${st.pct}% full`, text }).catch((e) => console.error('[mail]', e.message));
+  await sendLogged(r, to.map((mail) => ({ to: mail, kind: 'storage', subject: `MARCX ERP: Google Drive ${st.pct}% full`, text })));
   return to.length > 0;
 }
 

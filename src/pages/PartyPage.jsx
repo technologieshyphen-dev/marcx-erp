@@ -221,7 +221,7 @@ export function PartyPage() {
               B.bills.map((b) => (
                 <div key={b.id}>
                   <h4 className="mb-1.5 text-[13px] font-bold">
-                    {b.id} · {fmtDate(b.date)} · {b.lines.map((u) => c.uname(c.U(u))).join(', ')}
+                    {c.billNo(b.id)} · {fmtDate(b.date)} · {b.lines.map((u) => c.uname(c.U(u))).join(', ')}
                   </h4>
                   <DocsPanel pb={b.id} />
                 </div>
@@ -307,7 +307,7 @@ export function PartyPage() {
             rows={B.bills}
             onRow={docRow((b) => `/purchases?open=${encodeURIComponent(b.id)}`)}
             columns={[
-              { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{b.id}</b> },
+              { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{c.billNo(b.id)}</b> },
               { key: 'd', label: 'Date', render: (b) => fmtDate(b.date) },
               { key: 'i', label: 'Items', mobile: 'title', render: (b) => b.lines.map((u) => c.uname(c.U(u))).join(', ') },
               ...(dues ? [{ key: 'n', label: 'Value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },

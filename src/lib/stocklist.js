@@ -1,5 +1,6 @@
 // The items (SKUs) with what is in stock of them: for the SKU search box on the bills and for the Stock room list.
 import { CATEGORIES, categoryOf } from './catalog.js';
+import { tempName } from './series.js';
 
 /** Still ours and on hand (also when a dealer has it on approval). */
 export const HERE = ['in_stock', 'at_dealer'];
@@ -16,7 +17,8 @@ export function condText(units) {
 }
 
 /** Every word is somewhere in the text; "vol13" also finds VOL1/3. In "voltas 1 ton" the 1 is not the 1 of 1.5. */
-export function wordsIn(q, text) {
+export function wordsIn(q0, text) {
+  const q = tempName(String(q0 || '').toUpperCase());
   const t = String(text || '').toLowerCase();
   const c = compact(text);
   const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);

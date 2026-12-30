@@ -2,9 +2,10 @@
 import { BanIcon, MailIcon, SendIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { isApprover, requestChange } from '../lib/approvals.js';
+import { isOwner } from '../lib/access.js';
+import { requestChange } from '../lib/approvals.js';
 import { inr } from '../lib/format.js';
-import { BIN_DAYS, CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
+import { BIN_DAYS, CANCEL_ONLY, GST_NUMBERS, REMOVABLE, planRemoval } from '../lib/remove.js';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 import { Button, Callout, Field, Input, Modal, Sheet, cx } from './ui.jsx';
@@ -62,7 +63,7 @@ const Part = ({ title, tone, list, children }) =>
     </section>
   );
 
-/** items: [{ collection, id }]. Admins delete now with the e-mailed code; everyone else sends one request for the group. */
+/** items: [{ collection, id }]. Only the owner deletes, with the code from the company mailbox; everyone else asks him. */
 export function RemoveDialog({ items, onClose, onDone }) {
   const { S, act, user, toast, saveNow, syncNow } = useStore();
   const [sure, setSure] = useState(false);
@@ -70,7 +71,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
   const [mail, setMail] = useState({ challenge: '', code: '' });
   const [busy, setBusy] = useState(false);
   const plan = useMemo(() => planRemoval(S, items), [S, items]);
-  const admin = isApprover(user);
+  const owner = isOwner(user);
   const go = [...plan.del, ...plan.cancel];
   const chosen = go.map((r) => ({ collection: r.collection, id: r.id }));
   const word = !plan.del.length ? 'Cancel' : !plan.cancel.length ? 'Delete' : 'Delete / cancel';
@@ -88,7 +89,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
       toast([del && `${del} deleted — in the recycle bin for ${BIN_DAYS} days`, can && `${can} cancelled, number kept`].filter(Boolean).join(' · '));
       finish();
     } catch (e) {
-      if (/expired|Too many|works once/i.test(e.message)) setMail({ challenge: '', code: '' });
+      if (/expired|Too many|works once|Google Sheet/i.test(e.message)) setMail({ challenge: '', code: '' });
       toast(e.message, 'neg');
     } finally {
       setBusy(false);
@@ -99,7 +100,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
     const ok = act(
       (s) => requestChange(s, { action: 'deleteMany', args: { items: chosen, reason }, ref: go.length === 1 ? go[0].ref : `${go.length} records`, summary: `${names}${go.length > 3 ? ` and ${go.length - 3} more` : ''} · ${inr(plan.total)}` }, user),
       { action: 'Asked to delete', ref: names, detail: `${reason} · ${go.length} record(s) · ${inr(plan.total)}` },
-      'Sent to Hawas and Rifan for approval'
+      'Sent to Hawas for approval'
     );
     if (ok) finish();
   };
@@ -111,22 +112,22 @@ export function RemoveDialog({ items, onClose, onDone }) {
       <Sheet
         open
         onClose={onClose}
-        title={`${word} ${what}?`}
+        title={owner ? `${word} ${what}?` : `Ask Hawas to ${word.toLowerCase()} ${what}?`}
         footer={
           <>
             <Button variant="secondary" className="flex-1" onClick={onClose}>
               {plan.del.length ? 'Cancel' : 'No, keep it'}
             </Button>
-            <Button variant="danger" className="flex-1" icon={Trash2Icon} onClick={() => setSure(true)}>
-              {word}
+            <Button variant={owner ? 'danger' : 'primary'} className="flex-1" icon={owner ? Trash2Icon : SendIcon} onClick={() => setSure(true)}>
+              {owner ? word : 'Next'}
             </Button>
           </>
         }
       >
         {plan.total > 0 && <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>}
-        <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. Only Hawas or Rifan can bring it back from the recycle bin, for ${BIN_DAYS} days.` : 'The bill keeps its number and shows “Cancelled”.'}</p>
+        <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. It can be brought back from the recycle bin for ${BIN_DAYS} days.` : 'It keeps its number and shows “Cancelled”.'}</p>
         {go.length === 1 && first.links.length > 0 && <p className="mt-2 text-[13px] text-muted">{first.links.join(' · ')}</p>}
-        <p className="mt-2 text-[13px] text-muted">{admin ? 'Next: the reason, and the code from your e-mail.' : 'Next: the reason. Then it waits for approval.'}</p>
+        <p className="mt-2 text-[13px] text-muted">{owner ? 'Next: the reason, and the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first.' : 'Next: the reason. Then Hawas decides. Nothing is deleted before that.'}</p>
       </Sheet>
     );
   }
@@ -135,21 +136,21 @@ export function RemoveDialog({ items, onClose, onDone }) {
       open
       onTop
       onClose={onClose}
-      title={go.length ? `${word} ${go.length} record${go.length === 1 ? '' : 's'}${plan.total > 0 ? ` · ${inr(plan.total)}` : ''}` : 'This cannot be deleted'}
-      sub={admin ? 'Check the list, write the reason, type the code from your e-mail' : 'Hawas or Rifan approves the whole group at once'}
+      title={go.length ? `${owner ? word : `Ask to ${word.toLowerCase()}`} ${go.length} record${go.length === 1 ? '' : 's'}${plan.total > 0 ? ` · ${inr(plan.total)}` : ''}` : 'This cannot be deleted'}
+      sub={owner ? 'Check the list, write the reason, type the code from the company mailbox' : 'Only Hawas can delete. He decides about the whole group at once'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
           {go.length > 0 &&
-            (admin ? (
+            (owner ? (
               <Button variant="danger" icon={Trash2Icon} disabled={!ready || busy || mail.code.length !== 6} onClick={remove}>
                 {busy ? 'Working…' : `${word} now`}
               </Button>
             ) : (
               <Button icon={SendIcon} disabled={!ready} onClick={ask}>
-                Request delete
+                Ask Hawas to delete
               </Button>
             ))}
         </>
@@ -158,7 +159,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
       <div className="flex flex-col gap-4">
         <Part title={`Deleted, kept in the recycle bin for ${BIN_DAYS} days (${plan.del.length})`} list={plan.del} />
         <Part title={`Cancelled, the number stays in the book (${plan.cancel.length})`} list={plan.cancel}>
-          <p className="mt-1 text-[12px] text-muted">GST rules do not allow an issued bill number to disappear.</p>
+          <p className="mt-1 text-[12px] text-muted">{plan.cancel.some((x) => GST_NUMBERS.includes(x.collection)) ? 'GST rules do not allow an issued bill number to disappear.' : 'It stays in its list, marked “Cancelled”, and counts nowhere.'}</p>
         </Part>
         <Part title={`Not possible — these stay as they are (${plan.blocked.length})`} tone="text-neg" list={plan.blocked} />
         {go.length > 0 && (
@@ -166,8 +167,8 @@ export function RemoveDialog({ items, onClose, onDone }) {
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Entered twice / test entry" />
           </Field>
         )}
-        {go.length > 0 && admin && <EmailCode purpose="remove" value={mail} onChange={setMail} disabled={!ready} />}
-        {go.length > 0 && admin && !ready && <p className="text-[12.5px] text-muted">Write the reason first, then the code can be sent.</p>}
+        {go.length > 0 && owner && <EmailCode purpose="remove" value={mail} onChange={setMail} disabled={!ready} />}
+        {go.length > 0 && owner && !ready && <p className="text-[12.5px] text-muted">Write the reason first, then the code can be sent.</p>}
       </div>
     </Modal>
   );
@@ -186,12 +187,13 @@ export function useRemove(collection, { toItem, onDone } = {}) {
   const allowed = !!user && user.role !== 'investor';
   const item = (id) => toItem?.(id) || { collection, id };
   const cancels = CANCEL_ONLY.includes(collection);
-  const admin = isApprover(user);
-  const label = admin ? (cancels ? 'Cancel selected' : 'Delete selected') : 'Request delete';
+  const owner = isOwner(user);
+  const label = owner ? (cancels ? 'Cancel selected' : 'Delete selected') : 'Ask to delete';
   return {
     allowed,
     /** Words for a button that removes one record. */
-    word: admin ? (cancels ? 'Cancel' : 'Delete') : cancels ? 'Request cancel' : 'Request delete',
+    owner,
+    word: owner ? (cancels ? 'Cancel' : 'Delete') : cancels ? 'Ask to cancel' : 'Ask to delete',
     pick: allowed ? { ids, onChange: setIds } : undefined,
     ask: (...list) => setItems(list.map((x) => (typeof x === 'string' ? item(x) : x))),
     ui: (

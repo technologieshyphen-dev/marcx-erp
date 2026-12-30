@@ -1,6 +1,7 @@
 import { saveExportCopy } from '../sync/client.js';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { tempName } from './series.js';
 export function useFilterParam(e) {
   let [t, n] = useSearchParams();
   return [
@@ -52,7 +53,7 @@ export function useOpenParams() {
   };
 }
 export const textMatch = (e, t) => {
-  e = (e || '').trim().toLowerCase();
+  e = tempName((e || '').trim().toUpperCase()).toLowerCase(); // MX-26-0046 is TMP-26-0046 now
   return !e || t.filter(Boolean).join(' ').toLowerCase().includes(e);
 };
 export function downloadCsv(e, t) {

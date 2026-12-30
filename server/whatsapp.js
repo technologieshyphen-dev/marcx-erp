@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, daysBetween, fmtDate, indiaDate, inr } from '../src/lib/format.js';
-import { billName } from '../src/lib/series.js';
+import { billName, buyName } from '../src/lib/series.js';
 import { WA_EXAMPLE, WA_KEYS, WA_TEMPLATES, waCompile, waFill, waNumber, waOn, waProblem, waState, waText, waValue } from '../src/lib/whatsapp.js';
 import { config } from './config.js';
 import { invoicePdf, voucherPdf } from './pdf.js';
@@ -202,7 +202,7 @@ export function messagesFor(state, ops) {
       const pb = get('purchases');
       if (!pb || pb.status === 'cancelled' || pb.date !== TODAY || pb.range?.status === 'pending') continue;
       const k = c.C(pb.contact);
-      const no = pb.id.replace(/^PB/, 'PV');
+      const no = buyName(pb);
       out.push({ id: `WA-voucher-${pb.id}`, key: 'voucher', phone: k.phone, name: k.name, ref: pb.id, values: { name: k.name, company, voucher: no, date: fmtDate(pb.date), items: names(pb.lines), amount: inr(pb.total), paid: inr(c.pbPaid(pb)), balance: inr(c.pbDue(pb)) }, pdf: { name: pdfName(no), make: () => voucherPdf(state, pb) } });
     }
     if (o.collection === 'sales' && waOn(s, 'bill')) {

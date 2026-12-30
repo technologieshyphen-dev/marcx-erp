@@ -105,7 +105,7 @@ function Deal({ d, open, onToggle }) {
       <button type="button" aria-expanded={open} onClick={onToggle} className="grid w-full grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-brand-soft/30 md:grid-cols-[92px_84px_150px_1fr_110px_120px_100px_auto]">
         <span className="text-[12.5px] text-muted md:text-[13px]">{fmtDate(d.date)}</span>
         <Badge tone={d.kind === 'Purchase' ? 'brand' : d.kind === 'Sale' ? 'ok' : 'accent'} className="justify-self-end md:justify-self-start">{d.kind}</Badge>
-        <b className="col-span-2 font-mono text-[12.5px] md:col-span-1">{d.id}</b>
+        <b className="col-span-2 font-mono text-[12.5px] md:col-span-1">{d.no}</b>
         <span className="col-span-2 min-w-0 text-[13px] md:col-span-1">{d.units.map((u) => `${u.brand} ${u.model} · ${u.serial}`).join(', ') || 'Payment'}</span>
         <b className="num text-[13.5px]">{d.amount == null ? '' : inr(d.amount)}</b>
         <span className="text-right text-[13px] md:text-left"><span className="text-muted md:hidden">Dealt by </span>{d.by || '—'}</span>
@@ -119,7 +119,7 @@ function Deal({ d, open, onToggle }) {
           {files.length > 0 && (
             <ul className="grid gap-2 lg:grid-cols-2">
               {files.map((x) => (
-                <DocRow key={x.id} doc={x} note={<span className="block text-[11.5px] text-muted">{d.id}</span>} />
+                <DocRow key={x.id} doc={x} note={<span className="block text-[11.5px] text-muted">{d.no}</span>} />
               ))}
             </ul>
           )}
@@ -140,7 +140,7 @@ function Deal({ d, open, onToggle }) {
             ))}
             {can(user, go) && (
               <Button size="sm" variant="ghost" icon={ExternalLinkIcon} onClick={() => nav(`/${go}?open=${encodeURIComponent(d.id)}`)}>
-                Open {d.id}
+                Open {d.no}
               </Button>
             )}
           </div>
@@ -201,7 +201,7 @@ function CustomerRoom({ id }) {
       const put = (folder, name, load) => jobs.push({ folder, name, load });
       const file = (folder, d) => put(folder, `${safe(docLabel(d))}${d.unit ? ` ${safe(c.U(d.unit)?.serial)}` : ''} ${String(d.at).slice(0, 10)}`, () => fetchFile(d.fileId, { download: isKycType(d.type) }));
       for (const d of r.x.deals) {
-        const folder = `${safe(d.id)} ${d.kind} ${d.date}`;
+        const folder = `${safe(d.no)} ${d.kind} ${d.date}`;
         d.files.filter((x) => x.fileId).forEach((x) => file(folder, x));
         if (d.kind === 'Receipt' && d.rec.shot?.id && user.role !== 'staff') put(folder, 'Payment screenshot', () => fetchFile(d.rec.shot.id));
         madePdfs(d, user).forEach(([kind, no, label]) => put(folder, `${label} ${safe(no)}`, () => fetchPdf(kind, no)));

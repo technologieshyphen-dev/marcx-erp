@@ -32,7 +32,7 @@ export function buildSheets(c, S, f) {
       rows: [
         ['Bill', 'Date', 'Seller', 'Phone', 'Bought by', 'Team', 'Items', 'Bill value', 'Returns', 'Net', 'Paid', 'Due', 'Status', 'Price range', 'Remarks'],
         ...purchases.map((p) => [
-          p.id,
+          c.billNo(p.id),
           p.date,
           party(p.contact).name,
           party(p.contact).phone,
@@ -90,7 +90,7 @@ export function buildSheets(c, S, f) {
       rows: [
         ['Return', 'Date', 'Kind', 'Against', 'Party', 'Units', 'Value', 'Money', 'Reason', 'Status'],
         ...notes.filter((n) => n.units?.length).map((n) => [n.id, n.date, 'Sales return', n.invoice, party(c.SL(n.invoice)?.contact).name, n.units.map((u) => c.U(u)?.serial).join(', '), n.amount, n.refundMode || 'adjust', n.reason, n.status === 'cancelled' ? 'Void' : 'OK']),
-        ...pret.map((n) => [n.id, n.date, 'Purchase return', n.pb, party(n.contact).name, n.units.map((u) => c.U(u)?.serial).join(', '), n.amount, n.refundMode || 'adjust', n.reason, n.status === 'cancelled' ? 'Void' : 'OK']),
+        ...pret.map((n) => [n.id, n.date, 'Purchase return', c.billNo(n.pb), party(n.contact).name, n.units.map((u) => c.U(u)?.serial).join(', '), n.amount, n.refundMode || 'adjust', n.reason, n.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {
@@ -99,7 +99,7 @@ export function buildSheets(c, S, f) {
         ['SKU', 'Item', 'Serial / IMEI', 'Condition', 'Status', 'Cost', 'Bill', 'Bought on', 'Days in stock', 'At dealer'],
         ...S.units
           .filter((u) => ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status))
-          .map((u) => [u.sku, c.uname(u), u.serial, u.cond, u.status.replace('_', ' '), u.price, u.pb, c.P(u.pb)?.date, c.P(u.pb) ? c.unitAge(u) : '', u.dealer ? party(u.dealer).name : '']),
+          .map((u) => [u.sku, c.uname(u), u.serial, u.cond, u.status.replace('_', ' '), u.price, c.billNo(u.pb), c.P(u.pb)?.date, c.P(u.pb) ? c.unitAge(u) : '', u.dealer ? party(u.dealer).name : '']),
       ],
     },
     {
@@ -137,14 +137,14 @@ export function buildSheets(c, S, f) {
       name: 'No seller ID',
       rows: [
         ['Bill', 'Date', 'Seller', 'Phone', 'Bought by', 'Value', 'Reason'],
-        ...purchases.filter((p) => p.status !== 'cancelled' && p.contact && !c.kycOf(p.contact).length).map((p) => [p.id, p.date, party(p.contact).name, party(p.contact).phone, c.staffName(p.staff), p.total, p.kycSkip?.reason || '']),
+        ...purchases.filter((p) => p.status !== 'cancelled' && p.contact && !c.kycOf(p.contact).length).map((p) => [c.billNo(p.id), p.date, party(p.contact).name, party(p.contact).phone, c.staffName(p.staff), p.total, p.kycSkip?.reason || '']),
       ],
     },
     {
       name: 'Payments',
       rows: [
         ['No', 'Date', 'Direction', 'Type', 'Against', 'Party', 'Mode', 'Account', 'Ref', 'Amount', 'Status'],
-        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), docName(p.doc), party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
+        ...pay.map((p) => [p.id, p.date, p.kind === 'in' ? 'Received' : 'Paid', p.type || (p.doc ? '' : 'advance'), c.billNo(docName(p.doc)), party(p.contact || c.SL(p.doc)?.contact || c.P(p.doc)?.contact).name, p.mode, c.acctOf(p), p.utr || p.ref || '', p.amount, p.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {

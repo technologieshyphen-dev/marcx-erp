@@ -6,13 +6,15 @@
 //        them until midnight in India, so that they can finish the bill and send it.
 // Write: money records (invoices, notes, returns, bills, payments, capital, closings) can only be
 //        changed or voided by an admin (Hawas / Rifan). Others create change requests instead.
-import { ADD_AREAS, canAdd, isAdmin, seesPast, seesRange, seesWholesale } from '../src/lib/access.js';
+import { ADD_AREAS, canAdd, isAdmin, isOwner, seesPast, seesRange, seesWholesale } from '../src/lib/access.js';
+import { deletedBy, forOwner } from '../src/lib/approvals.js';
 import { SHAREABLE_DOCS } from '../src/lib/actions.js';
 import { attendanceOf } from '../src/lib/attendance.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, indiaDate, indiaHour } from '../src/lib/format.js';
 import { canOpenKyc, isKycType, maskId } from '../src/lib/kyc.js';
 import { dateProblem, isLive, needsApproval } from '../src/lib/live.js';
+import { buyName, oldBuyNo } from '../src/lib/series.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const strip = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
@@ -139,14 +141,38 @@ function withoutWholesale(out, user) {
   return out;
 }
 
+/**
+ * Partners and investors are for the owner alone. Admins and the CA get the money of these accounts without a name, so that
+ * cash, bank and the total profit stay right, and nothing else: no person, no profit share, no e-mail to them, no log line.
+ */
+const ABOUT_PEOPLE = /partner|investor|profit share|profit split|capital|drawing|commission/i;
+function withoutInvestors(base) {
+  const secret = new Set(['investors', 'capital', 'shares']);
+  return {
+    ...base,
+    settings: strip(base.settings || {}, ['profitSplits', 'mails', 'codeMails']),
+    investors: [],
+    shares: [],
+    mails: [],
+    capital: (base.capital || []).map((x) => ({ ...strip(x, ['share', 'pair', 'forMonth', 'fromExpense', 'enteredBy']), who: '', remark: '' })),
+    closings: (base.closings || []).map((x) => (x.figures ? { ...x, figures: strip(x.figures, ['shares', 'investors', 'partners']) } : x)),
+    purchases: (base.purchases || []).map((x) => strip(x, ['fund'])),
+    expenses: (base.expenses || []).map((x) => (x.who ? { ...strip(x, ['who', 'span']), desc: x.cat, remarks: '' } : x)),
+    bin: (base.bin || []).filter((b) => !secret.has(b.kind) && !(b.rows || []).some((y) => y.record?.who)),
+    changes: (base.changes || []).filter((c) => !['setFund', 'reopenShare', 'expenseToDrawing', 'voidCapital'].includes(c.action) && !(forOwner(c.action) && deletedBy(c).some((x) => secret.has(x.collection)))),
+    audit: (base.audit || []).filter((l) => !ABOUT_PEOPLE.test(l.action || '')),
+  };
+}
+
 /** The copy of the book this user is allowed to load. Pure: never changes `state`. */
 export function redactFor(state, user) {
   return withoutWholesale(redact(state, user), user);
 }
 function redact(state, user) {
   const base = { ...state, users: (state.users || []).map((u) => strip(u, user && u.id === user.id ? ['invite'] : ['pass', 'invite'])) };
-  if (!user || isAdmin(user)) return base;
-  if (user.role === 'accountant') return { ...base, bin: [] };
+  if (!user || isOwner(user)) return base;
+  if (isAdmin(user)) return withoutInvestors(base);
+  if (user.role === 'accountant') return { ...withoutInvestors(base), bin: [] };
   if (user.role === 'investor') {
     const keep = {
       version: state.version,
@@ -160,6 +186,7 @@ function redact(state, user) {
     const ids = mine?.ids || [user.investorId];
     keep.investors = (state.investors || []).filter((i) => ids.includes(i.id)).map((i) => strip(i, ['note']));
     keep.capital = (state.capital || []).filter((c) => ids.includes(c.who));
+    keep.expenses = (state.expenses || []).filter((x) => x.who && ids.includes(x.who)).map(({ id, date, amount, cat, who, span, mode, status }) => ({ id, date, amount, cat, desc: cat, who, span, mode, status }));
     keep.mine = mine;
     keep.closings = (state.closings || []).map((c) => ({
       ...strip(c, ['figures']),
@@ -172,6 +199,8 @@ function redact(state, user) {
   const out = { ...base };
   const office = user.role === 'ops';
   for (const c of [...PRIVATE, 'income', 'transfers', 'bankChecks', 'bin', ...(office ? [] : ['expenses'])]) out[c] = [];
+  // what a partner or investor was paid is not for the office
+  out.expenses = out.expenses.filter((x) => !x.who);
   // They choose the account money goes into, but never see what is in it.
   out.accounts = (state.accounts || []).map((a) => strip(a, ['opening', 'openingDate', 'counted', 'handle']));
   out.docs = [...visibleDocs(state, user), ...(user.role === 'billing' ? [] : kycMarks(state))];
@@ -231,6 +260,8 @@ const oldPurchase = (p, mine) => ({
   staff: mine ? p.staff : '',
   contact: mine ? p.contact : '',
   total: null,
+  // the number people know it by, without the remark it is written in
+  ...(oldBuyNo(p) ? { sheet: buyName(p) } : {}),
   ...(mine ? { team: p.team || '', by: p.by, enteredBy: p.enteredBy, enteredAt: p.enteredAt, ...(p.kycSkip ? { kycSkip: p.kycSkip } : {}), ...(p.cancelReason ? { cancelReason: p.cancelReason } : {}) } : {}),
 });
 /** A finished request of an earlier day: that it was asked and answered, without the price and the name in it. */
@@ -259,7 +290,13 @@ const areaOf = (c, rec) =>
   ({ purchases: 'purchases', sales: 'sales', receipts: 'receipts', expenses: 'expenses', credits: 'credit', capital: 'investors', advances: 'payroll', salPay: 'payroll' })[c] || (c === 'pay' && rec.kind === 'out' && !rec.type ? 'payments' : '');
 /** Collections whose records nobody but an admin may change after they are created. */
 const FROZEN = ['notes', 'purchaseReturns', 'receipts', 'capital', 'closings', 'contracts', 'withdrawals', 'docs', 'transfers', 'income'];
-const NO_DELETE = ['shares', 'attendance', 'mails', 'income', 'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
+const NO_DELETE = ['shares', 'investors', 'staff', 'priceList', 'attendance', 'mails', 'income', 'accounts', 'transfers', 'bin', 'salarySheets', 'bankChecks', 'docs', 'jobs', 'sales', 'purchases', 'notes', 'purchaseReturns', 'pay', 'receipts', 'capital', 'closings', 'expenses', 'units', 'contacts', 'items', 'users', 'changes', 'audit', 'proformas', 'credits', 'salPay', 'advances'];
+
+/** Nobody deletes or cancels these with an ordinary save, the owner too: POST /remove writes the copy first, then deletes. */
+const GUARDED = ['purchases', 'sales', 'pay', 'receipts', 'expenses', 'income', 'credits', 'capital', 'advances', 'salPay', 'notes', 'purchaseReturns', 'transfers', 'contacts', 'investors', 'staff', 'items', 'users', 'docs', 'proformas', 'jobs'];
+const isGone = (r) => !!r?.deleted || ['cancelled', 'removed'].includes(r?.status);
+/** The entry is replaced by a corrected one in the same save, or a posting is taken back with its month: that is not a delete. */
+const isCorrection = (c, was, rec) => !!(rec.replacedBy || rec.movedTo || (c === 'pay' && /^(Receipt corrected|Return .* voided)/.test(rec.cancelReason || '')) || (c === 'capital' && (was.opening || ['profit_credit', 'loss_debit'].includes(was.kind))) || (c === 'credits' && was.opening));
 
 /** Restores fields a trimmed copy did not carry, so a staff / billing save never wipes them. */
 export function mergeHidden(collection, existing, incoming, user) {
@@ -273,7 +310,7 @@ export function mergeHidden(collection, existing, incoming, user) {
   if (serialNow) delete out.noSerial;
   if (collection === 'items' && existing.buy != null) out.buy = existing.buy;
   if (collection === 'jobs') for (const k of ['cost', 'estimate']) if (incoming[k] == null && existing[k] != null) out[k] = existing[k];
-  if (collection === 'staff') for (const k of ['history', 'openingAdvance', 'phone', 'joined', 'left']) if (k in existing) out[k] = existing[k];
+  if (collection === 'staff') for (const k of ['history', 'openingAdvance', 'email', 'phone', 'joined', 'left']) if (k in existing) out[k] = existing[k];
   if (collection === 'purchases') for (const k of ['fund', 'range', 'sellerAs', 'team']) if (k in existing && !incoming[k]) out[k] = existing[k];
   if (collection === 'units') {
     if (incoming.sale === 'sold' || (!incoming.sale && existing.sale && incoming.status === existing.status)) out.sale = existing.sale;
@@ -331,6 +368,11 @@ export function authorizeOp(user, op, existing, ctx = {}) {
   }
   if (c === 'sales' && fresh && user.role !== 'owner' && user.staffId && rec.staff && rec.staff !== user.staffId) throw httpError(403, '“Sold by” is the person who is signed in. Only Hawas can change it');
   if (op.op === 'delete' && NO_DELETE.includes(c)) throw httpError(403, 'Records are cancelled with a reason, never deleted');
+  if (op.op === 'delete' && user.role !== 'owner') throw httpError(403, 'Only Hawas can delete. Use “Ask to delete”');
+  if (op.op === 'update' && existing && GUARDED.includes(c) && !isGone(existing) && isGone(rec) && !isCorrection(c, existing, rec))
+    throw httpError(403, user.role === 'owner' ? 'Reload this page. Deleting needs the code from the company mail, and a copy goes into the Google Sheet first' : 'Only Hawas can delete or cancel. Use “Ask to delete”');
+  if (['investors', 'capital', 'shares', 'closings'].includes(c) && !isOwner(user)) throw httpError(403, 'Only Hawas can change the accounts of partners and investors, or close a month');
+  if (c === 'expenses' && rec.who && !isOwner(user)) throw httpError(403, 'Only Hawas can pay a partner or investor');
   if (c === 'priceList' && user.role !== 'owner') throw httpError(403, 'Only Hawas can change the prices');
   if (c === 'users') return authorizeUser(user, op, existing);
   if (c === 'changes') return authorizeChange(user, op, existing, isLive(settings));

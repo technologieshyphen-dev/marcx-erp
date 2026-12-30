@@ -19,6 +19,7 @@ import { maskId } from '../lib/kyc.js';
 import { amountInWords, companyPhone, finYear, fmtDate, inr, inr2, stateCode } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
+import { oldBuyNo } from '../lib/series.js';
 import { useStore } from '../store.jsx';
 function DocHeader({ title, subtitle, no, date, extra }) {
   let { S } = useStore();
@@ -273,13 +274,15 @@ function PurchaseBillDoc({ pb }) {
       <DocHeader
         title="Purchase voucher"
         subtitle="Purchase from unregistered person (used goods)"
-        no={pb.id.replace(/^PB/, 'PV')}
+        no={c.billNo(pb.id)}
         date={pb.date}
         extra={
-          <>
-            <br />
-            <b>Bill:</b> {pb.id}
-          </>
+          oldBuyNo(pb) ? (
+            <>
+              <br />
+              <b>Old number:</b> {pb.id}
+            </>
+          ) : null
         }
       />
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -452,7 +455,7 @@ function PurchaseReturnDoc({ r: e }) {
         extra={
           <>
             <br />
-            <b>Against bill:</b> {e.pb}
+            <b>Against bill:</b> {c.billNo(e.pb)}
             {pb ? ` (${fmtDate(pb.date)})` : ''}
           </>
         }
@@ -678,10 +681,10 @@ function listDocuments(e, t) {
   t.purchases.filter((t) => t.total != null).forEach((t) =>
     n.push({
       id: `PV:${t.id}`,
-      no: t.id.replace('PB', 'PV'),
+      no: e.billNo(t.id),
       date: t.date,
       type: 'Purchase voucher',
-      sub: t.id,
+      sub: oldBuyNo(t) ? `Old number ${t.id}` : 'Purchase bill',
       party: e.C(t.contact),
       amt: t.total,
       cancelled: t.status === 'cancelled',
@@ -704,7 +707,7 @@ function listDocuments(e, t) {
       no: t.id,
       date: t.date,
       type: 'Purchase return',
-      sub: t.pb,
+      sub: e.billNo(t.pb),
       party: e.C(t.contact),
       amt: t.amount,
       cancelled: t.status === 'cancelled',

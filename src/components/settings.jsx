@@ -1,12 +1,12 @@
 // Cards of the Settings page. Each card saves its own part, so a new setting is one more card in the list of SettingsPage.
 import { CalendarDaysIcon, ClockIcon, EyeIcon, FileTextIcon, HashIcon, MailIcon, PlayIcon, PlusIcon, RocketIcon, SmartphoneIcon, TrashIcon } from 'lucide-react';
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { KERALA_HOLIDAYS, leaveTypes, loadHolidays, officeTimes, removeHoliday, saveHoliday } from '../lib/attendance.js';
 import { TODAY, addDays, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { approvalMails, importOpen, isLive } from '../lib/live.js';
 import { REPORTS, chosenReports } from '../lib/monthreport.js';
-import { lastSaleNo, nextSaleName, setSaleSeries } from '../lib/series.js';
+import { lastBuyNo, lastSaleNo, nextBuyName, nextSaleName, setBuySeries, setSaleSeries, withoutSheetNo } from '../lib/series.js';
 import { BOTTOM_DEFAULT, NAV_FLAT } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
@@ -276,6 +276,54 @@ export function BillNumberCard() {
           <Hint>Only Hawas can change it.</Hint>
         )}
         <Hint>One running number for GST bills and normal bills together. The same number is never given twice, and a cancelled bill keeps its number.</Hint>
+      </div>
+    </Card>
+  );
+}
+
+// ---- purchase bill numbers ------------------------------------------------------------------------------------------
+export function PurchaseNumberCard() {
+  const { S, c, act, user } = useStore();
+  const [v, setV] = useState('');
+  const [open, setOpen] = useState(false);
+  const last = lastBuyNo({ ...S, n: {} });
+  const now = nextBuyName(S);
+  const next = v || now.replace('MX-', '') || String(last + 1);
+  const bare = withoutSheetNo(S);
+  return (
+    <Card title="Purchase bill numbers" icon={HashIcon} sub={now ? `The next purchase is ${now}` : 'Continues the numbers of your sheet'}>
+      <div className="grid gap-3">
+        <Field label="Next number" hint={last ? `Last used: MX-${last}` : 'Nothing used yet'}>
+          <div className="flex items-center gap-2">
+            <b className="font-mono text-[15px]">MX-</b>
+            <Input type="number" inputMode="numeric" min={last + 1} aria-label="Next purchase number" value={next} disabled={user.role !== 'owner'} onChange={(e) => setV(e.target.value)} />
+          </div>
+        </Field>
+        {user.role === 'owner' ? (
+          <Button className="justify-self-start" disabled={`MX-${next}` === now} onClick={() => act((s) => setBuySeries(s, next), { action: 'Changed the purchase bill number', detail: `next MX-${next}` }, 'Saved') && setV('')}>
+            Save
+          </Button>
+        ) : (
+          <Hint>Only Hawas can change it.</Hint>
+        )}
+        <Hint>Older bills show the number of the sheet, for example MX-442, with the old PB number in small letters. Type “mrc-442” in the remark of a bill to give it its sheet number.</Hint>
+        {bare.length > 0 && (
+          <div>
+            <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {bare.length} bill{bare.length === 1 ? '' : 's'} without a sheet number
+            </Button>
+            {open && (
+              <ul className="scroll-thin mt-2 max-h-72 divide-y divide-line overflow-y-auto rounded-xl border border-line text-[12.5px]">
+                {bare.map((p) => (
+                  <li key={p.id} className="px-3 py-2">
+                    <Link to={`/purchases?open=${encodeURIComponent(p.id)}`} className="font-semibold text-brand underline">{p.id}</Link> · {fmtDate(p.date)} · {c.C(p.contact).name}
+                    <span className="block text-muted">{p.lines.map((u) => c.uname(c.U(u))).join(', ')}{p.status === 'cancelled' ? ' · cancelled' : ''}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
     </Card>
   );

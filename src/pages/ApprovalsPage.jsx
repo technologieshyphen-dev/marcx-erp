@@ -1,7 +1,7 @@
 import { CheckIcon, ClipboardCheckIcon, Undo2Icon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Badge, Button, Callout, Card, DataTable, Empty, Modal, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
-import { changeLines, decideChange, isApprover, withdrawChange } from '../lib/approvals.js';
+import { changeLines, decideChange, isApprover, withdrawChange, mayDecide } from '../lib/approvals.js';
 import { approvalMails, isLive } from '../lib/live.js';
 import { CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
 import { api } from '../sync/client.js';
@@ -77,7 +77,7 @@ function DeleteView({ r }) {
 }
 
 export function ApprovalsPage() {
-  const { S, user, act, toast, saveNow, syncNow } = useStore();
+  const { S, c, user, act, toast, saveNow, syncNow } = useStore();
   const [busy, setBusy] = useState(false);
   const [allOf, setAllOf] = useState(null);
   const admin = isApprover(user);
@@ -118,7 +118,9 @@ export function ApprovalsPage() {
   // In "Live" nobody approves his own change in the app: that is what the e-mail is for.
   const live = isLive(S.settings);
   const byMail = (r) => live && r.by === user.id && r.action !== 'confirmDraft';
-  const waiting = mine.filter((r) => r.status === 'pending' && !byMail(r));
+  /** Deletes, and what touches partners and investors, are for Hawas alone. */
+  const hawas = (r) => admin && !mayDecide(user, r);
+  const waiting = mine.filter((r) => r.status === 'pending' && !byMail(r) && !hawas(r));
   return (
     <>
       <PageHeader
@@ -174,7 +176,13 @@ export function ApprovalsPage() {
                         <span className="text-muted">It went to {approvalMails(S).join(', ')}. Open it and press “Approve”.</span>
                       </p>
                     )}
-                    {r.status === 'pending' && !byMail(r) && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
+                    {r.status === 'pending' && hawas(r) && (
+                      <p className="max-w-[260px] text-[13px]">
+                        <b className="block">Hawas decides this</b>
+                        <span className="text-muted">Only he can delete.</span>
+                      </p>
+                    )}
+                    {r.status === 'pending' && !byMail(r) && !hawas(r) && (admin || (r.action === 'confirmDraft' && r.by === user.id)) && (
                       <>
                         <Button variant="ok" icon={CheckIcon} disabled={busy} onClick={(e) => (e.stopPropagation(), decide(r, true))}>
                           {busy ? 'Working…' : r.action === 'confirmDraft' ? 'Confirm & post' : 'Approve'}
@@ -216,7 +224,7 @@ export function ApprovalsPage() {
                 mobile: 'title',
                 render: (r) => (
                   <div>
-                    <b>{r.label}</b> · {r.ref}
+                    <b>{r.label}</b> · {c.billNo(r.ref)}
                     {r.summary && <div className="text-[12px] text-muted">{r.summary}</div>}
                   </div>
                 ),
@@ -247,7 +255,7 @@ export function ApprovalsPage() {
                           setOpen(open === r.id ? null : r.id);
                         }}
                       >
-                        {open === r.id ? 'Close' : admin && !byMail(r) ? 'Look and decide' : 'See details'}
+                        {open === r.id ? 'Close' : admin && !byMail(r) && !hawas(r) ? 'Look and decide' : 'See details'}
                       </Button>
                     </span>
                   ),
@@ -265,7 +273,7 @@ export function ApprovalsPage() {
         label="Why (the requester sees this)"
         okText="Reject"
         tone="danger"
-        onOk={async (c) => (await decide(rejecting, false, c)) && setRejecting(null)}
+        onOk={async (why) => (await decide(rejecting, false, why)) && setRejecting(null)}
       />
       {allOf && (
         <Modal
@@ -286,7 +294,7 @@ export function ApprovalsPage() {
           <ul className="flex flex-col divide-y divide-line text-[13px]">
             {allOf.map((r) => (
               <li key={r.id} className="py-2">
-                <b>{r.label}</b> · {r.ref}
+                <b>{r.label}</b> · {c.billNo(r.ref)}
                 <span className="block text-muted">{[r.byName, r.summary, `“${r.reason}”`].filter(Boolean).join(' · ')}</span>
               </li>
             ))}

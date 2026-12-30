@@ -3,6 +3,7 @@
 // and every seller ID in it is written to the audit log.
 import { docLabel, docParty } from '../lib/actions.js';
 import { isKycType } from '../lib/kyc.js';
+import { buyName } from '../lib/series.js';
 import { fetchFile, fetchPdf, saveBlob } from './client.js';
 
 const live = (d) => d.status !== 'removed' && d.fileId;
@@ -57,8 +58,8 @@ async function makePdf(bills, extra, onStep) {
     }
   };
   for (const { pb, docs } of bills) {
-    await paper(pb.id, () => fetchPdf('cover', pb.id));
-    for (const d of docs) await paper(`${pb.id}   ${docLabel(d)}`, () => fetchFile(d.fileId, { download: true }));
+    await paper(buyName(pb), () => fetchPdf('cover', pb.id));
+    for (const d of docs) await paper(`${buyName(pb)}   ${docLabel(d)}`, () => fetchFile(d.fileId, { download: true }));
   }
   for (const d of extra) await paper(docLabel(d), () => fetchFile(d.fileId, { download: true }));
   if (!out.getPageCount()) throw new Error(missing[0] || 'There is nothing to put into the file');
@@ -80,8 +81,8 @@ async function makeZip(bills, extra, onStep) {
     }
   };
   for (const { pb, docs } of bills) {
-    const folder = bills.length > 1 || extra.length ? pb.id : '';
-    await put(folder, `Cover ${pb.id}`, 0, () => fetchPdf('cover', pb.id));
+    const folder = bills.length > 1 || extra.length ? buyName(pb) : '';
+    await put(folder, `Cover ${buyName(pb)}`, 0, () => fetchPdf('cover', pb.id));
     for (const [i, d] of docs.entries()) await put(folder, docLabel(d), i + 1, () => fetchFile(d.fileId, { download: true }));
   }
   for (const [i, d] of extra.entries()) await put('Seller ID (private)', docLabel(d), i + 1, () => fetchFile(d.fileId, { download: true }));

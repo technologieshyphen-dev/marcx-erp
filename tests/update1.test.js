@@ -31,7 +31,7 @@ test('1: no serial → temporary ID with a reason, can be sold, the serial is ad
   const pb = buy(s, [line({ serial: '', noSerial: true, noSerialReason: 'Sticker removed' }), line({ serial: '', noSerial: true, noSerialReason: 'Sticker removed' }), line({ serial: 'REAL9' })]);
   const [a, b, c] = s.purchases.find((p) => p.id === pb).lines.map((id) => s.units.find((u) => u.id === id));
   const yy = TODAY.slice(2, 4);
-  assert.deepEqual([a.serial, b.serial, c.serial], [`MX-${yy}-0001`, `MX-${yy}-0002`, 'REAL9']);
+  assert.deepEqual([a.serial, b.serial, c.serial], [`TMP-${yy}-0001`, `TMP-${yy}-0002`, 'REAL9']);
   const eng = createEngine(s);
   assert.equal(eng.serialPending().length, 2);
   assert.ok(eng.alerts().some((x) => /2 items without a serial number/.test(x.t) && x.go === '/stock?f=noserial'));
@@ -40,7 +40,7 @@ test('1: no serial → temporary ID with a reason, can be sold, the serial is ad
   assert.throws(() => A.addSerial(s, { unit: a.id, serial: 'LATE1' }, { name: 'Anil' }), /admin must approve/);
   assert.throws(() => A.addSerial(s, { unit: b.id, serial: 'real9' }, { name: 'Anil' }), /already in the system/);
   A.addSerial(s, { unit: b.id, serial: 'found2' }, { name: 'Anil' });
-  assert.deepEqual([b.serial, b.tempId, b.noSerial, b.serialAdded.by], ['FOUND2', `MX-${yy}-0002`, undefined, 'Anil']);
+  assert.deepEqual([b.serial, b.tempId, b.noSerial, b.serialAdded.by], ['FOUND2', `TMP-${yy}-0002`, undefined, 'Anil']);
   assert.equal(createEngine(s).serialPending().length, 0);
   assert.throws(() => buy(s, [line({ serial: 'found2' })]), /duplicate refused/);
 });
@@ -203,7 +203,7 @@ after(async () => {
   await drive.close();
 });
 
-test('API: staff ask to delete five purchases, the admins get a mail, one approval, recycle bin, restore', async () => {
+test('API: staff ask to delete five purchases, the company mailbox gets a mail, one approval, recycle bin, restore', async () => {
   let st = await save(nim, (await data(nim)).state, (x) => {
     for (let i = 0; i < 5; i++) A.createPurchase(x, { date: TODAY, staff: 'ST1', goods: 'received', seller: { name: `Seller ${i}`, phone: `984700010${i}` }, kycReason: 'Will send', lines: [line()], payNow: 1000, mode: 'Cash' }, 'USR3');
   });
@@ -216,7 +216,8 @@ test('API: staff ask to delete five purchases, the admins get a mail, one approv
   assert.equal((await api.call('POST', '/sync', { v: DATA_VERSION, ops: [{ op: 'create', collection: 'bin', id: 'B1', record: { id: 'B1' } }] }, token)).status, 403, 'nobody fills the bin by hand');
   const mails = drive.mails.length;
   st = await save(nim, st, (x) => requestChange(x, { action: 'deleteMany', args: { items, reason: 'Entered for training' }, ref: '5 records', summary: '5 purchase bills' }, { id: 'USR3', name: 'Nimisha' }));
-  assert.ok(await waitFor(() => drive.mails.length >= mails + 2), 'Hawas and Rifan get a mail');
+  assert.ok(await waitFor(() => drive.mails.length >= mails + 1), 'a mail');
+  assert.deepEqual(drive.mails.slice(mails).map((m) => m.to), ['marcxerp@gmail.com'], 'a delete goes to the company mailbox only');
   const subject = Buffer.from(drive.mails.at(-1).subject.replace(/^=\?UTF-8\?B\?|\?=$/g, ''), 'base64').toString('utf8');
   assert.match(subject, /Approve\? Delete .* 5 records .* Nimisha/);
   assert.match(drive.mails.at(-1).text, /\/api\/decide\/[^?]+\?a=approve/);
@@ -237,13 +238,14 @@ test('API: staff ask to delete five purchases, the admins get a mail, one approv
   assert.deepEqual([st.purchases.length, st.units.length, st.pay.length, st.bin.length], [1, 1, 1, 4]);
 });
 
-test('API: an admin deletes with the e-mailed code only; an invoice is cancelled, its number stays', async () => {
+test('API: the owner deletes with the e-mailed code only; an invoice is cancelled, its number stays', async () => {
   let st = await save(token, (await data()).state, (x) => sell(x, [x.units[0].id]));
   const items = [{ collection: 'sales', id: st.sales[0].id }];
   assert.equal((await api.call('POST', '/remove', { items, reason: 'Wrong buyer' }, token)).status, 400, 'no code');
   const c = await api.call('POST', '/codes', { purpose: 'remove' }, token);
   assert.equal(c.status, 200, JSON.stringify(c.body));
-  assert.match(c.body.sentTo, /@example\.com$/);
+  assert.equal(c.body.sentTo, 'ma••••••@gmail.com', 'the code goes to the company mailbox only');
+  assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com');
   assert.equal((await api.call('POST', '/remove', { items, reason: 'Wrong buyer', challenge: c.body.challenge, code: '000000' }, token)).status, 401);
   assert.equal((await api.call('POST', '/remove', { items: [{ collection: 'purchases', id: st.purchases[0].id }], reason: 'Wrong', challenge: c.body.challenge, code: code() }, token)).status, 400, 'a sold unit blocks it and the code is not used up');
   const done = await api.call('POST', '/remove', { items, reason: 'Wrong buyer', challenge: c.body.challenge, code: code() }, token);

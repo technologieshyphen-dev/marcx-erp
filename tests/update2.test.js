@@ -519,7 +519,8 @@ after(async () => {
 test('API: bill numbers go on from the sheet by themselves, once; every entry carries who and when', async () => {
   let s = await data();
   assert.deepEqual([s.settings.saleNo.prefix, s.n.MRC], ['MRC', 386]);
-  assert.equal(s.audit.filter((a) => /go on from the sheet/.test(a.action)).length, 1);
+  assert.equal(s.audit.filter((a) => /^Bill numbers go on from the sheet/.test(a.action)).length, 1);
+  assert.equal(s.audit.filter((a) => /^Purchase numbers go on/.test(a.action)).length, 1);
   s = await save(tok.hawas, (x) => A.addExpense(x, { date: TODAY, cat: 'Office', desc: 'Pens', amount: 50, byAdmin: true, mode: 'Cash' }));
   const e = s.expenses.at(-1);
   assert.equal(e.enteredBy, 'USR1');

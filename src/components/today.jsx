@@ -78,7 +78,7 @@ export function TodayList({ compact }) {
       <div className="grid gap-x-6 gap-y-5 md:grid-cols-2 xl:grid-cols-3">
         <Group title="My purchases today" count={today.length} tone="brand" empty="Nothing bought yet today." more={() => nav('/purchases')}>
           {today.slice(0, SHOW).map((p) => (
-            <Row key={p.id} title={goods(p)} sub={`${c.C(p.contact).name} · ${p.id}`} right={p.total != null && inr(p.total)} onClick={() => open(p)} />
+            <Row key={p.id} title={goods(p)} sub={`${c.C(p.contact).name} · ${c.billNo(p.id)}`} right={p.total != null && inr(p.total)} onClick={() => open(p)} />
           ))}
         </Group>
         <Group title="Goods to receive" count={comingPb.length} tone="info" empty="No goods on the way." more={() => nav('/purchases?f=incoming')}>
@@ -135,7 +135,7 @@ export function TodayList({ compact }) {
         )}
         <Group title="Payments due to sellers" count={due.length} tone="neg" empty="Every seller is paid." more={() => nav('/purchases?f=due')}>
           {due.slice(0, SHOW).map((p) => (
-            <Row key={p.id} title={c.C(p.contact).name} sub={`${p.id} · ${fmtDate(p.date)}`} right={inr(c.pbDue(p))} onClick={() => open(p)} action={call(c.C(p.contact))} />
+            <Row key={p.id} title={c.C(p.contact).name} sub={`${c.billNo(p.id)} · ${fmtDate(p.date)}`} right={inr(c.pbDue(p))} onClick={() => open(p)} action={call(c.C(p.contact))} />
           ))}
         </Group>
         <Group title="Follow-ups" count={follow.length} tone="warn" empty="No calls due today." more={() => nav('/followups')}>

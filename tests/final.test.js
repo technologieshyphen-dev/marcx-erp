@@ -321,13 +321,10 @@ test('7/8: files land in the right month folder; Aadhaar masked in KYC (private)
   const seen = (await data(token)).state;
   assert.ok(seen.audit.some((a) => a.action === 'Opened seller ID file' && a.ref === k.name));
   assert.equal((await api.call('POST', '/documents/share', { docs: [seen.docs.at(-1).id] }, token)).status, 403);
-  // removed by an admin: the ID picture goes to the Drive bin, a bill stays in its folder
-  await save(token, seen, (n) => (A.addDocument(n, { pb: pb.id, type: 'bill', file: bill.body }, owner), A.removeDocument(n, { id: seen.docs.at(-1).id, reason: 'Wrong person' })));
-  assert.ok(await waitFor(() => drive.files.get(ad.body.id)?.trashed), 'ID picture in the bin');
-  const now = (await data(token)).state;
-  await save(token, now, (n) => A.removeDocument(n, { id: n.docs.at(-1).id, reason: 'Wrong bill' }));
-  await new Promise((ok) => setTimeout(ok, 400));
-  assert.ok(!drive.files.get(bill.body.id)?.trashed);
+  // taking a file out is a delete: not with an ordinary save, only with the code and the copy (POST /remove)
+  const gone = seen.docs.at(-1);
+  assert.equal((await api.call('PATCH', `/records/docs/${gone.id}`, { status: 'removed', removedReason: 'Wrong person' }, token)).status, 403);
+  assert.ok(!drive.files.get(ad.body.id)?.trashed);
 });
 
 test('a 5 MB PDF is sent in pieces', async () => {
@@ -465,7 +462,7 @@ test('voucher and checklist PDFs: made on save in the purchase folder; staff may
   await save(token, st, (n) => A.saveChecklist(n, { unit: pb.lines[0], checks: { working: true, box: false }, damage: 'Scratch on the panel' }, owner));
   const inFolder = (re) => paths().some((p) => p.includes(`/Purchases/${file} - `) && re.test(p));
   assert.ok(await waitFor(() => inFolder(new RegExp(`Checklist ${file}\\.pdf$`))), paths().filter((p) => /Purchases/.test(p)).join('\n'));
-  assert.ok(await waitFor(() => inFolder(new RegExp(`/${file.replace('PB', 'PV')}\\.pdf$`))), 'voucher');
+  assert.ok(await waitFor(() => inFolder(new RegExp(`/${file.replace(/^PB/, 'PV').replace(/^MX-/, 'PV MX-')}\\.pdf$`))), 'voucher');
   const get = (t, kind, id) => fetch(`${api.base}/pdf/${kind}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${t}` } });
   const nim = (await api.call('POST', '/auth/login', { login: 'nimisha', password: PW })).body.token;
   const mine = (await data(nim)).state.purchases;

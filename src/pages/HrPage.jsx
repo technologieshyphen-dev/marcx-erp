@@ -19,7 +19,8 @@ import {
   Textarea,
 } from '../components/ui.jsx';
 import { can, isOwnOnly } from '../lib/access.js';
-import { addLeave, addLetter, deleteLeave } from '../lib/actions.js';
+import { useRemove } from '../components/remove.jsx';
+import { addLeave, addLetter } from '../lib/actions.js';
 import { leaveBalance, leaveOk, leaveTypes } from '../lib/attendance.js';
 import { MyLeave } from '../components/attendance.jsx';
 import { HolidayCard } from '../components/settings.jsx';
@@ -165,6 +166,7 @@ export function HrPage() {
   let [a, o] = useFilterParam('leave');
   let s = isOwnOnly(user, 'hr');
   let c = can(user, 'hr', 'full');
+  let del = useRemove('leaves');
   let l = t.activeStaff().filter((e) => !s || e.id === user.staffId);
   let [u, d] = useState(null);
   let [f, p] = useState(null);
@@ -179,6 +181,7 @@ export function HrPage() {
   let y = S.settings.paidLeave ?? 1;
   return (
     <>
+      {del.ui}
       <PageHeader
         title={s ? 'My leave' : 'Leave and letters'}
         sub={s ? 'Ask for leave and see the holidays' : `Paid leave is not taken off the salary. ${leaveTypes(S.settings).some((t) => t.days !== '' && t.days != null) ? 'The days a year are in Settings.' : `${y} paid day a month; more days are taken off.`}`}
@@ -305,23 +308,7 @@ export function HrPage() {
                     label: '',
                     render: (e) =>
                       c && (
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          icon={TrashIcon}
-                          aria-label="Remove leave"
-                          onClick={() =>
-                            act(
-                              (t) => deleteLeave(t, e.id),
-                              {
-                                action: 'Removed leave',
-                                ref: t.staffName(e.staff),
-                                detail: e.date,
-                              },
-                              'Leave removed'
-                            )
-                          }
-                        />
+                        <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label={`${del.word}: leave`} onClick={() => del.ask(e.id)} />
                       ),
                   },
                 ]}

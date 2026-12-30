@@ -8,6 +8,7 @@ import { compare, countsOf, lastCheck, lineKey, linesOf, saveBankCheck, updateBa
 import { EXPENSE_CATS, INCOME_CATS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { MONEY_RECORDS, accountLabel, openAccounts } from '../lib/money.js';
+import { isBuyNo, isDocNo } from '../lib/series.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { rupees } from './income.jsx';
@@ -18,7 +19,7 @@ const amountOf = (x) => <b className={cx('num shrink-0 text-[15px]', x.inn ? 'te
 /** Where an entry of the book is opened. */
 export function entryPath(x) {
   const [kind, id] = x.k || [];
-  if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : /^PB/.test(x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
+  if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : isBuyNo(x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
   if (kind === 'saleExp') return `/sales?open=${encodeURIComponent(id)}`;
   const one = encodeURIComponent(id || '');
   return { expense: `/expenses?open=${one}`, income: `/expenses?f=income&open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: `/banking?acct=${encodeURIComponent(x.acctId || '')}` }[kind] || '/banking';
@@ -78,7 +79,7 @@ function AddSheet({ line, kind, acct, onClose }) {
         {what === 'expense' && (
           <>
             <Field label="Category">
-              <Select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} options={EXPENSE_CATS} />
+              <Select value={f.cat} onChange={(e) => setF({ ...f, cat: e.target.value })} options={EXPENSE_CATS.filter((x) => x !== 'Investor profit')} />
             </Field>
             <Field label="Details">
               <Input value={f.desc} onChange={(e) => setF({ ...f, desc: e.target.value })} />
@@ -306,7 +307,7 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
                     <li key={x.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 text-[13px]">
                       <span className="min-w-[200px] flex-1">
                         <b className="block font-semibold">{x.desc}</b>
-                        <span className="text-muted">{[fmtDate(x.date), /\//.test(x.ref) && x.ref, x.utr].filter(Boolean).join(' · ')}</span>
+                        <span className="text-muted">{[fmtDate(x.date), isDocNo(x.ref) && c.billNo(x.ref), x.utr].filter(Boolean).join(' · ')}</span>
                         <Remark id={x.key} />
                       </span>
                       {amountOf(x)}

@@ -19,7 +19,7 @@ import { assertDocName } from './storage.js';
 
 const META = 'meta';
 const META_KEYS = ['version', 'settings', 'n', 'ack'];
-const RESERVED = new Set([META, 'auth', 'system']);
+const RESERVED = new Set([META, 'auth', 'system', 'deletedlog']);
 const WAIT_MS = 45_000; // a save that has not finished after this long is taken over
 const BUDGET_MS = 24_000; // give up (the browser tries again) before the server's own time limit
 const KEEP_BATCHES = 80;
@@ -432,7 +432,7 @@ export class Repo {
     if (out.settings) {
       const base = patch.settingsWas || meta.settings || {};
       for (const k of ['live', 'openingFinal']) if (!same(base[k], out.settings[k]) && !(k === 'openingFinal' && !base[k] && user.role === 'owner')) throw httpError(403, '“Live” and the final opening position are changed on their own page only');
-      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'priceSheet', 'whatsapp']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
+      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'purchaseNo', 'mails', 'codeMails', 'priceSheet', 'whatsapp']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
       authorizeSettings(user, meta.settings || {}, out.settings);
       const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.

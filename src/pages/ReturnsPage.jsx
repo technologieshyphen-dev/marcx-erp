@@ -25,7 +25,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={`Purchase return${pb ? ` · ${pb.id}` : ''}`}
+      title={`Purchase return${pb ? ` · ${c.billNo(pb.id)}` : ''}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -53,7 +53,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
             <Select
               value={pickId}
               onChange={(e) => (setPickId(e.target.value), setF({ ...f, units: [] }))}
-              options={[['', 'Choose the bill…'], ...bills.map((p) => [p.id, `${p.id} · ${c.C(p.contact).name} · ${fmtDate(p.date)}`])]}
+              options={[['', 'Choose the bill…'], ...bills.map((p) => [p.id, `${c.billNo(p.id)} · ${c.C(p.contact).name} · ${fmtDate(p.date)}`])]}
             />
           </Field>
         )}
@@ -139,12 +139,12 @@ export function ReturnsPage() {
   const purRet = S.purchaseReturns || [];
   const inPeriod = (r) => periodMatch(c, month, per, r);
   const sr = salesRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.invoice, c.billNo(r.invoice), c.C(c.SL(r.invoice)?.contact).name, r.reason]));
-  const pr = purRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.pb, c.C(r.contact).name, r.reason]));
+  const pr = purRet.filter(inPeriod).filter((r) => textMatch(q, [r.id, r.pb, c.billNo(r.pb), c.C(r.contact).name, r.reason]));
   const live = (r) => r.status !== 'cancelled';
   const share = (r, kind) => {
     const party = kind === 'sale' ? c.C(c.SL(r.invoice)?.contact) : c.C(r.contact);
     const units = r.units.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join('\n');
-    return waLink(party.phone, `${S.settings.brand} — ${kind === 'sale' ? 'Sales return' : 'Purchase return'} ${r.id}\nDate ${fmtDate(r.date)}\nFor bill ${kind === 'sale' ? c.billNo(r.invoice) : r.pb}\n${units}\nValue ${inr(r.amount)}\nReason: ${r.reason}`);
+    return waLink(party.phone, `${S.settings.brand} — ${kind === 'sale' ? 'Sales return' : 'Purchase return'} ${r.id}\nDate ${fmtDate(r.date)}\nFor bill ${c.billNo(kind === 'sale' ? r.invoice : r.pb)}\n${units}\nValue ${inr(r.amount)}\nReason: ${r.reason}`);
   };
   const actions = (r, kind) => (
     <span className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
@@ -221,7 +221,7 @@ export function ReturnsPage() {
             columns={[
               { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <b className="text-brand">{r.id}</b> },
               { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
-              { key: 'pb', label: 'Bill', render: (r) => r.pb },
+              { key: 'pb', label: 'Bill', render: (r) => c.billNo(r.pb) },
               { key: 'party', label: 'Seller / dealer', mobile: 'title', render: (r) => c.C(r.contact).name },
               { key: 'units', label: 'Items', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
               { key: 'refund', label: 'Money', render: (r) => (r.refundMode === 'adjust' ? 'Adjusted' : `${r.refundMode} back`) },

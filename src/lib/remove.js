@@ -3,13 +3,16 @@
 //   our own records (purchase bill, payment, receipt, expense, stock entry, contact, proforma) → deleted:
 //     they leave the book, together with what belongs to them, and wait in the recycle bin for 30 days
 //   bills, credit and debit notes with a number → cancelled: the number stays in the book, marked "Cancelled"
+//   Only the owner deletes. Before anything goes, a copy with all details is written into the Google Sheet
+//   "MARCX deleted records" (server/deleted.js); without that copy nothing is deleted.
 //
 // These functions only change the state they are given. The server runs them (POST /remove, /bin/restore,
 // /changes/decide) after it has checked the e-mailed code or the approval; the browser uses them for the preview.
-import { cancelSale, docLabel, docName, isOpenDoc, voidNote, voidPurchaseReturn } from './actions.js';
+import { cancelSale, deleteRecord, docLabel, docName, isOpenDoc, voidCapital, voidJob, voidNote, voidPurchaseReturn } from './actions.js';
 import { createEngine } from './engine.js';
 import { fmtDate, inr } from './format.js';
 import { DEFAULT_PERIOD_RULES, periodName, periodOfRecord } from './periods.js';
+import { billName, buyName, oldBuyNo } from './series.js';
 
 export const BIN_DAYS = 30;
 export const REMOVABLE = {
@@ -30,6 +33,12 @@ export const REMOVABLE = {
   credits: 'Credit given',
   creditReturns: 'Credit that came back',
   docs: 'File',
+  capital: 'Partner / investor entry',
+  investors: 'Partner / investor',
+  jobs: 'Repair job card',
+  leaves: 'Leave',
+  items: 'Item',
+  users: 'Login',
 };
 /** One "came back" line of a credit has no record of its own: credit id + # + its place, date and amount. */
 export const returnKey = (credit, i) => `${credit.id}#${credit.returns[i].id || `${i}-${credit.returns[i].date}-${credit.returns[i].amount}`}`;
@@ -39,13 +48,17 @@ const findReturn = (e, key) => {
   const at = credit ? credit.returns.findIndex((x, i) => (x.id || `${i}-${x.date}-${x.amount}`) === mark) : -1;
   return at < 0 ? null : { credit, at, line: credit.returns[at] };
 };
-/** These keep their number: they are cancelled, never deleted. */
-export const CANCEL_ONLY = ['sales', 'notes', 'purchaseReturns'];
+/** Bills and notes with a GST number: they are cancelled, never deleted. */
+export const GST_NUMBERS = ['sales', 'notes', 'purchaseReturns'];
+/** These stay in their list, marked “Cancelled”. */
+export const CANCEL_ONLY = [...GST_NUMBERS, 'capital', 'jobs'];
 
 const no = (msg) => {
   throw new Error(msg);
 };
 const byId = (list, id) => (list || []).find((r) => r.id === id);
+/** The number people know a bill by. */
+const nameOf = (e, id) => (byId(e.purchases, id) ? buyName(byId(e.purchases, id)) : byId(e.sales, id) ? billName(byId(e.sales, id)) : docName(id));
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function openMonth(e, rec, field = 'date') {
@@ -105,10 +118,10 @@ const HOW = {
     take(e, rows, 'followups', (f) => f.doc === pb.id);
     const live = p.filter((x) => x.status !== 'cancelled');
     return {
-      ref: pb.id,
+      ref: buyName(pb),
       party: byId(e.contacts, pb.contact)?.name || '',
       amount: pb.total,
-      links: [plural(u.length, 'stock unit'), live.length && `${plural(live.length, 'payment')} ${inr(live.reduce((a, x) => a + x.amount, 0))}`, d.length && plural(d.length, 'file')].filter(Boolean),
+      links: [oldBuyNo(pb), plural(u.length, 'stock unit'), live.length && `${plural(live.length, 'payment')} ${inr(live.reduce((a, x) => a + x.amount, 0))}`, d.length && plural(d.length, 'file')].filter(Boolean),
     };
   },
   units(e, u, rows) {
@@ -117,13 +130,13 @@ const HOW = {
     openMonth(e, pb);
     unitFree(e, u);
     const paid = createEngine(e).pbPaid(pb);
-    if (paid > pb.total - u.price + 0.5) no(`${inr(paid)} is already paid on ${pb.id}, more than the bill would be without ${u.serial}. Delete the payment first`);
+    if (paid > pb.total - u.price + 0.5) no(`${inr(paid)} is already paid on ${buyName(pb)}, more than the bill would be without ${u.serial}. Delete the payment first`);
     take(e, rows, 'units', (x) => x === u);
     const d = take(e, rows, 'docs', (x) => x.unit === u.id && !x.kyc && x.status !== 'removed');
     unitExtras(e, rows, [u.id]);
     pb.lines = pb.lines.filter((id) => id !== u.id);
     pb.total -= +u.price || 0;
-    return { ref: u.serial, party: byId(e.contacts, pb.contact)?.name || '', amount: +u.price || 0, links: [`taken off ${pb.id}`, d.length && plural(d.length, 'file')].filter(Boolean), line: { pb: pb.id, unit: u.id, price: +u.price || 0 } };
+    return { ref: u.serial, party: byId(e.contacts, pb.contact)?.name || '', amount: +u.price || 0, links: [`taken off ${buyName(pb)}`, d.length && plural(d.length, 'file')].filter(Boolean), line: { pb: pb.id, unit: u.id, price: +u.price || 0 } };
   },
   receipts(e, r, rows) {
     openMonth(e, r);
@@ -134,7 +147,7 @@ const HOW = {
     take(e, rows, 'receipts', (x) => x === r);
     take(e, rows, 'pay', (p) => mine.includes(p));
     const d = take(e, rows, 'docs', (x) => x.rcpt === r.id && x.status !== 'removed');
-    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [docs.length && `on ${[...new Set(docs)].join(', ')}`, r.shot?.id && 'screenshot', d.length && plural(d.length, 'file')].filter(Boolean) };
+    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [docs.length && `on ${[...new Set(docs)].map((x) => nameOf(e, x)).join(', ')}`, r.shot?.id && 'screenshot', d.length && plural(d.length, 'file')].filter(Boolean) };
   },
   pay(e, p, rows) {
     if (p.type === 'realloc') no('This line only moves money between two bills — it goes away with them');
@@ -145,7 +158,7 @@ const HOW = {
     openMonth(e, p);
     take(e, rows, 'pay', (x) => x === p);
     const doc = byId(e.purchases, p.doc) || byId(e.sales, p.doc);
-    return { ref: p.id, party: byId(e.contacts, p.contact || doc?.contact)?.name || '', amount: p.amount, links: [p.doc && `on ${docName(p.doc)}`].filter(Boolean) };
+    return { ref: p.id, party: byId(e.contacts, p.contact || doc?.contact)?.name || '', amount: p.amount, links: [p.doc && `on ${nameOf(e, p.doc)}`].filter(Boolean) };
   },
   income(e, x, rows) {
     openMonth(e, x);
@@ -205,7 +218,26 @@ const HOW = {
     markBill(e, d);
     const deal = d.pb || d.sale || d.rcpt || '';
     const who = d.contact || byId(e.purchases, d.pb)?.contact || byId(e.sales, d.sale)?.contact || byId(e.receipts, d.rcpt)?.contact;
-    return { ref: docLabel(d), party: byId(e.contacts, who)?.name || '', amount: 0, links: [deal && `on ${deal}`].filter(Boolean) };
+    return { ref: docLabel(d), party: byId(e.contacts, who)?.name || '', amount: 0, links: [deal && `on ${nameOf(e, deal)}`].filter(Boolean) };
+  },
+  investors(e, p, rows) {
+    const used = [(e.capital || []).some((x) => x.who === p.id) && 'money entries', (e.expenses || []).some((x) => x.who === p.id) && 'payments', (e.purchases || []).some((x) => (x.fund || []).some((f) => f.who === p.id)) && 'purchases paid with their money', (e.shares || []).some((x) => x.who === p.id) && 'profit shares', (e.users || []).some((u) => u.investorId === p.id && !u.deleted) && 'a login', (e.investors || []).some((q) => q.of === p.id) && 'accounts that belong to them'].filter(Boolean);
+    if (used.length) no(`${p.name} has ${used.join(', ')} in the book, so the name must stay`);
+    take(e, rows, 'investors', (x) => x === p);
+    return { ref: p.name, party: p.phone || '', amount: 0, links: [] };
+  },
+  leaves(e, x, rows) {
+    take(e, rows, 'leaves', (y) => y === x);
+    return { ref: `${x.type || 'Leave'} · ${fmtDate(x.date || x.from)}`, party: byId(e.staff, x.staff)?.name || '', amount: 0, links: [] };
+  },
+  // Items and logins are only hidden: old bills and the audit log still need their name.
+  items(e, x, rows, reason, user) {
+    deleteRecord(e, { collection: 'items', id: x.id, reason }, user);
+    return { ref: x.sku, party: `${x.brand || ''} ${x.model || ''}`.trim(), amount: 0, links: [], soft: true };
+  },
+  users(e, x, rows, reason, user) {
+    deleteRecord(e, { collection: 'users', id: x.id, reason }, user);
+    return { ref: x.name, party: `@${x.username}`, amount: 0, links: ['the old entries stay in the book'], soft: true };
   },
   transfers(e, x, rows) {
     openMonth(e, x);
@@ -224,29 +256,37 @@ const CANCEL = {
   notes(e, n, reason) {
     openMonth(e, n);
     voidNote(e, { id: n.id, reason });
-    return { ref: n.id, party: byId(e.contacts, byId(e.sales, n.invoice)?.contact)?.name || '', amount: n.amount, links: [`on ${n.invoice}`] };
+    return { ref: n.id, party: byId(e.contacts, byId(e.sales, n.invoice)?.contact)?.name || '', amount: n.amount, links: [`on ${nameOf(e, n.invoice)}`] };
+  },
+  capital(e, x, reason) {
+    voidCapital(e, { id: x.id, reason });
+    return { ref: x.id, party: byId(e.investors, x.who)?.name || '', amount: x.amount, links: [x.pair && 'both sides of the move'].filter(Boolean) };
+  },
+  jobs(e, j, reason) {
+    voidJob(e, { id: j.id, reason });
+    return { ref: j.id, party: byId(e.units, j.unit)?.serial || '', amount: +j.cost || 0, links: [] };
   },
   purchaseReturns(e, r, reason) {
     openMonth(e, r);
     voidPurchaseReturn(e, { id: r.id, reason });
-    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [`on ${r.pb}`] };
+    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [`on ${nameOf(e, r.pb)}`] };
   },
 };
 
 /** One record. → { collection, id, how: 'delete' | 'cancel', ref, party, amount, links, rows, line? } or throws. */
-function removeOne(e, { collection, id }, reason) {
+function removeOne(e, { collection, id }, reason, user) {
   if (!REMOVABLE[collection]) no('This record cannot be deleted here');
   const rec = collection === 'creditReturns' ? findReturn(e, id) : byId(e[collection], id);
   if (!rec) return null; // already gone together with another record of the same group
   if (CANCEL[collection]) return { collection, id, how: 'cancel', rows: [], ...CANCEL[collection](e, rec, reason) };
   const rows = [];
-  return { collection, id, how: 'delete', rows, ...HOW[collection](e, rec, rows) };
+  return { collection, id, how: 'delete', rows, ...HOW[collection](e, rec, rows, reason, user || { role: 'owner', name: '' }) };
 }
 
 /** Works on a copy and only keeps the changes of the records that could be removed. */
-function attempt(e, item, reason) {
+function attempt(e, item, reason, user) {
   const copy = structuredClone(e);
-  const out = removeOne(copy, item, reason);
+  const out = removeOne(copy, item, reason, user);
   if (out) for (const k of Object.keys(copy)) e[k] = copy[k];
   return out;
 }
@@ -277,10 +317,10 @@ export function removeMany(e, { items, reason, approvedBy, askedBy }, user) {
   const now = new Date();
   const done = [];
   for (const item of items) {
-    const out = attempt(e, item, why);
+    const out = attempt(e, item, why, { id: user?.id || '', name: user?.name || approvedBy || '', role: 'owner' });
     if (!out) continue;
     done.push(out);
-    if (out.how !== 'delete') continue;
+    if (out.how !== 'delete' || out.soft) continue;
     (e.bin ||= []).unshift({
       id: `BIN${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
       at: now.toISOString(),
@@ -306,6 +346,37 @@ export function removeMany(e, { items, reason, approvedBy, askedBy }, user) {
   const gone = new Set(done.flatMap((d) => d.rows.map((r) => r.record.id)));
   (e.changes || []).filter((c) => c.status === 'pending' && c.action !== 'deleteMany' && gone.has(c.args?.id)).forEach((c) => Object.assign(c, { status: 'withdrawn', comment: 'The record was deleted', decidedAt: now.toISOString(), decidedBy: user?.name || approvedBy || '' }));
   return done.map(({ rows, ...d }) => ({ ...d, records: rows.length }));
+}
+
+/**
+ * What the Google Sheet "MARCX deleted records" keeps of each record, taken before it goes:
+ * the record itself and everything that belongs to it. → [{ collection, how, ref, party, amount, record, rows }]
+ */
+export function removalCopies(state, items) {
+  const e = structuredClone(state);
+  return items.flatMap(({ collection, id }) => {
+    const record = collection === 'creditReturns' ? findReturn(state, id)?.line : byId(state[collection], id);
+    if (!record) return [];
+    let out;
+    try {
+      out = attempt(e, { collection, id }, 'Copy before deleting');
+    } catch {
+      out = { how: 'cancel', ref: id, party: '', amount: +record.amount || 0, rows: [] };
+    }
+    if (!out) return []; // it goes together with another one of the same group
+    // a cancelled record stays in the book; the copy still names what belongs to it
+    const near = (list, test) => (state[list] || []).filter(test).map((x) => ({ collection: list, record: x }));
+    const rows = out.rows.length
+      ? out.rows
+      : [
+          { collection, record },
+          ...near('units', (u) => (record.lines || []).some((l) => (l.unit || l) === u.id) || (record.units || []).includes(u.id)),
+          ...near('pay', (p) => p !== record && (p.doc === id || p.rcpt === id)),
+          ...near('docs', (d) => d !== record && d.status !== 'removed' && [d.pb, d.sale, d.rcpt].includes(id)),
+          ...near('capital', (x) => record.pair && x !== record && x.pair === record.pair),
+        ];
+    return [{ collection, id, how: out.how, ref: out.ref, party: out.party, amount: out.amount, record, rows: rows.map((r) => ({ collection: r.collection, record: byId(state[r.collection], r.record.id) || r.record })) }];
+  });
 }
 
 /** Puts a deleted record and everything that went with it back into the book. */

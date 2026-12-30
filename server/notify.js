@@ -1,16 +1,21 @@
-// E-mails the server sends by itself, and the log of them (collection "mails"):
+// E-mails the server sends by itself, and the log of them (collection "mails"). All go out from the connected Google account.
 //   · approval requests with Approve / Reject links
-//   · proof to a partner or investor: money put in, taken out, profit written to the account, profit paid
+//   · to a partner or investor: money put in, taken out, commission, profit, profit share
+//   · to a staff member: salary slip and advance slip, with the PDF
+// Each kind has a switch (src/lib/mails.js, settings.mails).
 import crypto from 'node:crypto';
-import { changeLines, decideChange } from '../src/lib/approvals.js';
+import { changeLines, decideChange, isDelete } from '../src/lib/approvals.js';
 import { ENTRIES } from '../src/lib/live.js';
 import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { createEngine } from '../src/lib/engine.js';
-import { fmtDate, fmtDateTime, inr } from '../src/lib/format.js';
+import { TODAY, addDays, fmtDate, fmtDateTime, inr } from '../src/lib/format.js';
 import { approvalMails } from '../src/lib/live.js';
+import { PAID_TO_INVESTOR, capitalMail, mailOn } from '../src/lib/mails.js';
+import { periodName } from '../src/lib/periods.js';
 import { planRemoval } from '../src/lib/remove.js';
 import { readData, signData } from './auth.js';
-import { mailAvailable, maskEmail, sendMail } from './mail.js';
+import { companyMail, mailAvailable, maskEmail, sendMail } from './mail.js';
+import { advancePdf, payslipPdf } from './pdf.js';
 
 export const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const KEEP = 1000;
@@ -18,11 +23,38 @@ const KEEP = 1000;
 const shell = (body, company) => `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#12233d;max-width:560px">${body}<p style="color:#536680;font-size:13px;margin-top:22px">${esc(company)}<br>Sent by MARCX ERP</p></div>`;
 const tableHtml = (rows) => `<table style="border-collapse:collapse;width:100%;margin:12px 0">${rows.map(([k, v, strong]) => `<tr><td style="padding:8px 10px;border-bottom:1px solid #dbe2ee;color:#536680">${esc(k)}</td><td style="padding:8px 10px;border-bottom:1px solid #dbe2ee;text-align:right;${strong ? 'font-weight:700' : ''}">${esc(v)}</td></tr>`).join('')}</table>`;
 
+/** Writes e-mails into the log. The code or the link in them is never written down. */
+async function writeLog(r, done) {
+  if (!done.length) return;
+  await r
+    .mutate('System (mail)', (s) => {
+      const have = new Set((s.mails || []).map((x) => x.id));
+      s.mails = [...done.filter((x) => !have.has(x.id)), ...(s.mails || [])].slice(0, KEEP);
+    })
+    .catch((e) => console.error('[mail log]', e.message));
+}
+const newId = () => `ML${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+/**
+ * One e-mail that somebody waits for (code, login link): it is sent now and an error is thrown; the log is written afterwards.
+ * title: what the log shows, because the subject of a code mail is the code.
+ */
+export async function sendNow(r, m, { kind, title, name = '', later = (job) => job }) {
+  const entry = { id: newId(), at: new Date().toISOString(), to: m.to, name, kind, subject: title || m.subject, ref: '', who: '', ok: true };
+  try {
+    await sendMail(m);
+  } catch (e) {
+    Object.assign(entry, { ok: false, error: e.message });
+    throw e;
+  } finally {
+    later(writeLog(r, [entry]));
+  }
+}
+
 /** Sends and notes each mail in the log. → how many arrived at Gmail */
-async function sendLogged(r, list) {
+export async function sendLogged(r, list) {
   const done = [];
   for (const m of list) {
-    const entry = { id: m.id || `ML${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date().toISOString(), to: m.to, name: m.name || '', kind: m.kind, subject: m.subject, ref: m.ref || '', who: m.who || '', ok: true };
+    const entry = { id: m.id || newId(), at: new Date().toISOString(), to: m.to, name: m.name || '', kind: m.kind, subject: m.subject, ref: m.ref || '', who: m.who || '', ok: true };
     try {
       await sendMail(m);
     } catch (e) {
@@ -32,13 +64,7 @@ async function sendLogged(r, list) {
     }
     done.push(entry);
   }
-  if (done.length)
-    await r
-      .mutate('System (mail)', (s) => {
-        const have = new Set((s.mails || []).map((x) => x.id));
-        s.mails = [...done.filter((x) => !have.has(x.id)), ...(s.mails || [])].slice(0, KEEP);
-      })
-      .catch((e) => console.error('[mail log]', e.message));
+  await writeLog(r, done);
   return done.filter((x) => x.ok).length;
 }
 
@@ -53,6 +79,7 @@ const PROOF = {
   moved_in: ['An amount was moved to your account', 'Moved in'],
   moved_out: ['An amount was moved from your account', 'Moved out'],
 };
+const howPaid = (c, x) => [...new Set([x.mode, c.acctOf(x)].filter((v) => v && v !== '—'))].join(' · ') || '—';
 export function proofMail(state, x, { cancelled = false } = {}) {
   const c = createEngine(state);
   const p = c.person(x.who);
@@ -68,32 +95,133 @@ export function proofMail(state, x, { cancelled = false } = {}) {
     ['Entry number', x.id],
     ['Date', fmtDate(x.date)],
     [line, inr(x.amount), true],
+    ...(CAPITAL_KINDS[x.kind].cash ? [['Payment method', howPaid(c, x)]] : []),
     ...(owner ? [['Account', p.name]] : []),
     ...(x.remark ? [['Remark', x.remark]] : []),
     ['Money you have put in now', inr(c.putIn(ids))],
-    ['Balance of your account now', inr(balance), true],
+    ['New balance of your account', inr(balance), true],
   ];
   const intro = cancelled ? `The entry ${x.id} was cancelled${x.cancelReason ? `: ${x.cancelReason}` : ''}. Your account now stands as below.` : `${title}. Please keep this e-mail as proof.`;
   const text = `Dear ${p.name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please reply or call us today.\n\n${company}`;
   const html = shell(`<p>Dear ${esc(p.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please reply or call us today.</p>`, company);
-  return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind: 'proof', ref: x.id, subject, text, html };
+  return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind: cancelled ? 'account' : capitalMail(x.kind, p.kind === 'partner' || !!owner), ref: x.id, subject, text, html };
 }
-/** After a save: tells each person about the new entries on his account (only people with an e-mail address). */
+
+/** Profit or commission paid to a partner or investor. It is an expense of the business; the money he put in stays as it is. */
+export function paidMail(state, x, { cancelled = false } = {}) {
+  const kind = PAID_TO_INVESTOR[x.cat];
+  const c = createEngine(state);
+  const p = c.person(x.who);
+  if (!kind || !p.id || p.name === '—') return null;
+  const owner = c.ownerOf(p);
+  const to = p.email || (owner && c.person(owner).email) || '';
+  if (!to) return null;
+  const ids = c.withParts(owner || p.id);
+  const company = state.settings.company;
+  const word = kind === 'profit' ? 'profit' : 'commission';
+  const subject = cancelled ? `Cancelled: ${word} ${inr(x.amount)} of ${fmtDate(x.date)}` : `Your ${word} was paid: ${inr(x.amount)}`;
+  const rows = [
+    ['Date', fmtDate(x.date)],
+    [kind === 'profit' ? 'Profit paid to you' : 'Commission paid to you', inr(x.amount), true],
+    ['Payment method', howPaid(c, x)],
+    ...(x.span?.from ? [['For the days', `${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`]] : []),
+    ...(x.remarks ? [['Remark', x.remarks]] : []),
+    ['Money you have put in now', inr(c.putIn(ids))],
+    ['New balance of your account', inr(ids.reduce((a, id) => a + c.capBalance(id), 0)), true],
+  ];
+  const intro = cancelled ? `This payment was cancelled. Your account stands as below.` : `Your ${word} was paid. The money you have put in stays as it is.`;
+  const text = `Dear ${p.name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please reply or call us today.\n\n${company}`;
+  const html = shell(`<p>Dear ${esc(p.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please reply or call us today.</p>`, company);
+  return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind, ref: x.id, subject, text, html };
+}
+
+// ---- salary and advance slips for the staff ---------------------------------------------------------------------------
+/** The address of a staff member: on the staff card, else of the own login. */
+export const staffMail = (state, id) => String((state.staff || []).find((s) => s.id === id)?.email || (state.users || []).find((u) => u.staffId === id && !u.deleted && u.active)?.email || '').trim();
+const letter = (name, intro, rows, company) => ({
+  text: `Dear ${name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please tell the office.\n\n${company}`,
+  html: shell(`<p>Dear ${esc(name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please tell the office.</p>`, company),
+});
+/** The salary slip of one month, with the PDF. paid: the payment it is sent for, if any. */
+export async function salaryMail(state, { staff, period, paid }) {
+  const st = (state.staff || []).find((s) => s.id === staff);
+  const to = staffMail(state, staff);
+  if (!st || !to) return null;
+  const c = createEngine(state);
+  const l = c.payrollLine(st, period);
+  if (l.inactive) return null;
+  const company = state.settings.company;
+  const all = (state.salPay || []).filter((p) => p.staff === staff && p.period === period);
+  const last = paid || all.at(-1);
+  const rows = [
+    ['Month', periodName(period)],
+    ['Working days', String(l.workDays ?? '—')],
+    ['Days present', String(l.present ?? '—')],
+    ['Salary', inr(l.sal.basic + l.sal.allow + (l.sal.other || 0))],
+    ['Incentive', inr(l.inc || 0)],
+    ...(l.plus ? [['Added', inr(l.plus)]] : []),
+    ...(l.leaveDed ? [['Less for leave', `− ${inr(l.leaveDed)}`]] : []),
+    ['Less advances taken', `− ${inr(l.deduct || 0)}`],
+    ...(l.minus ? [['Less other', `− ${inr(l.minus)}`]] : []),
+    ['Salary for the month', inr(l.net), true],
+    ...(last ? [[paid ? 'Paid now' : 'Last payment', inr(last.amount), true], ['Payment method', howPaid(c, last)], ['Date', fmtDate(last.date)]] : []),
+    ...(l.balance > 0.5 ? [['Still to pay', inr(l.balance)]] : []),
+    ...(l.carryOut ? [['Advance for next month', inr(l.carryOut)]] : []),
+  ];
+  const name = `Salary slip ${st.name} ${periodName(period)}`;
+  return { to, name: st.name, who: staff, kind: 'salary', ref: `${period}`, subject: `Salary slip, ${periodName(period)}${last ? `: ${inr(last.amount)} paid` : ''}`, ...letter(st.name, last ? 'Your salary was paid. The slip is in the attachment.' : 'Your salary slip is in the attachment.', rows, company), files: [{ name: `${name}.pdf`, mime: 'application/pdf', content: await payslipPdf(state, staff, period) }] };
+}
+export async function advanceMail(state, x) {
+  const st = (state.staff || []).find((s) => s.id === x.staff);
+  const to = staffMail(state, x.staff);
+  if (!st || !to) return null;
+  const c = createEngine(state);
+  const total = c.advancesIn(x.staff, c.pOf(x)).reduce((a, y) => a + y.amount, 0);
+  const rows = [
+    ['Advance', inr(x.amount), true],
+    ['Date', fmtDate(x.date)],
+    ['Payment method', howPaid(c, x)],
+    ...(x.note ? [['Note', x.note]] : []),
+    [`All advances in ${periodName(c.pOf(x))}`, inr(total), true],
+  ];
+  return { to, name: st.name, who: x.staff, kind: 'advance', ref: x.id, subject: `Advance slip: ${inr(x.amount)} on ${fmtDate(x.date)}`, ...letter(st.name, 'You received a salary advance. It will be taken off your salary.', rows, state.settings.company), files: [{ name: `Advance slip ${st.name} ${fmtDate(x.date)}.pdf`, mime: 'application/pdf', content: await advancePdf(state, x) }] };
+}
+
+const WATCHED = ['capital', 'expenses', 'salPay', 'advances', 'bin'];
+/** Does this save hold something a person gets an e-mail about? */
+export const hasPeople = (ops) => (ops || []).some((o) => WATCHED.includes(o.collection) && o.op !== 'delete');
+/** After a save: tells each person about the new entries (only people with an e-mail address, only the kinds that are on). */
 export async function mailPeople(r, ops) {
-  const mine = (ops || []).filter((o) => o.collection === 'capital' && o.record && !o.record.opening && CAPITAL_KINDS[o.record.kind]);
-  const fresh = mine.filter((o) => o.op === 'create' && o.record.status !== 'cancelled');
-  const gone = mine.filter((o) => o.op === 'update' && o.record.status === 'cancelled' && o.was?.status !== 'cancelled');
-  if (!fresh.length && !gone.length) return 0;
+  const of = (list, op) => (ops || []).filter((o) => o.collection === list && o.op === op && o.record).map((o) => o.record);
+  const live = (x) => x.status !== 'cancelled';
+  const cap = (x) => !x.opening && CAPITAL_KINDS[x.kind];
+  const fresh = of('capital', 'create').filter((x) => cap(x) && live(x));
+  const gone = (ops || []).filter((o) => o.collection === 'capital' && o.op === 'update' && o.record && cap(o.record) && !live(o.record) && o.was?.status !== 'cancelled').map((o) => o.record);
+  const toPeople = (x) => x.who && PAID_TO_INVESTOR[x.cat] && live(x);
+  const paid = of('expenses', 'create').filter(toPeople);
+  const unpaid = of('bin', 'create').flatMap((b) => (b.rows || []).filter((y) => y.collection === 'expenses').map((y) => y.record)).filter(toPeople);
+  // slips are for payments of these days, not for old salaries that are entered later
+  const recent = (x) => x.date >= addDays(TODAY, -10);
+  const salaries = of('salPay', 'create').filter(recent);
+  const advances = of('advances', 'create').filter(recent);
+  if (![fresh, gone, paid, unpaid, salaries, advances].some((l) => l.length)) return 0;
   const { state } = await r.loadState();
-  if (!(state.investors || []).some((p) => p.email) || !(await mailAvailable())) return 0;
+  const on = (m) => m && mailOn(state.settings, m.kind);
   const sent = new Set((state.mails || []).map((m) => m.id));
   const list = [
-    ...fresh.map((o) => proofMail(state, o.record)),
+    ...fresh.map((x) => proofMail(state, x)),
+    ...paid.map((x) => paidMail(state, x)),
     // only when the entry itself was mailed before
-    ...gone.filter((o) => sent.has(`ML-${o.record.id}`)).map((o) => proofMail(state, o.record, { cancelled: true })),
-  ].filter((m) => m && !sent.has(m.id));
-  return sendLogged(r, list);
+    ...gone.filter((x) => sent.has(`ML-${x.id}`)).map((x) => proofMail(state, x, { cancelled: true })),
+    ...unpaid.filter((x) => sent.has(`ML-${x.id}`)).map((x) => paidMail(state, x, { cancelled: true })),
+  ].filter(on);
+  for (const x of salaries.slice(0, 40)) if (mailOn(state.settings, 'salary')) list.push(withId(await salaryMail(state, { staff: x.staff, period: x.period, paid: x }), `ML-${x.id}`));
+  for (const x of advances.slice(0, 40)) if (mailOn(state.settings, 'advance')) list.push(withId(await advanceMail(state, x), `ML-${x.id}`));
+  const todo = list.filter((m) => m && !sent.has(m.id));
+  if (!todo.length || !(await mailAvailable())) return 0;
+  return sendLogged(r, todo);
 }
+const withId = (m, id) => m && { ...m, id };
 
 // ---- approval requests ------------------------------------------------------------------------------------------------
 const WEEKS = 14 * 864e5;
@@ -120,13 +248,17 @@ export async function mailRequests(r, origin, asked) {
   const list = asked.filter((c) => c?.status === 'pending' && c.action !== 'confirmDraft');
   if (!list.length || !(await mailAvailable())) return [];
   const { state } = await r.loadState();
-  const to = approvalMails(state);
+  if (!mailOn(state.settings, 'approval')) return [];
+  const all = approvalMails(state);
+  // a delete is for the owner alone: its link goes only to the company mailbox, like the code
+  const box = await companyMail();
+  const to = [...new Set(list.flatMap((c) => (isDelete(c.action) && box ? [box] : all)))];
   await sendLogged(
     r,
     list.flatMap((c) => {
       const link = `${origin}/api/decide/${signData({ typ: 'decide', c: c.id }, WEEKS)}`;
       const m = requestMail(state, c, link);
-      return to.map((mail) => ({ ...m, to: mail }));
+      return (isDelete(c.action) && box ? [box] : all).map((mail) => ({ ...m, to: mail }));
     })
   );
   return to.map(maskEmail);
@@ -182,28 +314,40 @@ export async function decidePage(r, token, a) {
     ),
   };
 }
-export async function decideByMail(r, token, body, after) {
+/** before(state, requests, user): writes the copies of what will be deleted; without them nothing is deleted. */
+export async function decideByMail(r, token, body, after, before) {
   const t = readData(token);
   if (t?.typ !== 'decide') return { status: 410, html: page('Link expired', '<h1>This link has expired</h1><p>Open MARCX ERP → Approvals, or ask for the change again.</p>') };
   const approve = body.a === 'approve';
   const comment = String(body.comment || '').trim().slice(0, 200);
   if (!approve && comment.length < 2) return { status: 400, html: page('Reason missing', '<h1>Write why it is rejected</h1><p>Go back, write one or two words, then press Reject.</p>') };
+  const by = { id: 'mail', name: 'E-mail approval', role: 'owner' };
+  let copies = null;
   try {
+    if (approve && before) {
+      const { state } = await r.loadState();
+      const c = (state.changes || []).find((x) => x.id === t.c);
+      if (c?.status === 'pending' && isDelete(c.action)) {
+        decideOne(structuredClone(state), { id: t.c, approve, comment }, by); // possible at all?
+        copies = await before(state, [c], by);
+      }
+    }
     const out = await r.mutate('E-mail approval', (s) => {
       const c = (s.changes || []).find((x) => x.id === t.c);
       if (!c || c.status !== 'pending') throw new Error('This request is decided already');
-      return { ...decideOne(s, { id: t.c, approve, comment }, { id: 'mail', name: 'E-mail approval', role: 'owner' }), label: c.label };
+      return { ...decideOne(s, { id: t.c, approve, comment }, by), label: c.label };
     });
     after?.(out.made);
     return { html: page('Done', `<h1>${approve ? 'Approved' : 'Rejected'}</h1><p>${esc(out.label)}${out.ref ? ` · ${esc(out.ref)}` : ''}. ${approve ? 'The change is in the books now.' : 'The entry stays as it was.'} You can close this page.</p>`) };
   } catch (e) {
+    await copies?.undo(e.message);
     return { status: 409, html: page('Not possible', `<h1>This was not possible</h1><p class="err">${esc(e.message)}</p><p>Nothing was changed.</p>`) };
   }
 }
 
 /** "December 2026 report saved to Drive" to the people chosen in Settings. */
 export async function mailReport(r, state, { ok, name, links = [], error = '', url }) {
-  if (!(await mailAvailable())) return 0;
+  if (!mailOn(state.settings, 'report') || !(await mailAvailable())) return 0;
   const own = String(state.settings.reports?.mails || '').split(/[,;\s]+/).filter((x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
   const to = own.length ? own : approvalMails(state);
   const company = state.settings.company;

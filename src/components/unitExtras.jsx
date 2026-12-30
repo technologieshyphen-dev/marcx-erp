@@ -8,9 +8,10 @@ import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
+import { useRemove } from './remove.jsx';
 import { AccountField, startVia } from './money.jsx';
 import { ScanButton } from './scan.jsx';
-import { Badge, Button, Callout, DataTable, Field, Hint, Input, PromptDialog, Segmented, Select, Sheet, cx } from './ui.jsx';
+import { Badge, Button, Callout, DataTable, Field, Hint, Input, Segmented, Select, Sheet, cx } from './ui.jsx';
 
 /** Read-only summary of the quality checklist (shown on the sale side too). */
 export function ChecklistSummary({ unit }) {
@@ -225,9 +226,8 @@ export function JobSheet({ unit, job, onClose }) {
 
 export function JobsList({ unit }) {
   const { S, user } = useStore();
-  const change = useChange();
   const [open, setOpen] = useState(null);
-  const [voiding, setVoiding] = useState(null);
+  const del = useRemove('jobs');
   const jobs = (S.jobs || []).filter((j) => j.unit === unit.id);
   const cost = seesCost(user);
   return (
@@ -256,21 +256,13 @@ export function JobsList({ unit }) {
             label: '',
             render: (j) =>
               j.status !== 'cancelled' && (
-                <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label="Void" onClick={(e) => (e.stopPropagation(), setVoiding(j))} />
+                <Button size="icon-sm" variant="ghost" icon={BanIcon} className="text-neg" aria-label={del.word} onClick={(e) => (e.stopPropagation(), del.ask(j.id))} />
               ),
           },
         ]}
       />
       {open && <JobSheet unit={unit} job={open.id ? open : null} onClose={() => setOpen(null)} />}
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Void ${voiding?.id}?`}
-        label="Reason"
-        okText="Void"
-        tone="danger"
-        onOk={(reason) => change('voidJob', { id: voiding.id, reason }, { ref: voiding.id, okMessage: 'Job card voided' }) && setVoiding(null)}
-      />
+      {del.ui}
     </div>
   );
 }
@@ -295,7 +287,7 @@ export async function printLabels(c, units) {
     ${items
       .map(
         ({ u, qr }) =>
-          `<div class="l"><img src="${qr}"><div><b>${esc(c.uname(u))}</b><div class="m">${esc(u.serial)}</div><div>SKU ${esc(u.sku || '—')}</div><div>${esc(u.id)} · ${esc(u.pb)}</div><div>${esc(u.cond || '')}</div></div></div>`
+          `<div class="l"><img src="${qr}"><div><b>${esc(c.uname(u))}</b><div class="m">${esc(u.serial)}</div><div>SKU ${esc(u.sku || '—')}</div><div>${esc(u.id)} · ${esc(c.billNo(u.pb))}</div><div>${esc(u.cond || '')}</div></div></div>`
       )
       .join('')}</div></body></html>`);
   w.document.close();

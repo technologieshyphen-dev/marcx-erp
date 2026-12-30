@@ -32,9 +32,10 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { ADD_AREAS, AREAS, PERMISSIONS, ROLES, can, hashPassword, passwordProblem, roleAdds, teamsOf } from '../lib/access.js';
-import { deleteRecord, makeStaffLogins, restoreRecord, saveUser, staffWithoutLogin, toggleUser } from '../lib/actions.js';
+import { makeStaffLogins, restoreRecord, saveUser, staffWithoutLogin, toggleUser } from '../lib/actions.js';
 import { api } from '../sync/client.js';
 import { fmtDateTime } from '../lib/format.js';
+import { useRemove } from '../components/remove.jsx';
 import { useStore } from '../store.jsx';
 function UserForm({ user, onClose }) {
   let { S, act, user: i } = useStore();
@@ -401,7 +402,7 @@ export function UsersPage() {
   let { S, act, user, mode } = useStore();
   let [r, i] = useState(undefined);
   let [a, o] = useState(null);
-  let [removing, setRemoving] = useState(null);
+  let del = useRemove('users');
   let [invite, setInvite] = useState(null);
   let missing = staffWithoutLogin(S);
   let waiting = S.users.filter((u) => u.firstLogin && u.active && !u.deleted);
@@ -561,8 +562,8 @@ export function UsersPage() {
                       aria-label="Reset password"
                       onClick={() => o(e)}
                     />
-                    {e.id !== user.id && (
-                      <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Delete login" className="text-neg" onClick={() => setRemoving(e)} />
+                    {e.id !== user.id && del.owner && (
+                      <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Delete login" className="text-neg" onClick={() => del.ask(e.id)} />
                     )}
                     {e.id === user.id && <span className="w-8" />}
                     {e.id !== user.id && (
@@ -608,16 +609,7 @@ export function UsersPage() {
           </ul>
         </Card>
       )}
-      <PromptDialog
-        open={!!removing}
-        onClose={() => setRemoving(null)}
-        title={`Delete the login of ${removing?.name}?`}
-        label="Reason"
-        okText="Delete login"
-        tone="danger"
-        hint="They cannot sign in any more. Their old entries stay in the book. You can restore the login."
-        onOk={(reason) => act((t) => deleteRecord(t, { collection: 'users', id: removing.id, reason }, user), { action: 'Deleted login', ref: removing.username, detail: reason }, 'Login deleted') && setRemoving(null)}
-      />
+      {del.ui}
       <Card
         title="Who can see what"
         sub="Edit = open + change · View = read only · Own = only their own records"

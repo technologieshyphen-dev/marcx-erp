@@ -27,7 +27,7 @@ export function BillsPage() {
   const [kyc, setKyc] = useState(null);
   /** WhatsApp to the seller; the message never asks for the full Aadhaar number. */
   const askForId = (p) =>
-    `Hello ${c.C(p.contact).name}, thank you for selling ${p.lines.map((u) => c.uname(c.U(u))).join(', ')} to ${S.settings.brand || S.settings.company} on ${fmtDate(p.date)} (${p.id}). Please send a photo of your Aadhaar or PAN card for our purchase record. You may cover the first 8 digits of the Aadhaar number.`;
+    `Hello ${c.C(p.contact).name}, thank you for selling ${p.lines.map((u) => c.uname(c.U(u))).join(', ')} to ${S.settings.brand || S.settings.company} on ${fmtDate(p.date)} (${c.billNo(p.id)}). Please send a photo of your Aadhaar or PAN card for our purchase record. You may cover the first 8 digits of the Aadhaar number.`;
   const units = S.units
     .filter((u) => !['returned', 'sent_back'].includes(u.status))
     .filter((u) => c.P(u.pb)?.contact !== '' || isAdmin(user))
@@ -40,13 +40,13 @@ export function BillsPage() {
   const noId = c
     .purchases()
     .filter((p) => p.contact && !c.kycOf(p.contact).length && (!team || p.team === team))
-    .filter((p) => textMatch(q, [p.id, c.C(p.contact).name, c.C(p.contact).phone, c.staffName(p.staff)]))
+    .filter((p) => textMatch(q, [p.id, c.billNo(p.id), c.C(p.contact).name, c.C(p.contact).phone, c.staffName(p.staff)]))
     .sort((a, b) => b.date.localeCompare(a.date));
   const idByStaff = Object.entries(noId.reduce((m, p) => ({ ...m, [p.staff]: (m[p.staff] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
   const rows = (tab === 'all' ? units : tab === 'pending' ? pendingHere : tab === 'sold' ? pendingSold : by(tab)).filter((u) => {
     const pb = c.P(u.pb);
     const ob = c.originalBill(u);
-    return textMatch(q, [u.serial, u.id, c.uname(u), pb?.id, c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
+    return textMatch(q, [u.serial, u.id, c.uname(u), pb?.id, c.billNo(u.pb), c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
   });
   const open = (S.followups || []).filter((f) => f.status === 'open' && f.kind === 'bill');
   const remind = (u) => {
@@ -104,7 +104,7 @@ export function BillsPage() {
               columns={[
                 { key: 'k', label: 'Seller', mobile: 'title', render: (p) => <b>{c.C(p.contact).name}</b> },
                 { key: 'ph', label: 'Mobile', mobile: 'sub', render: (p) => c.C(p.contact).phone },
-                { key: 'pb', label: 'Bill', mobile: 'sub', render: (p) => `${p.id} · ${fmtDate(p.date)}` },
+                { key: 'pb', label: 'Bill', mobile: 'sub', render: (p) => `${c.billNo(p.id)} · ${fmtDate(p.date)}` },
                 { key: 's', label: 'Bought by', render: (p) => c.staffName(p.staff) },
                 { key: 'r', label: 'Why', render: (p) => p.kycSkip?.reason || '' },
                 { key: 'st', label: 'ID', mobile: 'badge', render: (p) => <KycBadge contact={p.contact} /> },
@@ -137,7 +137,7 @@ export function BillsPage() {
           columns={[
             { key: 'u', label: 'Unit', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
             { key: 'sn', label: 'Serial / IMEI', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{u.serial}</span> },
-            { key: 'pb', label: 'Bought', render: (u) => `${fmtDate(c.P(u.pb)?.date)} · ${u.pb}` },
+            { key: 'pb', label: 'Bought', render: (u) => `${fmtDate(c.P(u.pb)?.date)} · ${c.billNo(u.pb)}` },
             { key: 'seller', label: 'Seller', render: (u) => `${c.C(c.P(u.pb)?.contact).name} · ${c.C(c.P(u.pb)?.contact).phone || ''}` },
             { key: 'staff', label: 'Bought by', render: (u) => c.staffName(c.P(u.pb)?.staff) },
             { key: 'ob', label: 'Original bill', render: (u) => { const ob = c.originalBill(u); return ob ? [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ') || '✓' : ''; } },

@@ -2,7 +2,7 @@
 // using the same ERP logins and permissions. Every write becomes a draft / proforma / pending entry that
 // the user confirms in the app (Approvals → Confirm); nothing is posted to the books directly.
 import crypto from 'node:crypto';
-import { can, isAdmin, seesCost, seesRange, teamsOf } from '../src/lib/access.js';
+import { can, isAdmin, seesCost, seesInvestors, seesRange, teamsOf } from '../src/lib/access.js';
 import { createProforma } from '../src/lib/actions.js';
 import * as A from '../src/lib/actions.js';
 import { requestChange } from '../src/lib/approvals.js';
@@ -10,6 +10,7 @@ import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY } from '../src/lib/format.js';
 import { partyBook } from '../src/lib/party.js';
+import { buyName } from '../src/lib/series.js';
 import { diffState } from '../src/sync/diff.js';
 import { renameDeep } from '../src/sync/renumber.js';
 import { AADHAAR_TYPES, isKycType, kycDocs, maskId, normalizeId } from '../src/lib/kyc.js';
@@ -363,7 +364,7 @@ const TOOLS = [
   {
     name: 'search',
     title: 'Search the book',
-    description: 'Find units by IMEI/serial, parties by phone or name, documents by number (INV/, BOS/, PB/, PR/, SR/, PRN/) and items by model or SKU.',
+    description: 'Find units by IMEI/serial, parties by phone or name, documents by number (MRC-, MX-, INV/, BOS/, PB/, PR/, SR/, PRN/) and items by model or SKU.',
     inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'IMEI, serial, phone, bill number, model…' } }, required: ['query'] },
     annotations: { readOnlyHint: true },
     allowed: (u) => u.role !== 'investor',
@@ -377,7 +378,7 @@ const TOOLS = [
         units: S.units.filter((u) => hit(u.serial, u.id, u.sku, `${u.brand} ${u.model}`)).slice(0, 20).map((u) => ({ id: u.id, item: c.uname(u), sku: u.sku, serial: u.serial, condition: u.cond, status: u.status, cost: cost ? u.price : undefined, bill: u.pb, sale: u.sale || undefined })),
         parties: S.contacts.filter((k) => hit(k.name, k.phone, k.place)).slice(0, 10).map((k) => ({ id: k.id, name: k.name, phone: k.phone, types: k.types, place: k.place })),
         sales: S.sales.filter((s) => hit(s.id)).slice(0, 10).map((s) => ({ id: s.id, date: s.date, buyer: c.C(s.contact).name, net: c.saleNet(s), due: c.saleDue(s), status: c.saleState(s).stage, payment: c.salePay(s) })),
-        purchases: S.purchases.filter((p) => hit(p.id)).slice(0, 10).map((p) => ({ id: p.id, date: p.date, seller: c.C(p.contact).name, total: cost ? c.pbNet(p) : undefined, due: cost ? c.pbDue(p) : undefined, status: p.status })),
+        purchases: S.purchases.filter((p) => hit(p.id, c.billNo(p.id))).slice(0, 10).map((p) => ({ id: p.id, bill: c.billNo(p.id), date: p.date, seller: c.C(p.contact).name, total: cost ? c.pbNet(p) : undefined, due: cost ? c.pbDue(p) : undefined, status: p.status })),
         items: S.items.filter((i) => hit(i.sku, i.brand, i.model)).slice(0, 10).map((i) => ({ id: i.id, sku: i.sku, name: `${i.brand} ${i.model}`, category: i.cat })),
       };
     },
@@ -411,7 +412,7 @@ const TOOLS = [
     description: 'Capital account of a partner or investor: capital introduced and withdrawn, drawings, profit credited and paid, running balance, and this month’s capital-days.',
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Partner / investor name (investors may leave it empty for their own)' } } },
     annotations: { readOnlyHint: true },
-    allowed: (u) => can(u, 'investors') || can(u, 'partners'),
+    allowed: (u) => can(u, 'investors'),
     async run({ name }, user, ctx) {
       const { view: S, c } = await load(user, ctx);
       const list = [...c.partners(), ...c.investors()];
@@ -488,7 +489,8 @@ const TOOLS = [
         const mp = c.monthProfit(p);
         Object.assign(out, { cost_of_goods: round(mp.cogs), sale_expenses: round(mp.saleExp), office_expenses: round(mp.office), other_income: round(mp.otherIncome), salaries: round(mp.salaries), net_profit: mp.net, expenses_by_category: Object.fromEntries(mp.expensesByCat) });
         if (can(user, 'partners')) {
-          Object.assign(out, { investors_share: mp.investorTotal, partners_profit: mp.partnersProfit, partners: mp.partners.map((r) => ({ name: r.p.name, pct: r.pct, share: r.share })), month_closed: !!mp.closed });
+          if (seesInvestors(user)) Object.assign(out, { investors_share: mp.investorTotal, partners_profit: mp.partnersProfit, partners: mp.partners.map((r) => ({ name: r.p.name, pct: r.pct, share: r.share })) });
+          out.month_closed = !!mp.closed;
           const b = c.balanceCheck();
           Object.assign(out, { cash_and_bank: round(b.cash), receivable: round(b.receivables), payable: round(b.payables), books_tally: Math.abs(b.difference) <= 1 });
         }
@@ -518,7 +520,7 @@ const TOOLS = [
       const p = period && /^\d{4}-\d{2}$/.test(period) ? period : c.curPeriod();
       const range = from ? { start: from, end: to || TODAY } : c.pRange(p);
       const names = { sales: 'Sales', purchases: 'Purchases', stock: 'Stock', expenses: 'Expenses', cash: 'Cash & Bank', payments: 'Payments', returns: 'Returns', partner_profit: 'Partner profit' };
-      if (report === 'partner_profit') need(can(user, 'partners'), 'Your role cannot see partner profit');
+      if (report === 'partner_profit') need(seesInvestors(user), 'Only Hawas can see partner profit');
       if (['expenses', 'cash'].includes(report)) need(can(user, report === 'cash' ? 'banking' : 'expenses'), 'Your role cannot see this report');
       const sheet = buildSheets(c, S, { from: range.start, to: range.end }).find((s) => s.name === names[report]);
       need(sheet, 'Unknown report');
@@ -690,7 +692,7 @@ TOOLS.push(
     inputSchema: {
       type: 'object',
       properties: {
-        purchase: { type: 'string', description: 'Purchase bill no (PB/…) — or give serial instead' },
+        purchase: { type: 'string', description: 'Purchase bill no (MX-… or PB/…) — or give serial instead' },
         serial: { type: 'string', description: 'Serial / IMEI of the unit' },
         type: { type: 'string', enum: ['bill', 'warranty', 'photo', 'box', 'pan', 'other_id', 'other'] },
         file_url: { type: 'string', description: 'https link to a JPG / PNG / WebP / PDF (max 4 MB)' },
@@ -709,7 +711,7 @@ TOOLS.push(
     async run(a, user, ctx) {
       const { r, state } = await load(user, ctx);
       let unit = null;
-      let pbId = a.purchase;
+      let pbId = (state.purchases || []).find((p) => p.id === a.purchase || buyName(p) === String(a.purchase || '').toUpperCase())?.id || a.purchase;
       if (a.serial) {
         unit = state.units.find((u) => u.serial.toUpperCase() === String(a.serial).trim().toUpperCase());
         need(unit, `No unit with serial ${a.serial}`);

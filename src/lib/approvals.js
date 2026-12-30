@@ -11,6 +11,20 @@ import { moveAdvances } from './salary.js';
 export const APPROVER_ROLES = ['owner', 'admin'];
 export const isApprover = (u) => !!u && u.active !== false && APPROVER_ROLES.includes(u.role);
 
+/** Requests that take something out of the book: only the owner decides them, and a copy goes into the Google Sheet first. */
+export const isDelete = (action) => !!REQUESTS[action]?.deletes;
+/** The records such a request takes away: [{ collection, id }]. */
+export function deletedBy(c) {
+  if (!isDelete(c?.action)) return [];
+  if (c.action === 'deleteMany') return c.args?.items || [];
+  const [collection, id] = REQUESTS[c.action].target(c.args || {}) || [];
+  return id ? [{ collection, id }] : [];
+}
+/** Only the owner says yes: deletes, and what touches the accounts of partners and investors. */
+export const forOwner = (action) => isDelete(action) || !!REQUESTS[action]?.owner;
+/** May this person say yes to it? */
+export const mayDecide = (user, c) => isApprover(user) && (user.role === 'owner' || !forOwner(c?.action));
+
 const assert = (ok, msg) => {
   if (!ok) throw new Error(msg);
 };
@@ -19,38 +33,38 @@ const byId = (list, id) => (list || []).find((r) => r.id === id);
 /** Every action that can be requested. target(args) names the record shown as before/after. */
 export const REQUESTS = {
   editNote: { label: 'Edit credit / debit note', run: A.editNote, target: (a) => ['notes', a.id] },
-  voidNote: { label: 'Void note / sales return', run: A.voidNote, target: (a) => ['notes', a.id] },
-  voidPurchaseReturn: { label: 'Void purchase return', run: A.voidPurchaseReturn, target: (a) => ['purchaseReturns', a.id] },
-  voidPayment: { label: 'Void payment / receipt', run: A.voidPayment, target: (a) => ['pay', a.id] },
-  cancelSale: { label: 'Cancel invoice', run: (s, a) => A.cancelSale(s, a.id, a.reason), target: (a) => ['sales', a.id] },
-  cancelPurchase: { label: 'Cancel purchase bill', run: (s, a) => A.cancelPurchase(s, a.id, a.reason), target: (a) => ['purchases', a.id] },
+  voidNote: { label: 'Void note / sales return', deletes: true, run: A.voidNote, target: (a) => ['notes', a.id] },
+  voidPurchaseReturn: { label: 'Void purchase return', deletes: true, run: A.voidPurchaseReturn, target: (a) => ['purchaseReturns', a.id] },
+  voidPayment: { label: 'Void payment / receipt', deletes: true, run: A.voidPayment, target: (a) => ['pay', a.id] },
+  cancelSale: { label: 'Cancel invoice', deletes: true, run: (s, a) => A.cancelSale(s, a.id, a.reason), target: (a) => ['sales', a.id] },
+  cancelPurchase: { label: 'Cancel purchase bill', deletes: true, run: (s, a) => A.cancelPurchase(s, a.id, a.reason), target: (a) => ['purchases', a.id] },
   reissueSale: { label: 'Change GST bill ⇄ Normal bill', run: (s, a) => A.reissueSale(s, a), target: (a) => ['sales', a.id] },
   editPurchase: { label: 'Edit purchase bill', run: (s, a) => A.editPurchase(s, a), target: (a) => ['purchases', a.id] },
   editExpense: { label: 'Edit expense', run: (s, a) => A.editExpense(s, a), target: (a) => ['expenses', a.id] },
-  voidExpense: { label: 'Void expense', run: (s, a) => A.voidExpense(s, a), target: (a) => ['expenses', a.id] },
+  voidExpense: { label: 'Void expense', deletes: true, run: (s, a) => A.voidExpense(s, a), target: (a) => ['expenses', a.id] },
   approveExpense: { label: 'Expense above the limit', run: (s, a) => A.approveExpense(s, a), target: (a) => ['expenses', a.id] },
   priceOverRange: { label: 'Bought above the price range', run: (s, a) => A.acceptOverRange(s, a), target: (a) => ['purchases', a.id] },
-  voidCapital: { label: 'Void partner / investor entry', run: (s, a) => A.voidCapital(s, a), target: (a) => ['capital', a.id] },
-  reopenMonth: { label: 'Re-open a closed month', run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
-  removeDocument: { label: 'Remove a purchase document', run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
+  voidCapital: { label: 'Void partner / investor entry', deletes: true, run: (s, a) => A.voidCapital(s, a), target: (a) => ['capital', a.id] },
+  reopenMonth: { label: 'Re-open a closed month', owner: true, run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
+  removeDocument: { label: 'Remove a purchase document', deletes: true, run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
   addSerial: { label: 'Serial number of a sold unit', run: (s, a) => A.addSerial(s, a), target: (a) => ['units', a.unit] },
   moveEntry: { label: 'Move an entry to the right account', run: (s, a) => moveToAccount(s, a), target: (a) => [MONEY_RECORDS[a.kind]?.[0], a.id] },
-  voidTransfer: { label: 'Cancel a move between accounts', run: (s, a) => A.voidTransfer(s, a), target: (a) => ['transfers', a.id] },
-  voidJob: { label: 'Void repair job card', run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
+  voidTransfer: { label: 'Cancel a move between accounts', deletes: true, run: (s, a) => A.voidTransfer(s, a), target: (a) => ['transfers', a.id] },
+  voidJob: { label: 'Void repair job card', deletes: true, run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
   editReceipt: { label: 'Correct a receipt', run: (s, a) => A.editReceipt(s, a), target: (a) => ['receipts', a.id] },
   convertNote: { label: 'Credit note → sales return', run: (s, a) => A.convertNoteToReturn(s, a), target: (a) => ['notes', a.id] },
-  expenseToDrawing: { label: 'Expense → partner drawing', run: (s, a) => A.expenseToDrawing(s, a), target: (a) => ['expenses', a.id] },
-  setFund: { label: 'Paid from investor money', run: (s, a) => A.setFund(s, a), target: (a) => ['purchases', a.id] },
-  reopenShare: { label: 'Open a closed investor period again', run: (s, a) => A.reopenShare(s, a), target: (a) => ['shares', a.id] },
+  expenseToDrawing: { label: 'Expense → partner drawing', owner: true, run: (s, a) => A.expenseToDrawing(s, a), target: (a) => ['expenses', a.id] },
+  setFund: { label: 'Paid from investor money', owner: true, run: (s, a) => A.setFund(s, a), target: (a) => ['purchases', a.id] },
+  reopenShare: { label: 'Open a closed investor period again', owner: true, run: (s, a) => A.reopenShare(s, a), target: (a) => ['shares', a.id] },
   editCredit: { label: 'Edit credit', run: (s, a) => A.editCredit(s, a), target: (a) => ['credits', a.id] },
   moveAdvances: { label: 'Move salary advances into Payroll', run: (s, a) => moveAdvances(s, a, { name: a.approvedBy || '' }), target: () => null },
   correctAttendance: { label: 'Correct attendance', run: (s, a) => correctAttendance(s, a, { name: a.askedBy || a.approvedBy || '' }), target: (a) => ['attendance', attendanceId(a.staff, a.date)] },
   accountOpening: { label: 'Opening balance of an account', run: (s, a) => saveAccount(s, a.account), target: (a) => ['accounts', a.account.id] },
   saleBelowFloor: { label: 'Sale below the minimum price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
   saleBelowList: { label: 'Sale below the list price', run: (s, a) => A.createSale(s, { ...a.sale, floorReason: a.reason, priceAsk: a.reason, byAdmin: true, floorApprovedBy: a.approvedBy }, a.byId), target: () => null },
-  deleteRecord: { label: 'Delete a record', run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
+  deleteRecord: { label: 'Delete a record', deletes: true, run: (s, a) => A.deleteRecord(s, a, { role: 'owner', name: a.approvedBy || '' }), target: (a) => [a.collection, a.id] },
   // Runs on the server only (POST /changes/decide): the browser is never allowed to take records out of the book.
-  deleteMany: { label: 'Delete / cancel records', run: (s, a) => removeMany(s, a, { name: a.approvedBy || '', id: a.approvedById || '' }), target: () => null, onServer: true },
+  deleteMany: { label: 'Delete / cancel records', deletes: true, run: (s, a) => removeMany(s, a, { name: a.approvedBy || '', id: a.approvedById || '' }), target: () => null, onServer: true },
   confirmDraft: { label: 'Confirm entry made by AI', run: (s, a) => A.runDraft(s, a), target: () => null },
 };
 
@@ -91,6 +105,7 @@ export function decideChange(state, { id, approve, comment }, user) {
   // A draft made through Claude is confirmed (or discarded) by the person who made it, or an admin.
   const ownDraft = r.action === 'confirmDraft' && r.by === user?.id;
   assert(isApprover(user) || ownDraft, 'Only Hawas (super admin) or an admin can approve');
+  assert(!approve || ownDraft || mayDecide(user, r), isDelete(r.action) ? 'Only Hawas can approve a delete' : 'Only Hawas can approve this');
   if (!approve && ownDraft && !comment) comment = 'Discarded';
   if (approve) REQUESTS[r.action].run(state, { ...r.args, approvedBy: user.name, approvedById: user.id, askedBy: r.byName });
   else assert(String(comment || '').trim().length >= 2, 'Write why it is rejected');

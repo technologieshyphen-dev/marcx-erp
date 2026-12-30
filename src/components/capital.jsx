@@ -4,11 +4,11 @@ import { useState } from 'react';
 import { CAPITAL_KINDS, GROUPS } from '../lib/capital.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { addCapitalEntry, moveCapital } from '../lib/actions.js';
-import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { EntryDate } from './entry.jsx';
 import { AccountField, startVia } from './money.jsx';
-import { Badge, Button, DataTable, Field, Hint, Input, Modal, PromptDialog, Segmented, Select, Sheet, Stat } from './ui.jsx';
+import { useRemove } from './remove.jsx';
+import { Badge, Button, DataTable, Field, Hint, Input, Modal, Segmented, Select, Sheet, Stat } from './ui.jsx';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
@@ -34,15 +34,20 @@ export function printTable(title, sub, head, rows, foot = []) {
 /** The statement of a person: own account and the accounts that belong to it, with a running balance. */
 export function StatementBody({ who }) {
   const { c, S, user } = useStore();
-  const change = useChange();
+  const del = useRemove('capital');
+  const delPaid = useRemove('expenses');
   const p = c.person(who);
   const ids = c.withParts(who);
   const [part, setPart] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(TODAY);
-  const [voiding, setVoiding] = useState(null);
   const L = c.capLedger(part || ids, from, to || '9999-12-31');
-  const mayVoid = ['owner', 'admin', 'accountant'].includes(user.role);
+  // Profit and commission paid as an expense: part of the history, but the money put in stays as it is.
+  const paid = c.paidTo(part || ids).filter((x) => x.date >= from && x.date <= (to || '9999-12-31'));
+  const history = [...L.rows, ...paid.map((x) => ({ ...x, isPaid: true, label: x.cat === 'Commission' ? 'Commission paid' : 'Profit paid', credit: 0, debit: 0, remark: [x.span?.from && `${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`, x.remarks].filter(Boolean).join(' · ') }))].sort((a, b) => a.date.localeCompare(b.date) || (a.isPaid ? 1 : 0) - (b.isPaid ? 1 : 0));
+  let run = L.opening;
+  history.forEach((r) => (r.isPaid ? (r.bal = run) : (run = r.bal)));
+  const mayVoid = user.role === 'owner';
   const title = part ? c.person(part).name : p.name;
   const text = `${S.settings.brand || 'MARCX'} · Statement of ${title}\n${from ? `From ${fmtDate(from)} ` : ''}till ${fmtDate(to)}\nMoney put in ${inr(L.introduced)}\nTaken back ${inr(L.withdrawn + L.drawings)}\nProfit written to the account ${inr(L.credited)}\nProfit paid ${inr(L.paid)}\nBalance ${inr(L.closing)}`;
   const print = () =>
@@ -50,16 +55,17 @@ export function StatementBody({ who }) {
       `Statement of ${title}`,
       `${S.settings.company} · ${from ? fmtDate(from) : 'from the beginning'} till ${fmtDate(to)}`,
       ['Date', 'Entry number', 'What', 'Remark', 'Plus', 'Minus', 'Balance'],
-      [['', '', 'Opening balance', '', '', '', inr(L.opening)], ...L.rows.map((r) => [fmtDate(r.date), r.id, r.label, r.remark || '', r.credit ? inr(r.credit) : '', r.debit ? inr(r.debit) : '', inr(r.bal)])],
+      [['', '', 'Opening balance', '', '', '', inr(L.opening)], ...history.map((r) => [fmtDate(r.date), r.isPaid ? '' : r.id, r.isPaid ? `${r.label} ${inr(r.amount)}` : r.label, r.remark || '', r.credit ? inr(r.credit) : '', r.debit ? inr(r.debit) : '', inr(r.bal)])],
       ['', '', 'Closing balance', '', '', '', inr(L.closing)]
     );
   return (
     <div className="grid gap-4">
       {ids.length > 1 && <Segmented value={part} onChange={setPart} options={[['', `${p.name} in all`], ...ids.map((id) => [id, c.person(id).name])]} />}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-3 ${paid.length ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-4'}`}>
         <Stat label="Money put in" value={inr(L.introduced)} tone="ok" />
         <Stat label="Taken back" value={inr(L.withdrawn + L.drawings)} sub={L.drawings ? `drawings ${inr(L.drawings)}` : ''} tone="warn" />
         <Stat label="Profit share" value={inr(L.credited - L.debited)} sub={L.paid ? `paid ${inr(L.paid)}` : ''} />
+        {paid.length > 0 && <Stat label="Paid out to them" value={inr(paid.reduce((a, x) => a + x.amount, 0))} sub="profit and commission" tone="accent" />}
         <Stat label="Balance now" value={inr(L.closing)} valueTone={L.closing < 0 ? 'text-neg' : ''} />
       </div>
       <div className="flex flex-wrap items-end gap-3">
@@ -83,7 +89,7 @@ export function StatementBody({ who }) {
       <DataTable
         dense
         exportName={`statement-${title}`}
-        rows={[{ id: 'open', date: from || '', label: 'Opening balance', bal: L.opening, credit: 0, debit: 0 }, ...L.rows]}
+        rows={[{ id: 'open', date: from || '', label: 'Opening balance', bal: L.opening, credit: 0, debit: 0 }, ...history]}
         columns={[
           { key: 'date', label: 'Date', mobile: 'sub', render: (r) => (r.date ? fmtDate(r.date) : '') },
           {
@@ -94,36 +100,29 @@ export function StatementBody({ who }) {
               <div>
                 <b>{r.label}</b> {r.closing && <Badge tone="muted">month closed</Badge>}
                 {!part && ids.length > 1 && r.who && r.who !== who && <Badge tone="muted">{c.person(r.who).name}</Badge>}
-                {r.id !== 'open' && <div className="text-[12px] text-muted">{[r.id, r.remark].filter(Boolean).join(' · ')}</div>}
+                {r.id !== 'open' && <div className="text-[12px] text-muted">{[r.isPaid ? 'an expense, the balance stays the same' : r.id, r.remark].filter(Boolean).join(' · ')}</div>}
               </div>
             ),
           },
           { key: 'mode', label: 'Account', render: (r) => c.acctOf(r) },
           { key: 'in', label: 'Plus', num: true, render: (r) => (r.credit ? inr(r.credit) : '') },
           { key: 'out', label: 'Minus', num: true, render: (r) => (r.debit ? inr(r.debit) : '') },
+          ...(paid.length ? [{ key: 'pd', label: 'Paid to them', num: true, render: (r) => (r.isPaid ? inr(r.amount) : '') }] : []),
           { key: 'bal', label: 'Balance', num: true, mobile: 'amount', render: (r) => inr(r.bal) },
           {
             key: 'x',
             label: '',
             render: (r) =>
               mayVoid && r.id !== 'open' && !r.closing && !(r.opening && S.settings.openingFinal) && !(r.share && ['profit_credit', 'loss_debit'].includes(r.kind)) && (
-                <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => setVoiding(r)}>
-                  Cancel entry
+                <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => (r.isPaid ? delPaid : del).ask(r.id)}>
+                  {r.isPaid ? 'Delete' : 'Cancel entry'}
                 </Button>
               ),
           },
         ]}
       />
-      <PromptDialog
-        open={!!voiding}
-        onClose={() => setVoiding(null)}
-        title={`Cancel ${voiding?.id}? ${voiding ? inr(voiding.amount) : ''}`}
-        label="Reason"
-        okText="Cancel entry"
-        tone="danger"
-        hint={voiding?.pair ? 'Both sides of this move are cancelled together' : 'The entry stays visible in the log'}
-        onOk={(reason) => change('voidCapital', { id: voiding.id, reason }, { ref: voiding.id, summary: `${c.person(voiding.who).name} · ${inr(voiding.amount)}`, okMessage: 'Entry cancelled' }) && setVoiding(null)}
-      />
+      {del.ui}
+      {delPaid.ui}
     </div>
   );
 }

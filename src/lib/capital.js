@@ -29,6 +29,8 @@ export const GROUPS = {
 };
 /** Usual rates of an outside investor (any other % can be typed). */
 export const INVESTOR_RATES = [12, 13, 14, 16, 18];
+/** What the money would earn a year: shown side by side on the investor's page. */
+export const YEAR_RATES = [10, 12, 16, 18];
 
 const sum = (list, f) => list.reduce((a, x) => a + (f ? f(x) : x), 0);
 const addDays = (d, n) => {
@@ -119,6 +121,37 @@ export function attachCapital(e, api) {
       paid: by('profit_paid'),
     };
   }
+
+  /**
+   * The balance of an account (or of several together) on every day from–to, for "what would this money earn".
+   * → { days, total: Σ balance × 1 day, average, steps: [{ from, to, days, balance }], since: the day the first money came }
+   */
+  function balanceDays(who, from, to) {
+    const ids = Array.isArray(who) ? who : [who];
+    const mine = entries().filter((x) => ids.includes(x.who)).sort((a, b) => a.date.localeCompare(b.date));
+    const first = mine.find((x) => ['introduced', 'moved_in'].includes(x.kind));
+    const steps = [];
+    if (from && to && from <= to) {
+      const turns = [...new Set(mine.map((x) => x.date).filter((d) => d > from && d <= to))];
+      let at = from;
+      for (const d of [...turns, addDays(to, 1)]) {
+        const days = daysBetween(at, d);
+        // money that came in on a day counts from that day, money that went out no longer
+        if (days > 0) steps.push({ from: at, to: addDays(d, -1), days, balance: Math.max(0, sum(mine.filter((x) => x.date <= at), signed)) });
+        at = d;
+      }
+    }
+    const days = sum(steps, (x) => x.days);
+    const total = sum(steps, (x) => x.days * x.balance);
+    return { days, total, average: days ? total / days : 0, steps, since: first?.date || '', old: !!first?.opening };
+  }
+  /** What a balance earns in these days at a yearly rate. */
+  const earnsAt = (bd, rate) => (bd.total * rate) / 100 / 365;
+  /** Profit and commission paid to a partner or investor as an expense of the business. */
+  const paidTo = (who) => {
+    const ids = Array.isArray(who) ? who : [who];
+    return (e.expenses || []).filter((x) => x.who && ids.includes(x.who) && (!x.status || x.status === 'ok')).sort((a, b) => a.date.localeCompare(b.date));
+  };
 
   /** capital × days for one person in a period (or { start, end }), with the steps shown on screen. */
   function capitalDays(who, period) {
@@ -313,5 +346,5 @@ export function attachCapital(e, api) {
     };
   }
 
-  return { partners, investors, outside, groupOf, ownerOf, withParts, putIn, capitalGroups, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
+  return { balanceDays, earnsAt, paidTo, partners, investors, outside, groupOf, ownerOf, withParts, putIn, capitalGroups, person, splitAt, termsAt, capBalance: balance, capitalOn, capLedger: ledger, capitalDays, monthProfit, balanceCheck, capitalEntries: entries };
 }

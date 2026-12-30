@@ -259,6 +259,13 @@ export async function storageQuota() {
   return { limit: +q.limit || 0, usage: +q.usage || 0, usageInDrive: +q.usageInDrive || 0, account: body.user?.emailAddress || '' };
 }
 
+let account = '';
+/** The e-mail address of the connected Google account. */
+export async function accountOf() {
+  account ||= (await storageQuota()).account;
+  return account;
+}
+
 // ---- big files (PDF up to 5 MB) are sent in pieces, because one request to the app may carry 4.5 MB ----
 export async function startUpload({ name, parent, mimeType, size, appProperties = {} }) {
   const res = await driveFetch(`${config.driveUpload}/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,size,webViewLink`, {

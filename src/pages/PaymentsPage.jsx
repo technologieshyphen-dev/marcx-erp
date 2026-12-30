@@ -22,9 +22,10 @@ export function PaymentsPage() {
   let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
   let acctName = (x) => e.acctOf(x);
   let paidFor = (x) => e.paidFor(x);
+  let billOf = (id) => e.billNo(id);
   let l = (t) => e.C(t.contact || (e.SL(t.doc) || e.P(t.doc))?.contact);
   let u = c.filter(
-    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, l(e).name, l(e).phone, e.mode, acctName(e), e.ref, e.utr, String(e.amount)])
+    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, billOf(e.doc), l(e).name, l(e).phone, e.mode, acctName(e), e.ref, e.utr, String(e.amount)])
   );
   let d = S.pay.filter((t) => live(t) && t.kind === 'in' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
   let f = S.pay.filter((t) => live(t) && t.kind === 'out' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);

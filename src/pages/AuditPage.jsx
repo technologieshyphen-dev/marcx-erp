@@ -6,11 +6,11 @@ import { useStore } from '../store.jsx';
 import { useOpenRef } from '../lib/openref.js';
 export function AuditPage() {
   const openRef = useOpenRef();
-  let { S } = useStore();
+  let { S, c } = useStore();
   let [t, n] = useState('');
   let [r, i] = useState('');
   let a = [...new Set(S.audit.map((e) => e.user))];
-  let o = S.audit.filter((e) => (!r || e.user === r) && textMatch(t, [e.action, e.ref, e.detail, e.user]));
+  let o = S.audit.filter((e) => (!r || e.user === r) && textMatch(t, [e.action, e.ref, c.billNo(e.ref), e.detail, e.user]));
   return (
     <>
       <PageHeader
@@ -68,7 +68,7 @@ export function AuditPage() {
               {
                 key: 'r',
                 label: 'Reference',
-                render: (e) => <span className="font-mono text-[12px] text-brand">{e.ref}</span>,
+                render: (e) => <span className="font-mono text-[12px] text-brand">{c.billNo(e.ref)}</span>,
               },
               {
                 key: 'd',

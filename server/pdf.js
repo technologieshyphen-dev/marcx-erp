@@ -7,7 +7,9 @@ import { createEngine } from '../src/lib/engine.js';
 import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
 import { isKycType, maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
+import { periodName } from '../src/lib/periods.js';
 import { BOLD, LOGO, ML_BOLD, ML_REGULAR, REGULAR } from './assets/pdf-assets.js';
+import { buyName, oldBuyNo } from '../src/lib/series.js';
 import { purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
 
 const INK = '#141A33';
@@ -281,8 +283,8 @@ const signatures = (doc, left, right) => {
 export async function voucherPdf(S, pb) {
   const c = createEngine(S);
   const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
-  const { doc, finish } = open(pb.id.replace(/^PB/, 'PV'));
-  header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: pb.id.replace(/^PB/, 'PV'), date: pb.date, extra: [`Bill: ${pb.id}`] });
+  const { doc, finish } = open(buyName(pb));
+  header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: buyName(pb), date: pb.date, extra: [oldBuyNo(pb) && `Old number: ${pb.id}`].filter(Boolean) });
   const box = partyBox('Seller', k);
   box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
   boxes(doc, [
@@ -323,7 +325,7 @@ export async function purchaseReturnPdf(S, n) {
   const c = createEngine(S);
   const pb = c.P(n.pb);
   const { doc, finish } = open(n.id);
-  header(doc, S, { title: 'PURCHASE RETURN', sub: 'Debit note to supplier – goods sent back', no: n.id, date: n.date, extra: [`Against bill: ${n.pb}${pb ? ` (${fmtDate(pb.date)})` : ''}`] });
+  header(doc, S, { title: 'PURCHASE RETURN', sub: 'Debit note to supplier – goods sent back', no: n.id, date: n.date, extra: [`Against bill: ${c.billNo(n.pb)}${pb ? ` (${fmtDate(pb.date)})` : ''}`] });
   boxes(doc, [partyBox('Seller / dealer', c.C(n.contact))]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 70 }, { label: 'Value', w: 25, right: true }], n.units.map((id, i) => [i + 1, `${c.uname(c.U(id))} · ${c.U(id)?.serial}`, money(c.U(id)?.price)]), ['', 'Total', money(n.amount)]);
   doc.fontSize(9.2).text(text(`Reason: ${n.reason}\nMoney: ${n.refundMode === 'adjust' ? 'Adjusted against the amount we owe' : `Refunded by ${n.refundMode}`}${n.status === 'cancelled' ? '\nCANCELLED' : ''}`));
@@ -382,8 +384,8 @@ export async function checklistPdf(S, pb) {
 export async function coverPdf(S, pb) {
   const c = createEngine(S);
   const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
-  const { doc, finish } = open(`Papers ${pb.id}`);
-  header(doc, S, { title: 'PURCHASE PAPERS', sub: 'For the company only', no: pb.id, date: pb.date });
+  const { doc, finish } = open(`Papers ${buyName(pb)}`);
+  header(doc, S, { title: 'PURCHASE PAPERS', sub: 'For the company only', no: buyName(pb), date: pb.date, extra: [oldBuyNo(pb) && `Old number: ${pb.id}`].filter(Boolean) });
   const box = partyBox('Seller', k);
   box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
   boxes(doc, [box, { label: 'Bought by', name: c.staffName(pb.staff), lines: [`Total ${money(pb.total)}`, `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`, pb.status === 'cancelled' && 'CANCELLED'].filter(Boolean) }]);
@@ -492,6 +494,24 @@ export async function payslipPdf(S, staff, period) {
   return finish();
 }
 
+/** A salary advance: how much, when, how, and all advances of the month. */
+export async function advancePdf(S, x) {
+  const c = createEngine(S);
+  const st = (S.staff || []).find((s) => s.id === x.staff) || { name: '—' };
+  const period = c.pOf(x);
+  const list = c.advancesIn(x.staff, period);
+  const { doc, finish } = open(`Advance slip ${st.name} ${x.date}`);
+  header(doc, S, { title: 'ADVANCE SLIP', sub: 'Salary advance', no: x.id, date: x.date });
+  boxes(doc, [
+    { label: 'Staff', name: st.name, lines: [st.designation, st.phone] },
+    { label: 'Advance', name: money(x.amount), lines: [`Paid by ${[...new Set([x.mode, c.acctOf(x)].filter(Boolean))].join(' · ')}`, `Salary month: ${periodName(period)}`, x.note] },
+  ]);
+  table(doc, [{ label: '#', w: 6 }, { label: `Advances in ${periodName(period)}`, w: 54 }, { label: 'How', w: 22 }, { label: 'Amount', w: 20, right: true }], list.map((y, i) => [i + 1, `${fmtDate(y.date)}${y.id === x.id ? ' (this one)' : ''}`, c.acctOf(y), money(y.amount)]), ['', 'Total this month', '', money(list.reduce((a, y) => a + y.amount, 0))]);
+  words(doc, x.amount);
+  signatures(doc, 'Staff signature', text(`For ${S.settings.company}`).slice(0, 44));
+  return finish();
+}
+
 /** Every report of a month in one PDF: a list of contents, then one part for each report, wide tables on their side. */
 export async function reportPdf(S, { title, sub, list }) {
   const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: M, font: REGULAR, info: { Title: title, Producer: 'MARCX ERP' }, bufferPages: true });
@@ -568,15 +588,15 @@ export async function pdfFor(S, kind, id) {
   if (kind === 'challan') return find(S.sales)?.challan ? { name: find(S.sales).challan, buffer: await challanPdf(S, find(S.sales)) } : null;
   if (kind === 'receipt') return find(S.receipts) && { name: id, buffer: await receiptPdf(S, find(S.receipts)) };
   if (kind === 'note') return find(S.notes) && { name: id, buffer: await notePdf(S, find(S.notes)) };
-  if (kind === 'purchase') return find(S.purchases) && { name: id.replace(/^PB/, 'PV'), buffer: await voucherPdf(S, find(S.purchases)) };
+  if (kind === 'purchase') return find(S.purchases) && { name: `Voucher ${buyName(find(S.purchases))}`, buffer: await voucherPdf(S, find(S.purchases)) };
   if (kind === 'payment') return find(S.pay) && { name: id, buffer: await paymentPdf(S, find(S.pay)) };
   if (kind === 'preturn') return find(S.purchaseReturns) && { name: id, buffer: await purchaseReturnPdf(S, find(S.purchaseReturns)) };
   if (kind === 'proforma') return find(S.proformas) && { name: id, buffer: await proformaPdf(S, find(S.proformas)) };
   if (kind === 'approval') return find(S.units)?.challan ? { name: find(S.units).challan, buffer: await approvalChallanPdf(S, find(S.units)) } : null;
-  if (kind === 'cover') return find(S.purchases) && { name: `Papers ${id}`, buffer: await coverPdf(S, find(S.purchases)) };
+  if (kind === 'cover') return find(S.purchases) && { name: `Papers ${buyName(find(S.purchases))}`, buffer: await coverPdf(S, find(S.purchases)) };
   if (kind === 'checklist') {
     const pb = find(S.purchases);
-    return pb && pb.lines.some((u) => (S.units || []).find((x) => x.id === u)?.qc) ? { name: `Checklist ${id}`, buffer: await checklistPdf(S, pb) } : null;
+    return pb && pb.lines.some((u) => (S.units || []).find((x) => x.id === u)?.qc) ? { name: `Checklist ${buyName(pb)}`, buffer: await checklistPdf(S, pb) } : null;
   }
   return null;
 }
@@ -604,7 +624,7 @@ export function pdfsOf(state, collection, id) {
   if (collection === 'purchases') {
     const checked = x.lines.some((u) => get('units', u)?.qc);
     return [
-      one(purchaseFolder(state, x), x.id.replace(/^PB/, 'PV'), () => voucherPdf(state, x)),
+      one(purchaseFolder(state, x), x.id.replace(/^PB/, 'PV').replace(/^MX-/, 'PV MX-'), () => voucherPdf(state, x)),
       ...(checked ? [{ key: `pdf:checklist:${x.id}`, folder: purchaseFolder(state, x), name: `Checklist ${fileName(x.id)}`, make: () => checklistPdf(state, x) }] : []),
     ];
   }

@@ -3,13 +3,13 @@ export const ROLES = {
     label: 'Super admin (Owner)',
     short: 'Super admin',
     tone: 'brand',
-    desc: 'Everything: users, settings, approvals, partners',
+    desc: 'Everything: users, settings, approvals, partners and investors, and only this login can delete',
   },
   admin: {
     label: 'Partner / Admin',
     short: 'Admin',
     tone: 'brand',
-    desc: 'Same as super admin, but cannot change owner or admin logins',
+    desc: 'Same as super admin, but cannot delete, sees no partner or investor account, and cannot change owner or admin logins',
   },
   accountant: {
     label: 'Accountant / CA',
@@ -101,7 +101,6 @@ export const PERMISSIONS = {
     expenses: ACCESS_FULL,
     credit: ACCESS_FULL,
     reports: ACCESS_FULL,
-    investors: ACCESS_FULL,
     payroll: ACCESS_FULL,
     docs: ACCESS_FULL,
     audit: ACCESS_VIEW,
@@ -168,10 +167,14 @@ export const PERMISSIONS = {
   },
 };
 // Admin (Rifan) has the same powers as the super admin; saveUser stops admins changing owner/admin logins.
-PERMISSIONS.admin = { ...PERMISSIONS.owner };
+// The accounts of partners and investors are for the owner alone.
+PERMISSIONS.admin = Object.fromEntries(Object.entries(PERMISSIONS.owner).filter(([area]) => area !== 'investors'));
 /** Roles that may approve change requests and see everything. */
 export const ADMIN_ROLES = ['owner', 'admin'];
 export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
+export const isOwner = (u) => u?.role === 'owner';
+/** Who put money in, what they get, their history: only Hawas. Everybody else gets the sums without names (server/policy.js). */
+export const seesInvestors = isOwner;
 /**
  * Old prices: what we paid before, what an item was sold for, who bought it, the profit on an item, dues.
  * Only Hawas and Rifan (and an accountant, whose login only Hawas can make: he works with the whole book).
@@ -199,7 +202,6 @@ export const ADD_AREAS = [
   ['payments', 'Payments (money to sellers)'],
   ['expenses', 'Expenses'],
   ['credit', 'Credit (Kadam)'],
-  ['investors', 'Partners & investors'],
   ['payroll', 'Payroll'],
 ];
 /** Where this role can add when nothing is chosen for the login. */
@@ -207,6 +209,7 @@ export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMIS
 /** May this login enter something new there? */
 export const canAdd = (u, area) => {
   if (!u || u.role === 'investor') return false;
+  if (area === 'investors') return isOwner(u);
   if (isAdmin(u)) return true;
   if (!PERMISSIONS[u.role]?.[area]) return false; // a page the role cannot open
   return (Array.isArray(u.adds) ? u.adds : roleAdds(u.role)).includes(area);

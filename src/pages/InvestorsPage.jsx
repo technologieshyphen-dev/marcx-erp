@@ -1,14 +1,17 @@
-import { ArrowLeftRightIcon, LockIcon, LockOpenIcon, MailCheckIcon, MailXIcon, PencilIcon, PiggyBankIcon, PlusIcon, UserPlusIcon } from 'lucide-react';
+import { ArrowLeftRightIcon, LockIcon, LockOpenIcon, MailCheckIcon, MailXIcon, PencilIcon, PiggyBankIcon, PlusIcon, Trash2Icon, UserPlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { CapitalEntryForm, MoveCapitalForm, StatementBody } from '../components/capital.jsx';
 import { Info, MoneyLines } from '../components/entry.jsx';
+import { InvestorProfit } from '../components/investorprofit.jsx';
 import { PayProfitSheet } from '../components/profit.jsx';
+import { useRemove } from '../components/remove.jsx';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PromptDialog, Segmented, Select, Sheet, Stat, Tabs, cx } from '../components/ui.jsx';
 import { canAdd, isAdmin } from '../lib/access.js';
 import { closeShare, payShare, savePerson, setInvestorTerms, setShare } from '../lib/actions.js';
 import { GROUPS, INVESTOR_RATES } from '../lib/capital.js';
 import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
+import { INVESTOR_MAILS } from '../lib/mails.js';
 import { useOpenParams } from '../lib/hooks.js';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useChange } from '../lib/useChange.js';
@@ -49,7 +52,7 @@ function PersonForm({ person, onClose }) {
             <Select value={f.of} onChange={(e) => setF({ ...f, of: e.target.value })} options={[['', 'A new partner of his own'], ...c.partners().filter((p) => p.id !== person?.id).map((p) => [p.id, `Part of ${p.name}`])]} />
           </Field>
         )}
-        <Field label="E-mail" hint="Proof with the entry number is sent here: money in, money back, profit share, profit paid">
+        <Field label="E-mail" hint="They get an e-mail when money comes in or goes out, and when a commission, a profit or a profit share is paid">
           <Input type="email" inputMode="email" autoCapitalize="none" value={f.email || ''} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="name@gmail.com" />
         </Field>
         <Field label="Mobile (for WhatsApp)">
@@ -303,10 +306,11 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
   const group = c.groupOf(p);
   const [params] = useSearchParams();
   const outside = group === 'investor';
-  const [tab, setTab] = useState(params.get('m') && outside ? 'share' : 'account');
+  const [tab, setTab] = useState(params.get('m') && outside ? 'share' : group === 'company' ? 'account' : 'profit');
+  const del = useRemove('investors', { onDone: onClose });
   const [terms, setTerms] = useState(false);
   const t = c.termsAt(p, c.curPeriod());
-  const mails = (S.mails || []).filter((m) => m.kind === 'proof' && (m.who === id || c.withParts(id).includes(m.who)));
+  const mails = (S.mails || []).filter((m) => INVESTOR_MAILS.includes(m.kind) && (m.who === id || c.withParts(id).includes(m.who)));
   const shares = outside ? c.shareHistory(id) : [];
   const stock = c.fundedBy(id).flatMap((pb) => pb.lines.map((u) => ({ u: c.U(u), pb }))).filter((x) => x.u && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(x.u.status));
   return (
@@ -318,6 +322,11 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
       sub={`${GROUPS[group].one}${p.kind === 'partner' ? ` · ${c.splitAt(c.curPeriod())[p.id] ?? 0}% of the final profit` : outside && t ? ` · ${t.method === 'hand' ? 'share by hand' : `${t.pct}%`}, ${t.every === 'week' ? 'every week' : 'every month'}` : ''}`}
       footer={
         <>
+          {!(S.capital || []).some((x) => x.who === id) && !c.paidTo(id).length && (
+            <Button variant="ghost" icon={Trash2Icon} className="mr-auto text-neg" onClick={() => del.ask(id)}>
+              {del.word}
+            </Button>
+          )}
           {admin && (
             <Button variant="secondary" icon={PencilIcon} onClick={() => onEdit(p)}>
               Edit
@@ -336,7 +345,8 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
         </>
       }
     >
-      <Tabs value={tab} onChange={setTab} className="mb-4" items={[['account', 'Account'], ...(outside ? [['share', 'Profit share']] : []), ['mails', 'E-mails sent', mails.length]]} />
+      <Tabs value={tab} onChange={setTab} className="mb-4" items={[...(group === 'company' ? [] : [['profit', 'Profit']]), ['account', 'History'], ...(outside ? [['share', 'Share by month']] : []), ['mails', 'E-mails sent', mails.length]]} />
+      {tab === 'profit' && <InvestorProfit id={id} />}
       {tab === 'account' && <StatementBody who={id} />}
       {tab === 'share' && (
         <div className="grid gap-4">
@@ -372,6 +382,7 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
           <Empty text={p.email ? 'No e-mail was sent yet. The next entry sends one.' : 'No e-mail address is entered. Press Edit and add it; then every entry sends a proof.'} />
         ))}
       {terms && <TermsForm person={p} onClose={() => setTerms(false)} />}
+      {del.ui}
     </Modal>
   );
 }
@@ -444,7 +455,7 @@ function AllPeople() {
     <>
       <PageHeader
         title="Partners & investors"
-        sub="Who put how much money into the company, in separate groups"
+        sub="Who put how much money into the company, in separate groups. Only you see this page"
         actions={
           <>
             {admin && (
@@ -513,7 +524,7 @@ function AllPeople() {
               },
               { key: 'cap', label: 'Money put in now', num: true, mobile: 'amount', render: (r) => <b className={r.putIn < 0 ? 'text-neg' : ''}>{inr(r.putIn)}</b> },
               { key: 'cr', label: 'Profit written', num: true, render: (r) => inr(paidOut(r).credited - paidOut(r).debited) },
-              { key: 'pd', label: 'Profit paid', num: true, render: (r) => inr(paidOut(r).paid) },
+              { key: 'pd', label: 'Profit paid', num: true, render: (r) => inr(paidOut(r).paid + c.paidTo(r.ids).filter((x) => x.cat === 'Investor profit').reduce((a, x) => a + x.amount, 0)) },
               { key: 'b', label: 'Balance', num: true, render: (r) => inr(r.balance) },
               { key: 'm', label: 'E-mail', render: (r) => (r.p.email ? <span className="text-[12.5px]">{r.p.email}</span> : x.id === 'company' ? '' : <span className="text-[12.5px] text-muted">not entered</span>) },
             ]}

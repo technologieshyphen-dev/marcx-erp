@@ -77,8 +77,9 @@ test('create, update and delete reach the Drive files', async () => {
   // money records are voided, never deleted
   const del = await api.call('POST', '/sync', { ops: [{ op: 'delete', collection: 'expenses', id: 'EDRIVE' }] }, token);
   assert.equal(del.status, 403);
-  await api.call('PATCH', '/records/expenses/EDRIVE', { status: 'cancelled', cancelReason: 'test' }, token);
-  assert.equal(contentOf('expenses.json').find((e) => e.id === 'EDRIVE').status, 'cancelled');
+  // cancelling is deleting too: it needs the code and the copy in the Google Sheet (POST /remove), also for the owner
+  assert.equal((await api.call('PATCH', '/records/expenses/EDRIVE', { status: 'cancelled', cancelReason: 'test' }, token)).status, 403);
+  assert.equal(contentOf('expenses.json').find((e) => e.id === 'EDRIVE').status, undefined);
   // plain lists (leave days) can still be deleted
   await api.call('POST', '/records/leaves', { id: 'LVX', staff: 'S1', date: '2026-12-06', days: 1 }, token);
   assert.ok(contentOf('leaves.json').some((e) => e.id === 'LVX'));

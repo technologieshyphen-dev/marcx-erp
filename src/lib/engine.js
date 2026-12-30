@@ -15,7 +15,7 @@ import {
   periodsBetween,
   shiftPeriod,
 } from './periods.js';
-import { billName } from './series.js';
+import { billName, buyName } from './series.js';
 export function createEngine(e) {
   // "As on" a past day: stateOn() (asof.js) hands over the book as it stood then, and every date question asks for that day.
   let NOW = () => e.asOf || TODAY;
@@ -866,7 +866,7 @@ export function createEngine(e) {
       .forEach((e) =>
         t.push({
           lvl: 'warn',
-          t: `Paid but not received · ${e.id}`,
+          t: `Paid but not received · ${buyName(e)}`,
           d: `${l(e.contact).name} · paid ${inr(x(e))} · ${daysBetween(e.date, NOW())} days. Call the seller, or press “Goods received” if it came.`,
           go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })
@@ -898,7 +898,7 @@ export function createEngine(e) {
       .forEach((e) =>
         t.push({
           lvl: 'warn',
-          t: `Seller not paid ${inr(ne(e))} · ${e.id}`,
+          t: `Seller not paid ${inr(ne(e))} · ${buyName(e)}`,
           d: `${l(e.contact).name}, ${daysBetween(e.date, NOW())} days after purchase. Open the bill and press “Pay”.`,
           go: `/purchases?open=${encodeURIComponent(e.id)}`,
         })
@@ -1150,6 +1150,8 @@ export function createEngine(e) {
   let api = {
     RULES: t,
     pOf: n,
+    /** Salary advances of one person in a salary month. */
+    advancesIn: (id, period) => (e.advances || []).filter((x) => x.staff === id && x.status !== 'cancelled' && n(x) === period).sort((a, b) => a.date.localeCompare(b.date)),
     pDate: r,
     curPeriod: i,
     pRange: a,
@@ -1165,8 +1167,8 @@ export function createEngine(e) {
     skuOf: h,
     staffName: g,
     userName: _,
-    /** The number people know a bill by: MRC-386 for the bills that carry the sheet's number. */
-    billNo: (id) => billName(f(id) || { id }),
+    /** The number people know a bill by: MRC-386 (sale) or MX-442 (purchase) for the bills that carry the sheet's number. */
+    billNo: (id) => (f(id) ? billName(f(id)) : d(id) ? buyName(d(id)) : id || ''),
     live: v,
     docPaid: b,
     pbPaid: x,

@@ -3,7 +3,7 @@
 // sheet comes into the ERP, a price changed in the ERP goes into the sheet. When both changed, the owner chooses.
 //   "system" document → priceSheet: { id, link, at, base, conflicts, errors, error }   (base: what both sides had last time)
 import ExcelJS from 'exceljs';
-import { headKey, mergeSheet, ownColumn, priceTable, readPriceTable } from '../src/lib/prices.js';
+import { SELL_FIELDS, headKey, mergeSheet, ownColumn, priceTable, readPriceTable } from '../src/lib/prices.js';
 import { sheetRows } from '../src/lib/xlsx.js';
 
 const NAME = 'MARCX daily prices';
@@ -24,8 +24,8 @@ async function toExcel(rows) {
   rows.forEach((x) => ws.addRow(x));
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B3A6B' } };
-  [26, 12, 14, 26, 14, 12, 12, 15, 13, 15, 26, 13, 13].forEach((w, i) => (ws.getColumn(i + 1).width = w));
-  for (const i of [6, 7, 8, 9]) ws.getColumn(i).numFmt = '#,##0';
+  [26, 18, 14, 26, 14, 13, 13, 15, 15, 15, 26, 13, 13].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  rows[0].forEach((h, i) => SELL_FIELDS.includes(headKey(h)) && (ws.getColumn(i + 1).numFmt = '#,##0'));
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 async function fromExcel(buffer) {
@@ -101,13 +101,17 @@ async function sync(r, { choose = {}, force = false, by = 'Google Sheet' } = {})
         s.audit.unshift({ id: `L${Date.now().toString(36)}pg`, at: new Date().toISOString(), user: force ? by : 'System', action: 'Prices from the Google Sheet', ref: NAME, detail: `${m.fromSheet} changed${m.added ? ` · ${m.added} new items` : ''}` });
         return m;
       });
+    // a sheet that still has the columns of before (one retail price, buying rate) is written new once
+    const heads = (table.find((x) => x.some((c) => headKey(c) === 'sku')) || []).map(headKey);
+    if (SELL_FIELDS.some((k) => !heads.includes(k))) out.writeSheet = true;
     let seen = info.changed;
     if (out.writeSheet) {
       const { state: now } = await r.loadState();
       // a price both sides changed keeps the sheet's number there until the owner has chosen
       const wait = new Map(out.conflicts.map((c) => [`${c.sku.toUpperCase()}|${c.field}`, c.sheet]));
       const copy = structuredClone(now);
-      const book = rebuild(copy, table).map((x, i) => (i ? x.map((v, n) => wait.get(`${String(x[0]).toUpperCase()}|${{ 5: 'min', 6: 'max', 7: 'wholesale', 8: 'retail' }[n]}`) ?? v) : x));
+      const all = rebuild(copy, table);
+      const book = all.map((x, i) => (i ? x.map((v, n) => wait.get(`${String(x[0]).toUpperCase()}|${headKey(all[0][n])}`) ?? v) : x));
       const again = await r.storage.sheetInfo(p.id);
       // somebody typed in the sheet just now: the next sync does it
       if (again.changed === info.changed) seen = (await r.storage.writeSheet(p.id, await toExcel(book))).changed || again.changed;

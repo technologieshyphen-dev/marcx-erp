@@ -137,7 +137,9 @@ const kycMarks = (state) => (state.docs || []).filter((d) => d.status !== 'remov
 function onlyOwnPrice(out, user) {
   const shown = priceShown(user);
   if (shown === 'both') return out;
-  const hide = shown === 'wholesale' ? ['retail'] : shown === 'retail' ? ['wholesale'] : ['retail', 'wholesale'];
+  const R = ['retail', 'retailMin'];
+  const W = ['wholesale', 'wholesaleMin'];
+  const hide = shown === 'wholesale' ? R : shown === 'retail' ? W : [...R, ...W];
   if (Array.isArray(out.priceList)) out.priceList = out.priceList.map((r) => ({ ...strip(r, hide), ...(r.history ? { history: r.history.map((h) => strip(h, hide)) } : {}) }));
   // a line about a price change names both prices
   if (Array.isArray(out.audit)) out.audit = out.audit.filter((l) => !l.prices && !hide.some((k) => l[k]));

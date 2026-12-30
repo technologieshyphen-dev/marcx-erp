@@ -8,7 +8,7 @@ import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays } from '../src/lib/format.js';
 import { DATA_VERSION } from '../src/lib/migrate.js';
 import { setPoolOpening } from '../src/lib/money.js';
-import { PRICE_COLUMNS, applyImport, checkImport, dayPrice, priceTable, priceTemplate, readPriceTable, setPrice } from '../src/lib/prices.js';
+import { PRICE_COLUMNS, applyImport, checkImport, dayPrice, listPrice, mergeSheet, priceTable, priceTemplate, readPriceTable, setPrice } from '../src/lib/prices.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { brandCode, brandList, changeSkus, findBySku, planProblems, skuPlan, skuProblem, suggestSku } from '../src/lib/sku.js';
 import { BOTTOM_DEFAULT, bottomLabel, bottomPages } from '../src/nav.js';
@@ -89,33 +89,34 @@ test('13: colour and condition are fields of the piece, not of the SKU', () => {
 test('4.4: the template, the preview with every mistake, and nothing is saved before “Confirm import”', () => {
   const s = book();
   const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
-  setPrice(s, { item: ac, min: 24000, max: 26000, wholesale: 28000, retail: 31000 }, 'Hawas');
-  assert.deepEqual(PRICE_COLUMNS, ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price', 'Active (Yes/No)', 'Notes']);
+  setPrice(s, { item: ac, retailMin: 30000, retail: 31000, wholesale: 33000, min: 24000, max: 26000 }, 'Hawas');
+  assert.deepEqual(PRICE_COLUMNS, ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Retail min', 'Retail max', 'Wholesale min', 'Wholesale max', 'Active (Yes/No)', 'Notes']);
   const template = priceTemplate(brandList());
-  assert.deepEqual([template[0].rows[0], template[0].rows.length], [PRICE_COLUMNS, 2], 'the columns and one example');
+  assert.deepEqual([template.map((x) => x.name), template[0].rows[2], template[0].rows.length], [['Prices', 'SKU guide'], PRICE_COLUMNS, 4], 'two lines of explanation, the columns and one example');
   assert.deepEqual(readPriceTable(template[0].rows), [], 'the example is never imported');
   const row = (o) => PRICE_COLUMNS.map((h) => o[h] ?? '');
   const file = [
-    PRICE_COLUMNS,
-    row({ SKU: 'dai-ac-1.5t-3s', 'Retail price': '32,000' }),
-    row({ SKU: 'SNY-TV-65-S25M2', Category: 'TV', Brand: 'Sony', 'Model / spec': '65 inch S25M2', 'Wholesale price': 90000, 'Retail price': 99000 }),
-    row({ Category: 'TV', Brand: 'Sony', 'Model / spec': '55 inch S25M2', 'Retail price': 5 }),
-    row({ SKU: 'tv sony', Category: 'TV', Brand: 'Sony', 'Model / spec': '50 inch', 'Retail price': 5 }),
-    row({ SKU: 'SNY-TV-65-S25M2', 'Retail price': 1 }),
-    row({ SKU: 'VOL-AC-1T-3S', Category: 'AC', Brand: 'Voltas', 'Model / spec': '1 ton 3 star', 'Retail price': 'ask' }),
-    row({ SKU: 'BLU-AC-1T-3S', Category: 'AC', Brand: 'Blue Star', 'Model / spec': '1 ton 3 star', 'Wholesale price': 20000, 'Retail price': 19000 }),
+    ...template[0].rows,
+    row({ SKU: 'dai-ac-1.5t-3s', 'Retail min': '30,500', 'Retail max': '32,000' }),
+    row({ SKU: 'SNY-TV-65-S25M2', Category: 'Television', Brand: 'Sony', 'Model / spec': '65 inch S25M2', 'Retail max': 90000, 'Wholesale min': 95000, 'Wholesale max': 99000 }),
+    row({ Category: 'TV', Brand: 'Sony', 'Model / spec': '55 inch S25M2', 'Retail max': 5 }),
+    row({ SKU: 'tv sony', Category: 'TV', Brand: 'Sony', 'Model / spec': '50 inch', 'Retail max': 5 }),
+    row({ SKU: 'SNY-TV-65-S25M2', 'Retail max': 1 }),
+    row({ SKU: 'VOL-AC-1T-3S', Category: 'AC', Brand: 'Voltas', 'Model / spec': '1 ton 3 star', 'Retail max': 'ask' }),
+    row({ SKU: 'BLU-AC-1T-3S', Category: 'AC', Brand: 'Blue Star', 'Model / spec': '1 ton 3 star', 'Wholesale min': 20000, 'Wholesale max': 19000 }),
+    row({ SKU: 'LLY-AC-1T-3S', Category: 'Air conditioner', Brand: 'Lloyd', 'Model / spec': '1 ton 3 star', 'Retail max': 25000, Notes: 'Example row – delete' }),
   ];
   const at = JSON.stringify(s);
   const plan = checkImport(s, readPriceTable(file));
   assert.equal(JSON.stringify(s), at, 'the preview changes nothing');
-  assert.deepEqual(plan.added.map((x) => x.sku), ['SNY-TV-65-S25M2']);
-  assert.deepEqual(plan.changed.map((x) => [x.sku, x.changes.map((c) => [c.label, c.was, c.now])]), [['DAI-AC-1.5T-3S', [['Retail price', 31000, 32000]]]]);
-  assert.deepEqual(plan.errors.map((x) => x.row), [4, 5, 6, 7, 8]);
-  for (const [i, re] of [/missing.*SNY-TV-55-S25M2/, /capital letters/, /twice/, /not a number/, /lower than the wholesale/].entries()) assert.match(plan.errors[i].text, re);
+  assert.deepEqual(plan.added.map((x) => [x.sku, x.prices.retailMin, x.prices.retail, x.prices.wholesale]), [['SNY-TV-65-S25M2', 90000, 90000, 99000]], 'wholesale above retail is no mistake, one price is min and max');
+  assert.deepEqual(plan.changed.map((x) => [x.sku, x.changes.map((c) => [c.label, c.was, c.now])]), [['DAI-AC-1.5T-3S', [['Retail min', 30000, 30500], ['Retail max', 31000, 32000]]]]);
+  assert.deepEqual(plan.errors.map((x) => x.row), [7, 8, 9, 10, 11, 12], 'the numbers of the rows in Excel');
+  for (const [i, re] of [/missing.*SNY-TV-55-S25M2/, /capital letters/, /twice/, /not a number/, /Wholesale min .* is more than Wholesale max/, /empty the note/].entries()) assert.match(plan.errors[i].text, re);
   const done = applyImport(s, plan, 'Hawas');
-  assert.deepEqual([done.updated, done.added, done.errors.length, s.items.length], [1, 1, 5, 2]);
+  assert.deepEqual([done.updated, done.added, done.errors.length, s.items.length], [1, 1, 6, 2]);
   const p = dayPrice(s, ac);
-  assert.deepEqual([p.min, p.max, p.wholesale, p.retail], [24000, 26000, 28000, 32000], 'empty cells do not wipe a price');
+  assert.deepEqual([p.retailMin, p.retail, p.wholesaleMin, p.wholesale, p.min, p.max], [30500, 32000, 33000, 33000, 24000, 26000], 'empty cells do not wipe a price, the buying rate stays');
   // "Download Excel": the same columns, stock in hand and updated on
   const list = priceTable(s);
   assert.deepEqual(list[0], [...PRICE_COLUMNS, 'Stock in hand', 'Updated on']);
@@ -123,11 +124,67 @@ test('4.4: the template, the preview with every mistake, and nothing is saved be
   assert.deepEqual(checkImport(s, readPriceTable(list)), { added: [], changed: [], same: 2, errors: [] }, 'the download can be imported as it is');
 });
 
+test('4.4: a file with new SKUs finds the items that still have their old code, and a file of before the ranges still works', () => {
+  const s = book();
+  const ids = [oldItem(s, 'acdaik1.5/5', 'AC', 'Daikin', '1.5 ton 5 star'), oldItem(s, 'macneo', 'Laptop', 'Apple', 'MacBook Neo'), oldItem(s, 'iph17/256', 'iPhone', 'Apple', 'iPhone 17 256GB')];
+  const row = (o) => PRICE_COLUMNS.map((h) => o[h] ?? '');
+  const rows = [PRICE_COLUMNS, row({ SKU: 'DAI-AC-1.5T-5S', 'Retail min': 35500, 'Retail max': 36500 }), row({ SKU: 'APL-MAC-NEO', Category: 'MacBook', Brand: 'Apple', 'Model / spec': 'MacBook Neo', 'Retail max': 60000 }), row({ SKU: 'APL-IPH-17-256', 'Wholesale max': 70000 })];
+  const plan = checkImport(s, readPriceTable(rows));
+  assert.deepEqual([plan.added.length, plan.errors.length, plan.changed.map((x) => x.item)], [0, 0, ids]);
+  applyImport(s, plan, 'Hawas');
+  assert.deepEqual([s.items.length, dayPrice(s, ids[0]).retailMin, dayPrice(s, ids[1]).retail], [3, 35500, 60000], 'no second item');
+  assert.equal(skuPlan(s).length, 3, 'the SKUs themselves wait for the owner');
+  changeSkus(s, skuPlan(s).map((x) => ({ id: x.id, sku: x.next })));
+  assert.equal(dayPrice(s, ids[1]).sku, 'APL-MAC-NEO', 'the prices go with the item');
+  // the columns of this morning: one retail price, one wholesale price
+  const old = [['SKU', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price'], ['APL-IPH-17-256', '', '', 71000, 68000]];
+  assert.deepEqual(applyImport(s, checkImport(s, readPriceTable(old)), 'Hawas').errors, []);
+  assert.deepEqual(['retailMin', 'retail', 'wholesaleMin', 'wholesale'].map((k) => dayPrice(s, ids[2])[k]), [68000, 68000, 71000, 71000]);
+  // the variant of the template repeats the end of the SKU: it is not written into the name
+  const one = checkImport(s, readPriceTable([PRICE_COLUMNS, ['DAI-AC-2T-5S', 'Air conditioner', 'Daikin', '2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4, 'Yes', '']]));
+  applyImport(s, one, 'Hawas');
+  assert.deepEqual([one.added[0].name, s.items.at(-1).model, priceTable(s).find((r) => r[0] === 'DAI-AC-2T-5S').slice(3, 9)], ['Daikin 2 ton 5 star inverter', '2 ton 5 star inverter', ['2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4]]);
+});
+
+test('4.4: a Google Sheet with the columns of before is read once more and then gets the new columns', () => {
+  const s = book();
+  const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
+  s.priceList.push({ id: `PL-${ac}`, item: ac, sku: 'DAI-AC-1.5T-3S', name: 'Daikin', team: '', staff: '', cond: '', min: 20000, max: 21000, wholesale: 28000, retail: 26000, from: TODAY, by: 'Hawas', notes: '' });
+  const sheet = [['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price', 'Active (Yes/No)', 'Notes'], ['DAI-AC-1.5T-3S', 'AC', 'Daikin', '1.5 ton', '3 star', 20000, 21000, 28000, 26500, 'Yes', '']];
+  const m = mergeSheet(s, readPriceTable(sheet), { 'DAI-AC-1.5T-3S': [20000, 21000, 28000, 26000, true, ''] });
+  assert.deepEqual([m.fromSheet, m.conflicts.length, m.errors], [1, 0, []]);
+  const p = dayPrice(s, ac);
+  assert.deepEqual([p.retailMin, p.retail, p.wholesaleMin, p.wholesale, p.min, p.max], [26500, 26500, 28000, 28000, 20000, 21000]);
+  assert.deepEqual(priceTable(s)[1].slice(5, 9), [26500, 26500, 28000, 28000]);
+});
+
+test('4.9: a sale begins with the upper price; staff may go down to the lower one, below it needs an approval', () => {
+  const s = book();
+  const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 5 star' });
+  setPrice(s, { item: ac, retailMin: 35500, retail: 36500, wholesale: 40000 }, 'Hawas');
+  s.staff.push({ id: 'ST1', name: 'Asha', history: [], joined: TODAY });
+  s.users.push({ id: 'U1', name: 'Asha', username: 'asha', role: 'staff', staffId: 'ST1', active: true });
+  buy(s, ['K1', 'K2', 'K3', 'K4'].map((serial) => ({ item: ac, serial, cond: 'Used', price: 30000 })));
+  const unit = (n) => s.units.find((u) => u.serial === `K${n}`);
+  assert.deepEqual((({ price, low, kind }) => [price, low, kind])(listPrice(s, unit(1))), [36500, 35500, 'retail']);
+  assert.deepEqual((({ price, low, kind }) => [price, low, kind])(listPrice(s, unit(1), { admin: true })), [40000, 40000, 'wholesale'], 'the owner: wholesale, also when it is higher');
+  const sale = (n, price, by, more = {}) => A.createSale(s, { date: TODAY, tax: 'bos', buyer: { name: 'Buyer', phone: '9847022222', type: 'customer' }, lines: [{ unit: unit(n).id, price }], useAdvance: false, ...more }, by);
+  const log = () => s.audit.filter((l) => l.action === 'Price changed on a sale');
+  sale(1, 36500, 'U1');
+  assert.equal(log().length, 0);
+  sale(2, 36000, 'U1');
+  assert.match(log()[0].detail, /list ₹35,500 – ₹36,500 → sold for ₹36,000/, 'inside the range, and written down');
+  assert.throws(() => sale(3, 35000, 'U1'), /price of the list is ₹35,500 – ₹36,500/);
+  assert.throws(() => sale(3, 37000, 'U1'), /price of the list/);
+  sale(4, 38000, 'USR1', { byAdmin: true });
+  assert.match(log()[0].detail, /list ₹40,000 → sold for ₹38,000/);
+});
+
 test('4.8: each login gets only the price the owner chose, on the server too', () => {
   const s = book();
   const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
-  setPrice(s, { item: ac, min: 1000, max: 24111, wholesale: 28123, retail: 31456 }, 'Hawas', '2026-12-27T08:00:00Z');
-  setPrice(s, { item: ac, wholesale: 28124, retail: 31457 }, 'Hawas', '2026-12-28T08:00:00Z');
+  setPrice(s, { item: ac, min: 1000, max: 24111, wholesaleMin: 28123, wholesale: 28123, retailMin: 31456, retail: 31456 }, 'Hawas', '2026-12-27T08:00:00Z');
+  setPrice(s, { item: ac, wholesaleMin: 28123, wholesale: 28124, retailMin: 31456, retail: 31457 }, 'Hawas', '2026-12-28T08:00:00Z');
   s.staff.push({ id: 'ST1', name: 'Asha', history: [], joined: TODAY });
   const u = (shown) => ({ id: 'U1', name: 'Asha', role: 'staff', staffId: 'ST1', active: true, ...(shown ? { priceShown: shown } : {}) });
   assert.deepEqual([priceShown(u()), priceShown(u('wholesale')), priceShown(u('both'))], ['retail', 'wholesale', 'both']);

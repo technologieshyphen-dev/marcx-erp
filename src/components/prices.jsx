@@ -3,28 +3,58 @@ import { ExternalLinkIcon, FileSpreadsheetIcon, HistoryIcon, LinkIcon, RefreshCw
 import { useEffect, useRef, useState } from 'react';
 import { CATEGORIES, categoryOf } from '../lib/catalog.js';
 import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
-import { PRICE_LABELS, addPricedItem, priceDays, setActive, setPrice } from '../lib/prices.js';
+import { BUY_FIELDS, PRICE_FIELDS, PRICE_LABELS, addPricedItem, priceDays, rangeText, setActive, setPrice } from '../lib/prices.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 import { SkuField, skuState } from './sku.jsx';
 import { Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, Toggle, cx } from './ui.jsx';
 
-const FIELDS = ['min', 'max', 'wholesale', 'retail'];
 export const APPLE = ['iPhone', 'iPad', 'MacBook', 'Watch'];
-export const rateText = (r) => (r?.max > 0 ? (r.min > 0 && r.min !== r.max ? `${inr(r.min)} – ${inr(r.max)}` : inr(r.max)) : '');
+/** The buying rate. */
+export const rateText = (r) => rangeText(r?.min, r?.max);
 
+/** Retail and wholesale beside each other, from – up to. The buying rate is only for the purchase bill, so it stays closed. */
 function PriceFields({ f, set, first }) {
-  const low = +f.wholesale > 0 && +f.retail > 0 && +f.wholesale > +f.retail;
+  const [buy, setBuy] = useState(BUY_FIELDS.some((k) => +f[k] > 0));
+  // One price: min and max are the same number. Typing in one box fills the other too, until that one is typed by hand.
+  const typed = useRef(new Set());
+  const type = (k, v) => {
+    const other = { retailMin: 'retail', retail: 'retailMin', wholesaleMin: 'wholesale', wholesale: 'wholesaleMin' }[k];
+    typed.current.add(k);
+    set({ [k]: v, ...(other && !typed.current.has(other) && f[other] === f[k] ? { [other]: v } : {}) });
+  };
+  const box = (k, label, focus) => (
+    <Field key={k} label={label}>
+      <Input type="number" inputMode="decimal" min="0" autoFocus={focus} aria-label={`${PRICE_LABELS[k]} ₹`} value={f[k]} onChange={(e) => type(k, e.target.value)} className="!text-[16px]" />
+    </Field>
+  );
+  const wrong = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale'], ['min', 'max']].filter(([a, b]) => +f[a] > 0 && +f[b] > 0 && +f[a] > +f[b]);
   return (
     <>
-      <div className="grid grid-cols-2 gap-3">
-        {FIELDS.map((k, i) => (
-          <Field key={k} label={`${PRICE_LABELS[k]} ₹`}>
-            <Input type="number" inputMode="decimal" min="0" autoFocus={i === 0 && first} value={f[k]} onChange={(e) => set({ [k]: e.target.value })} className="!text-[16px]" />
-          </Field>
+      <div className="grid gap-3">
+        {[['Retail', 'retailMin', 'retail'], ['Wholesale', 'wholesaleMin', 'wholesale']].map(([name, low, high], i) => (
+          <fieldset key={name} className="rounded-2xl border border-line bg-surface2/50 p-3">
+            <legend className="px-1 text-[13px] font-bold">{name} ₹</legend>
+            <div className="grid grid-cols-2 gap-3">
+              {box(low, 'Min', i === 0 && first)}
+              {box(high, 'Max')}
+            </div>
+          </fieldset>
         ))}
       </div>
-      {low && <Callout tone="warn">The wholesale price is higher than the retail price. Check both.</Callout>}
+      <Hint>One price only? Type it once, min and max get the same number.</Hint>
+      {wrong.length > 0 && <Callout tone="warn">{wrong.map(([a, b]) => `${PRICE_LABELS[a]} is more than ${PRICE_LABELS[b]}`).join('. ')}.</Callout>}
+      {buy ? (
+        <div className="grid grid-cols-2 gap-3">
+          {box('min', 'Buying rate from ₹')}
+          {box('max', 'Buying rate up to ₹')}
+          <Hint className="col-span-2">Only for the purchase bill: more than “up to” is marked as “Bought for more”.</Hint>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setBuy(true)} className="min-h-10 justify-self-start text-[13px] font-semibold text-brand">
+          + Buying rate for the purchase bill
+        </button>
+      )}
     </>
   );
 }
@@ -33,14 +63,14 @@ function PriceFields({ f, set, first }) {
 export function PriceForm({ row, onClose, onNext }) {
   const { S, act, user } = useStore();
   const rec = (S.priceList || []).find((r) => r.id === row.rec?.id) || row.rec;
-  const [f, setF] = useState(() => ({ ...Object.fromEntries(FIELDS.map((k) => [k, row[k] ? String(row[k]) : ''])), note: rec?.notes || '', active: !row.item.off }));
+  const [f, setF] = useState(() => ({ ...Object.fromEntries(PRICE_FIELDS.map((k) => [k, row[k] ? String(row[k]) : ''])), note: rec?.notes || '', active: !row.item.off }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const [past, setPast] = useState(false);
   const save = (next) => {
-    const t = Object.fromEntries(FIELDS.map((k) => [k, f[k]]));
-    const words = FIELDS.filter((k) => (+f[k] || 0) !== (row[k] || 0)).map((k) => `${PRICE_LABELS[k]} ${row[k] ? inr(row[k]) : 'none'} → ${+f[k] ? inr(+f[k]) : 'none'}`);
+    const t = Object.fromEntries(PRICE_FIELDS.map((k) => [k, f[k]]));
+    const words = PRICE_FIELDS.filter((k) => (+f[k] || 0) !== (row[k] || 0)).map((k) => `${PRICE_LABELS[k]} ${row[k] ? inr(row[k]) : 'none'} → ${+f[k] ? inr(+f[k]) : 'none'}`);
     if (f.active === !!row.item.off) words.push(f.active ? 'active again' : 'not active any more');
-    const priced = rec || FIELDS.some((k) => +f[k] > 0);
+    const priced = rec || PRICE_FIELDS.some((k) => +f[k] > 0);
     const ok = act(
       (s) => {
         if (f.active === !!row.item.off) setActive(s, { item: row.id, active: f.active });
@@ -53,6 +83,7 @@ export function PriceForm({ row, onClose, onNext }) {
     if (ok) (next ? onNext : onClose)();
   };
   const days = priceDays(rec);
+  const bought = days.some((d) => d.max > 0);
   return (
     <Sheet
       open
@@ -92,7 +123,7 @@ export function PriceForm({ row, onClose, onNext }) {
                 <table className="w-full min-w-[420px] text-[12.5px]">
                   <thead>
                     <tr className="bg-surface2 text-left text-muted">
-                      {['Date', 'Buying rate', 'Wholesale', 'Retail', 'By'].map((h) => (
+                      {['Date', 'Retail', 'Wholesale', ...(bought ? ['Buying rate'] : []), 'By'].map((h) => (
                         <th key={h} className="px-2.5 py-2 font-semibold">
                           {h}
                         </th>
@@ -103,9 +134,9 @@ export function PriceForm({ row, onClose, onNext }) {
                     {days.map((d, i) => (
                       <tr key={i} className="border-t border-line">
                         <td className="whitespace-nowrap px-2.5 py-2">{fmtDate(d.from)}</td>
-                        <td className="num whitespace-nowrap px-2.5 py-2">{rateText(d) || '—'}</td>
-                        <td className="num px-2.5 py-2">{d.wholesale ? inr(d.wholesale) : '—'}</td>
-                        <td className="num px-2.5 py-2">{d.retail ? inr(d.retail) : '—'}</td>
+                        <td className="num whitespace-nowrap px-2.5 py-2">{rangeText(d.retailMin, d.retail) || '—'}</td>
+                        <td className="num whitespace-nowrap px-2.5 py-2">{rangeText(d.wholesaleMin, d.wholesale) || '—'}</td>
+                        {bought && <td className="num whitespace-nowrap px-2.5 py-2">{rateText(d) || '—'}</td>}
                         <td className="px-2.5 py-2">{d.by}</td>
                       </tr>
                     ))}
@@ -133,7 +164,7 @@ const fromText = (S, text) => {
 export function NewItemForm({ start = '', onClose, onDone }) {
   const { S, act, user } = useStore();
   const owner = user.role === 'owner';
-  const [f, setF] = useState(() => ({ cat: 'AC', brand: '', sku: '', min: '', max: '', wholesale: '', retail: '', ...fromText(S, start) }));
+  const [f, setF] = useState(() => ({ cat: 'AC', brand: '', sku: '', ...Object.fromEntries(PRICE_FIELDS.map((k) => [k, ''])), ...fromText(S, start) }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const { sku, twin, ok: skuOk } = skuState(S, f);
   const save = () => {
@@ -195,7 +226,6 @@ export function NewItemForm({ start = '', onClose, onDone }) {
   );
 }
 
-const FIELD_SHORT = { min: 'Buying min', max: 'Buying max', wholesale: 'Wholesale', retail: 'Retail' };
 /** Both sides changed the same price: the owner takes one of the two. */
 function ConflictSheet({ list, onClose, onSave, busy }) {
   const [pick, setPick] = useState({});
@@ -227,7 +257,7 @@ function ConflictSheet({ list, onClose, onSave, busy }) {
           </Button>
         </div>
         {list.map((c) => (
-          <Field key={key(c)} label={`${c.name}, ${FIELD_SHORT[c.field]}`}>
+          <Field key={key(c)} label={`${c.name}, ${PRICE_LABELS[c.field]}`}>
             <Segmented value={pick[key(c)] || ''} onChange={(v) => setPick({ ...pick, [key(c)]: v })} options={[['sheet', `Sheet ${inr(c.sheet)}`], ['erp', `ERP ${inr(c.erp)}`]]} />
           </Field>
         ))}
@@ -301,7 +331,7 @@ export function PriceSheetCard() {
       )}
       {info?.conflicts?.length > 0 && (
         <Callout tone="warn" title={`${info.conflicts.length} price${info.conflicts.length === 1 ? ' was' : 's were'} changed on both sides`} action={<Button size="sm" onClick={() => setOpen(true)}>Choose</Button>}>
-          {info.conflicts.slice(0, 3).map((c) => `${c.sku} ${FIELD_SHORT[c.field].toLowerCase()}: sheet ${inr(c.sheet)}, ERP ${inr(c.erp)}`).join('. ')}
+          {info.conflicts.slice(0, 3).map((c) => `${c.sku} ${PRICE_LABELS[c.field].toLowerCase()}: sheet ${inr(c.sheet)}, ERP ${inr(c.erp)}`).join('. ')}
           {info.conflicts.length > 3 ? ' …' : ''}
         </Callout>
       )}

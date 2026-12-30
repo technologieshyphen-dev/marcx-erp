@@ -74,7 +74,7 @@ import {
   setLineHold,
   shipSale,
 } from '../lib/actions.js';
-import { listPrice, offList } from '../lib/prices.js';
+import { listPrice, offList, rangeText } from '../lib/prices.js';
 import { groupBySku, wordsIn } from '../lib/stocklist.js';
 import { SkuLine } from '../components/skupicker.jsx';
 import { ReadWithAi } from '../components/ai.jsx';
@@ -100,6 +100,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let [ai, setAi] = useState({});
   let ownPrice = priceShown(user) || 'retail';
   let listOf = (unit) => listPrice(a, unit, { admin, team: user.team, shown: ownPrice });
+  /** The price stands: not an admin, and the list has one price, not from – up to. */
+  let locked = (unit) => !admin && !asking && listOf(unit).price > 0 && listOf(unit).low >= listOf(unit).price;
   /** null = the price of today's list; '' = there is none, type it. */
   let startPrice = (id) => (listOf(c.U(id)).price > 0 ? null : '');
   let [l, u] = useState(() => {
@@ -216,7 +218,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     if (!l.buyer.use && !String(l.buyer.name || '').trim()) return toast('Type the name of the buyer', 'neg');
     if (floorReason.trim().length < 4) return toast('Write the reason for the lower price', 'neg');
     let ok = act(
-      (t) => requestChange(t, { action: mustAsk ? 'saleBelowList' : 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: mustAsk ? others.map((x) => `${x.name} (${x.serial}): retail ${inr(x.list)}, asked ${inr(x.price)}`).join(' · ') : `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
+      (t) => requestChange(t, { action: mustAsk ? 'saleBelowList' : 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: mustAsk ? others.map((x) => `${x.name} (${x.serial}): ${x.kind} ${rangeText(x.low, x.list)}, asked ${inr(x.price)}`).join(' · ') : `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
       { action: mustAsk ? 'Asked approval: another price than the list' : 'Asked approval: sale below minimum price', detail: `${l.buyer.name} · ${inr(total)}` },
       'Sent to Hawas / Rifan — the bill is made when they approve'
     );
@@ -277,8 +279,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {e.cond}
                         {e.noSerial ? ' · serial number missing' : ''}
                         {costs && ` · cost ${inr(c.unitCost(e))}`}
-                        {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${inr(listOf(e).wholesale)}`}</b>}
-                        {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${inr(listOf(e).retail)}`}</b>}
+                        {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${rangeText(listOf(e).wholesaleMin, listOf(e).wholesale)}`}</b>}
+                        {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${rangeText(listOf(e).retailMin, listOf(e).retail)}`}</b>}
                         {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
                         {' · '}
                         {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
@@ -298,7 +300,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                       type="number"
                       inputMode="decimal"
                       aria-label={`Price of ${c.uname(e)}`}
-                      readOnly={!admin && !asking && listOf(e).price > 0}
+                      readOnly={locked(e)}
                       autoFocus={l.picked[e.id] === ''}
                       value={shown(e.id)}
                       onChange={(t) =>
@@ -311,7 +313,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         }))
                       }
                       placeholder={onTop ? 'Price before GST ₹' : 'Sell price ₹'}
-                      className={cx('h-10 !py-0', !admin && !asking && listOf(e).price > 0 && 'bg-surface2', low.some((x) => x.unit === e.id) && '!border-neg')}
+                      className={cx('h-10 !py-0', locked(e) && 'bg-surface2', low.some((x) => x.unit === e.id) && '!border-neg')}
                     />
                     <PriceNote list={listOf(e)} admin={admin} own={others.find((x) => x.unit === e.id)} asking={asking} onList={() => u((n) => ({ ...n, picked: { ...n.picked, [e.id]: null } }))} />
                    </span>
@@ -471,7 +473,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           </ul>
           {!admin && g.some((x) => listOf(c.U(x.unit)).price > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : `The price is the ${ownPrice === 'wholesale' ? 'wholesale' : 'retail'} price of today’s list.`}
+              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : `The price is the ${ownPrice === 'wholesale' ? 'wholesale' : 'retail'} price of today’s list.${g.some((x) => !locked(c.U(x.unit)) && listOf(c.U(x.unit)).price > 0) ? ' Between min and max you may choose, less needs an approval.' : ''}`}
               <Button size="sm" variant="ghost" onClick={() => (setAsking(!asking), asking && u((n) => ({ ...n, picked: Object.fromEntries(Object.keys(n.picked).map((id) => [id, startPrice(id)])) })))}>
                 {asking ? 'Back to the list price' : 'Ask for a lower price'}
               </Button>
@@ -590,18 +592,21 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
 /** Under the price of an item: where it comes from, and what the list says beside it. */
 function PriceNote({ list, admin, own, asking, onList }) {
   if (!(list.price > 0)) return <span className="text-[11.5px] text-warn">No price in the list. Type it</span>;
+  const retail = rangeText(list.retailMin, list.retail);
+  const whole = rangeText(list.wholesaleMin, list.wholesale);
+  const [name, mine, other] = list.kind === 'wholesale' ? ['Wholesale', whole, retail && ` · retail ${retail}`] : ['Retail', retail, whole && ` · wholesale ${whole}`];
   if (own)
     return (
       <span className="text-[11.5px] text-warn">
-        List {inr(own.list)}{admin && list.retail > 0 && list.retail !== own.list ? ` · retail ${inr(list.retail)}` : ''}{' '}
+        {name} {mine}
+        {admin && other}{' '}
         <button type="button" className="font-semibold text-brand underline" onClick={onList}>
           Use the list
         </button>
       </span>
     );
-  const kind = list.kind === 'wholesale' ? 'Wholesale' : 'Retail';
-  const beside = list.kind === 'wholesale' ? (list.retail > 0 ? ` · retail ${inr(list.retail)}` : '') : list.wholesale > 0 ? ` · wholesale ${inr(list.wholesale)}` : '';
-  return <span className="text-[11.5px] text-muted">{admin ? (list.wholesale > 0 ? `${kind}${beside}` : 'Retail, no wholesale price') : `${kind} price${asking ? '' : ', fixed'}${beside}`}</span>;
+  const fixed = !admin && !asking && list.low >= list.price;
+  return <span className="text-[11.5px] text-muted">{list.low < list.price ? `${name} ${mine}` : `${name}${admin ? '' : ' price'}${fixed ? ', fixed' : ''}`}{other || (admin && list.kind === 'retail' ? ', no wholesale price' : '')}</span>;
 }
 /** Big switch at the top of every sale: GST bill or Normal bill. */
 function BillSwitch({ value, onChange, taxOnly }) {

@@ -28,7 +28,7 @@ export function StartRealCard() {
   if (mode !== 'server' || user?.role !== 'owner' || S.settings.startedOn || !trial.length) return null;
   const carry = [
     ['items', 'Items & SKU', S.items.length],
-    ['priceList', 'Price ranges', S.priceList.length],
+    ['priceList', 'Prices', S.priceList.length],
     ['contacts', 'Contacts', S.contacts.length],
     ['staff', 'Staff and salaries', S.staff.filter((s) => !s.office).length],
   ].filter(([, , n]) => n > 0);
@@ -121,7 +121,7 @@ export function StartList() {
     ['Staff and December salaries', 'Staff profiles, then December 2026 once from the Excel sheet', (S.salarySheets || []).length > 0 || (S.salPay || []).length > 0, '/payroll'],
     ['Logins for partners and staff', 'Each person with their own role', active > 1, '/users'],
     ['Items & SKU', 'What you buy and sell. Excel import works too', S.items.length > 0, '/items'],
-    ['Price ranges', 'Up to what price each team may buy', S.priceList.length > 0, '/prices'],
+    ['Prices', 'Retail and wholesale, from – up to. Download the template on the Prices page', S.priceList.length > 0, '/prices'],
     ['Stock you have today', 'Enter it as purchases, with serial or IMEI', S.purchases.length > 0, '/purchases?new=1'],
     ...(mode === 'server' ? [['E-mail codes at sign-in', 'A second lock for owner, admin and CA', !!(health?.mail && s.twoStep), '/settings#security']] : []),
   ];

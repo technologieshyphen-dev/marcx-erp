@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { isAdmin, priceShown, seesRange } from '../src/lib/access.js';
 import { rangeFor, teamForStaff } from '../src/lib/actions.js';
 import { ENTRIES } from '../src/lib/live.js';
-import { offList } from '../src/lib/prices.js';
+import { offList, rangeText } from '../src/lib/prices.js';
 import { findBySku, skuProblem } from '../src/lib/sku.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { diffState } from '../src/sync/diff.js';
@@ -418,7 +418,7 @@ export class Repo {
     for (const o of docsToCheck) {
       const lines = (o.record.lines || []).filter((l) => !quoted.has(`${l.unit}|${+(l.base ?? l.price)}`));
       const [bad] = offList(book, lines, { team: user.team, shown: priceShown(user) });
-      if (bad) throw httpError(403, `${bad.serial}: the price of the list is ₹${bad.list}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
+      if (bad) throw httpError(403, `${bad.serial}: the price of the list is ${rangeText(bad.low, bad.list)}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
     }
   }
 

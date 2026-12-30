@@ -1,10 +1,13 @@
 # Update 6, second part (30 December 2026): SKU format, Excel prices, one Money now, bottom menu
 
 ## Part 4 · Prices
-- Prices page, owner only: **Download template** (SKU, Category, Brand, Model / spec, Variant, Buy min, Buy max, Wholesale price, Retail price, Active, Notes; one example row that is never imported; a guide and the brand codes), **Import**, **Download Excel** (same columns, stock in hand, updated on).
-- Import shows a preview first: new SKUs, old → new prices, mistakes (SKU missing, wrong format, twice in the file, not a number, retail lower than wholesale). Nothing is saved before **Confirm import**. Found by SKU (old codes too), never doubled, an empty cell changes nothing.
-- Users: **Price shown** = Retail only (default) / Wholesale only / Both. The other price does not leave the server for that login. A sale starts from the price shown. Only the owner changes it; it is in the audit log.
-- The linked Google Sheet uses the same columns.
+- Each item has a **retail price from – up to** and a **wholesale price from – up to**, beside each other; one price = the same number twice. Nothing compares retail with wholesale. Stored as `retailMin`, `retail`, `wholesaleMin`, `wholesale`; a line of before has one price, read as from = up to.
+- Prices page, owner only: **Download template** (the owner's own file: SKU, Category, Brand, Model / spec, Variant, Retail min, Retail max, Wholesale min, Wholesale max, Active, Notes; an example that is never imported; yellow cells; “SKU guide”), **Import**, **Download Excel** (same columns, stock in hand, updated on). No buying rate in the files.
+- Import shows a preview first: new SKUs, old → new prices, mistakes (SKU missing, wrong format, twice in the file, not a number, min more than max). Nothing is saved before **Confirm import**. Found by SKU, never doubled, an empty cell changes nothing. A new SKU in the file finds the item that still has its old code.
+- The buying rate is kept for the purchase bill only (“+ Buying rate for the purchase bill” in the form of an item).
+- Users: **Price shown** = Retail only (default) / Wholesale only / Both. The other price does not leave the server for that login. Only the owner changes it; it is in the audit log.
+- Sale: the upper price fills. A login that is not an admin may sell between from and up to; below (or above) it needs an approval. With one price it is locked. Every price that is not the filled one is in the audit log.
+- The linked Google Sheet uses the same columns; a sheet with the columns of before is read once more and then written new.
 
 ## Part 12 · Investors
 - No percent and no calculation. The page shows: total put in, total taken out, in the business now.

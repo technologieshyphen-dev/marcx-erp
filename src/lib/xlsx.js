@@ -43,7 +43,37 @@ export function tableRows(table) {
 
 const safeSheet = (s) => String(s || 'Sheet').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
 
-/** sheets: [{ name, rows: [[header…], [values…], …] }] */
+/**
+ * A sheet that people fill in: `style` = { heads, titles, notes, grey: rows by number, fill: { from, to, cols } (yellow),
+ * numbers: columns, lists: [[column, words]] (drop-down), widths }. The rows above the first head stay in view.
+ */
+function paint(ws, { heads = [], titles = [], notes = [], grey = [], fill, numbers = [], lists = [], widths = [] }) {
+  const line = { style: 'thin', color: { argb: 'FFD0D0D0' } };
+  const border = { top: line, left: line, bottom: line, right: line };
+  const solid = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+  const letter = (n) => ws.getColumn(n).letter;
+  ws.eachRow((row, n) => {
+    const head = heads.includes(n);
+    if (titles.includes(n)) row.font = { bold: true, size: 12, color: { argb: 'FF1F3A5F' } };
+    else if (notes.includes(n)) row.font = { size: 9, color: { argb: 'FF595959' } };
+    else
+      row.eachCell((c) => {
+        c.border = border;
+        if (head) Object.assign(c, { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: solid('FF1F3A5F'), alignment: { horizontal: 'center', vertical: 'middle', wrapText: true } });
+        else if (grey.includes(n)) c.font = { italic: true, color: { argb: 'FF7F7F7F' } };
+      });
+  });
+  if (fill) for (let r = fill.from; r <= fill.to; r++) for (let c = 1; c <= fill.cols; c++) Object.assign(ws.getCell(r, c), { fill: solid('FFFFF7D6'), border });
+  widths.forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  const [first, last] = [heads[0] + 1, fill?.to || ws.rowCount];
+  for (const c of numbers) {
+    for (let r = first; r <= last; r++) ws.getCell(r, c).numFmt = '#,##0';
+    ws.dataValidations.add(`${letter(c)}${first}:${letter(c)}${last}`, { type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, errorTitle: 'Price', error: 'Only numbers' });
+  }
+  for (const [c, words] of lists) ws.dataValidations.add(`${letter(c)}${first}:${letter(c)}${last}`, { type: 'list', formulae: [`"${words.join(',')}"`], allowBlank: true });
+}
+
+/** sheets: [{ name, rows: [[header…], [values…], …], style }] */
 export async function downloadXlsx(fileName, sheets) {
   const ExcelJS = await loadExcel();
   const wb = new ExcelJS.Workbook();
@@ -54,8 +84,12 @@ export async function downloadXlsx(fileName, sheets) {
     let name = safeSheet(sh.name);
     for (let i = 2; used.has(name); i++) name = safeSheet(`${sh.name} ${i}`);
     used.add(name);
-    const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+    const ws = wb.addWorksheet(name, { views: [sh.style && !sh.style.fill ? {} : { state: 'frozen', xSplit: sh.style ? 1 : 0, ySplit: sh.style?.heads[0] || 1 }] });
     (sh.rows || []).forEach((r) => ws.addRow(r));
+    if (sh.style) {
+      paint(ws, sh.style);
+      continue;
+    }
     const head = ws.getRow(1);
     head.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };

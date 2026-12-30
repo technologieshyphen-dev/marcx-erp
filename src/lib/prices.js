@@ -1,18 +1,28 @@
-// The one daily price list. Every item (SKU) has one line: buying rate from–to, wholesale price, retail price.
+// The one daily price list. Every item (SKU) has one line: retail price from–to and wholesale price from–to.
+//   · "retail" and "wholesale" are the upper price, "retailMin" and "wholesaleMin" the lower one; one price = both the same
+//   · which of the two is higher is the owner's business, nothing here compares them
+//   · the buying rate (min, max) is kept beside them, only for the purchase bill
 //   · the owner changes it (Prices page, Excel or the linked Google Sheet), everybody else only reads it
 //   · each login gets the price Hawas chose for it (Users & roles, "Price shown"): retail, wholesale or both
 //   · the purchase bill compares the agreed price with it, a sale takes its price from it
 import { addItem } from './actions.js';
 import { CATEGORIES, categoryNamed, categoryOf } from './catalog.js';
-import { TODAY, indiaDate } from './format.js';
-import { brandOf, findBySku, findItem, kindOfCode, makeSku, skuProblem, suggestSku } from './sku.js';
+import { TODAY, indiaDate, inr } from './format.js';
+import { BRAND_CODES, SKU_KINDS, brandOf, findBySku, findItem, kindOfCode, makeSku, modelName, skuProblem, suggestSku } from './sku.js';
 
 const assert = (ok, msg) => {
   if (!ok) throw new Error(msg);
 };
 const byId = (list, id) => (list || []).find((r) => r.id === id);
-export const PRICE_FIELDS = ['min', 'max', 'wholesale', 'retail'];
-export const PRICE_LABELS = { min: 'Buying rate from', max: 'Buying rate up to', wholesale: 'Wholesale price', retail: 'Retail price' };
+/** What an item is sold for: the columns of the Prices page, of Excel and of the Google Sheet. */
+export const SELL_FIELDS = ['retailMin', 'retail', 'wholesaleMin', 'wholesale'];
+export const BUY_FIELDS = ['min', 'max'];
+export const PRICE_FIELDS = [...SELL_FIELDS, ...BUY_FIELDS];
+export const PRICE_LABELS = { retailMin: 'Retail min', retail: 'Retail max', wholesaleMin: 'Wholesale min', wholesale: 'Wholesale max', min: 'Buying rate from', max: 'Buying rate up to' };
+/** [lower, upper] of one kind of price. */
+const PAIRS = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale'], ['min', 'max']];
+/** "₹35,500 – ₹36,500", one price "₹40,000", nothing entered "". */
+export const rangeText = (low, high) => (+high > 0 ? (+low > 0 && +low !== +high ? `${inr(low)} – ${inr(high)}` : inr(high)) : '');
 /** Changed days that are kept on each line. Every single change is in the audit log and in the backups as well. */
 export const KEEP_DAYS = 200;
 
@@ -24,7 +34,7 @@ const special = (r) => !!(r.team || r.staff || r.cond);
 /** The line of an item in the daily list, or null. */
 export const dayPrice = (e, item) => (e.priceList || []).find((r) => r.item === item && live(r) && !special(r)) || null;
 
-/** All prices of an item for one person: { min, max, wholesale, retail, rec }. 0 = not entered. */
+/** All prices of an item for one person: { min, max, retailMin, retail, wholesaleMin, wholesale, rec }. 0 = not entered. */
 export function pricesFor(e, { item, cond = '', team = '', staffId = '' }) {
   const rows = (e.priceList || []).filter((r) => r.item === item && live(r));
   const pick = (list) => list.find((r) => r.cond && r.cond === cond) || list.find((r) => !r.cond);
@@ -32,14 +42,9 @@ export function pricesFor(e, { item, cond = '', team = '', staffId = '' }) {
   const own = (staffId && pick(rows.filter((r) => r.staff === staffId))) || (team && pick(rows.filter((r) => !r.staff && r.team === team))) || null;
   const buy = own && +own.max > 0 ? own : base && +base.max > 0 ? base : null;
   const sell = rows.filter((r) => special(r) && !r.staff && +r.retail > 0 && (!r.cond || r.cond === cond));
-  return {
-    min: +buy?.min || 0,
-    max: +buy?.max || 0,
-    buy,
-    wholesale: +base?.wholesale || 0,
-    retail: +base?.retail || +(sell.find((r) => r.team === team) || sell[0])?.retail || 0,
-    rec: base,
-  };
+  const p = priceOf(base);
+  const old = priceOf(sell.find((r) => r.team === team) || sell[0]);
+  return { ...p, ...(p.retail ? {} : { retail: old.retail, retailMin: old.retailMin }), min: +buy?.min || 0, max: +buy?.max || 0, buy, rec: base };
 }
 
 const clean = (v) => {
@@ -47,8 +52,22 @@ const clean = (v) => {
   assert(n >= 0, 'A price cannot be below zero');
   return n;
 };
-const priceOf = (r) => Object.fromEntries(PRICE_FIELDS.map((k) => [k, +r?.[k] || 0]));
-export const samePrices = (a, b) => PRICE_FIELDS.every((k) => (+a?.[k] || 0) === (+b?.[k] || 0));
+/** The six prices of a line. A line of before the ranges has one retail and one wholesale price: from and up to are the same. */
+function priceOf(r) {
+  const p = Object.fromEntries(PRICE_FIELDS.map((k) => [k, +r?.[k] || 0]));
+  return { ...p, retailMin: p.retailMin || p.retail, wholesaleMin: p.wholesaleMin || p.wholesale };
+}
+export const samePrices = (a, b) => ((x, y) => PRICE_FIELDS.every((k) => x[k] === y[k]))(priceOf(a), priceOf(b));
+/** Only one of a pair is entered: it is the price, from and up to. From above up to is a mistake. */
+function pairs(p, name = '') {
+  const now = { ...p };
+  for (const [low, high] of PAIRS) {
+    if (now[low] && !now[high]) now[high] = now[low];
+    if (now[high] && !now[low] && high !== 'max') now[low] = now[high];
+    assert(now[low] <= now[high], `${name}${PRICE_LABELS[low]} ${inr(now[low])} is more than ${PRICE_LABELS[high]} ${inr(now[high])}`);
+  }
+  return now;
+}
 
 /** Saves the prices of one item. Fields that are not given stay as they are. → { id, changed, was, now } */
 export function setPrice(e, { item, note, ...t }, by = '', at = new Date().toISOString()) {
@@ -56,9 +75,7 @@ export function setPrice(e, { item, note, ...t }, by = '', at = new Date().toISO
   assert(it, 'Pick the item (SKU) first');
   const old = dayPrice(e, item);
   const was = priceOf(old);
-  const now = Object.fromEntries(PRICE_FIELDS.map((k) => [k, t[k] === undefined ? was[k] : clean(t[k])]));
-  if (now.min && !now.max) now.max = now.min;
-  assert(!now.max || now.min <= now.max, `${it.sku}: “from” cannot be more than “up to”`);
+  const now = pairs(Object.fromEntries(PRICE_FIELDS.map((k) => [k, t[k] === undefined ? was[k] : clean(t[k])])), `${it.sku}: `);
   const text = note === undefined ? old?.notes || '' : String(note || '').trim();
   if (old && samePrices(was, now) && text === (old.notes || '')) return { id: old.id, changed: false, was, now };
   assert(old || PRICE_FIELDS.some((k) => now[k]), 'Enter at least one price');
@@ -102,11 +119,11 @@ export function priceRows(e) {
 }
 
 /** The price of an item day by day, newest first. */
-export const priceDays = (rec) => (rec ? [{ ...priceOf(rec), from: rec.from, by: rec.by, at: rec.updatedAt }, ...[...(rec.history || [])].reverse()] : []);
+export const priceDays = (rec) => (rec ? [{ ...priceOf(rec), from: rec.from, by: rec.by, at: rec.updatedAt }, ...[...(rec.history || [])].reverse().map((h) => ({ ...h, ...priceOf(h) }))] : []);
 
 // ---- Excel and Google Sheet ---------------------------------------------------------------------------------------------
 /** The columns of the template, of the download and of the Google Sheet. The last two are only for reading. */
-export const PRICE_COLUMNS = ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price', 'Active (Yes/No)', 'Notes'];
+export const PRICE_COLUMNS = ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Retail min', 'Retail max', 'Wholesale min', 'Wholesale max', 'Active (Yes/No)', 'Notes'];
 const READ_ONLY = ['Stock in hand', 'Updated on'];
 const HEAD = [
   ['sku', /^(sku|short ?code|code|item code)$/],
@@ -116,16 +133,24 @@ const HEAD = [
   ['variant', /^variant$/],
   ['min', /^(min|buying ?min|buy ?min|buy from|buying rate ?min|buying rate from|from)$/],
   ['max', /^(max|buying ?max|buy ?max|buy up ?to|buying rate ?max|buying rate up to|up to)$/],
-  ['wholesale', /^(wholesale|wholesale ?price|whole ?sale( selling)? ?price|dealer ?price)$/],
-  ['retail', /^(retail|retail ?price|retail selling price|selling ?price)$/],
+  ['retailMin', /^retail( price)? ?(min|from)$/],
+  ['retail', /^retail( price)? ?(max|up ?to)$/],
+  ['wholesaleMin', /^whole ?sale( price)? ?(min|from)$/],
+  ['wholesale', /^whole ?sale( price)? ?(max|up ?to)$/],
+  // files of before the ranges have one price
+  ['wholesaleOne', /^(wholesale|wholesale ?price|whole ?sale( selling)? ?price|dealer ?price)$/],
+  ['retailOne', /^(retail|retail ?price|retail selling price|selling ?price)$/],
   ['active', /^active( ?yes ?\/ ?no)?$/],
   ['notes', /^(notes?|remarks?)$/],
 ];
 export const headKey = (h) => HEAD.find(([, re]) => re.test(String(h || '').trim().toLowerCase().replace(/[₹()]/g, ' ').replace(/\s+/g, ' ').trim()))?.[0] || '';
 /** A column this app writes itself, now or before. Every other column of a Google Sheet belongs to the owner. */
 export const ownColumn = (h) => !!headKey(h) || /^(stock in hand|updated on|by)$/i.test(String(h || '').trim());
-const isExample = (r) => /^example\b/i.test(String(r.notes ?? '').trim());
-/** Table with a header row → rows { row, sku, cat, brand, model, variant, min, max, wholesale, retail, active, notes }. A column that is missing stays undefined. */
+const EXAMPLE = { sku: 'DAI-AC-1.5T-5S', retailMin: 35500, retail: 36500, wholesaleMin: 40000, wholesale: 40000 };
+/** The grey line of the template, as it was. Somebody who wrote real prices over it and left the note is asked, not ignored. */
+const isExample = (r) => noteIsExample(r) && (/^example, delete/i.test(String(r.notes).trim()) || (r.sku === EXAMPLE.sku && SELL_FIELDS.every((k) => +r[k] === EXAMPLE[k])));
+const noteIsExample = (r) => /^example\b/i.test(String(r.notes ?? '').trim());
+/** Table with a header row (lines of explanation may stand above it) → rows { row, sku, cat, brand, model, variant, retailMin, retail, wholesaleMin, wholesale, active, notes }. A column that is missing stays undefined. */
 export function readPriceTable(table) {
   const at = (table || []).findIndex((r) => (r || []).some((c) => headKey(c) === 'sku'));
   assert(at >= 0, 'The file has no column “SKU”. Press “Download template” and use the same columns');
@@ -134,6 +159,7 @@ export function readPriceTable(table) {
   return table
     .slice(at + 1)
     .map((r, i) => ({ row: at + i + 2, ...Object.fromEntries(keys.map((k, n) => [k, r?.[n]]).filter(([k]) => k)) }))
+    .map(({ retailOne: r1, wholesaleOne: w1, ...r }) => ({ ...(r1 === undefined ? {} : { retailMin: r1, retail: r1 }), ...(w1 === undefined ? {} : { wholesaleMin: w1, wholesale: w1 }), ...r }))
     .map((r) => ({ ...r, sku: text(r.sku), cat: text(r.cat), brand: text(r.brand), model: text(r.model), variant: text(r.variant) }))
     .filter((r) => (r.sku || r.brand || r.model || PRICE_FIELDS.some((k) => text(r[k]))) && !isExample(r));
 }
@@ -150,7 +176,7 @@ const cell = (v, label) => {
   assert(/^-?\d+(\.\d+)?$/.test(t), `${label} “${v}” is not a number`);
   return clean(t);
 };
-const COLUMN = { min: 'Buy min', max: 'Buy max', wholesale: 'Wholesale price', retail: 'Retail price' };
+const COLUMN = { ...PRICE_LABELS, min: 'Buy min', max: 'Buy max' };
 
 /**
  * The preview of an import. Changes nothing.
@@ -162,6 +188,7 @@ export function checkImport(e, rows) {
   const seen = new Map();
   for (const r of rows) {
     try {
+      assert(!noteIsExample(r), `The note says “${String(r.notes).trim()}”. Is this a real line? Then empty the note`);
       const guess = { cat: categoryNamed(r.cat)?.key, brand: r.brand, model: r.model, variant: r.variant };
       if (!r.sku) {
         const s = guess.cat && r.brand && r.model ? suggestSku(guess, own) : null;
@@ -177,17 +204,14 @@ export function checkImport(e, rows) {
       const active = yesNo(r.active);
       const rec = found && dayPrice(e, found.id);
       const was = priceOf(rec);
-      const now = { ...was, ...prices };
-      if (now.min && !now.max) now.max = now.min;
-      assert(!now.max || now.min <= now.max, `Buy min ${now.min} is more than Buy max ${now.max}`);
-      assert(!now.wholesale || !now.retail || now.retail >= now.wholesale, `Retail price ${now.retail} is lower than the wholesale price ${now.wholesale}`);
+      const now = pairs({ ...was, ...prices });
       const notes = String(r.notes ?? '').trim();
       if (found) {
         const changes = PRICE_FIELDS.filter((k) => now[k] !== was[k]).map((k) => ({ label: COLUMN[k], was: was[k], now: now[k] }));
         if (active !== undefined && active === !!found.off) changes.push({ label: 'Active', was: found.off ? 'No' : 'Yes', now: active ? 'Yes' : 'No' });
         if (notes && notes !== (rec?.notes || '') && (rec || PRICE_FIELDS.some((k) => now[k]))) changes.push({ label: 'Notes', was: rec?.notes || '', now: notes });
         if (found.deleted) changes.push({ label: 'Deleted before', was: '', now: 'back in the list' });
-        if (changes.length) out.changed.push({ row: r.row, item: found.id, sku: found.sku, name: `${found.brand} ${found.model}`, changes, prices: now, active, notes });
+        if (changes.length) out.changed.push({ row: r.row, item: found.id, sku: found.sku, file: r.sku, name: `${found.brand} ${found.model}`, changes, prices: now, active, notes });
         else out.same++;
         continue;
       }
@@ -197,7 +221,7 @@ export function checkImport(e, rows) {
       assert(!bad, bad);
       assert(brand, 'This is a new SKU: fill the brand');
       assert(r.model, 'This is a new SKU: fill Model / spec');
-      out.added.push({ row: r.row, sku, cat, brand, model: r.model, variant: r.variant, name: `${brand} ${r.model}${r.variant ? ` ${r.variant}` : ''}`, prices: now, active, notes });
+      out.added.push({ row: r.row, sku, cat, brand, model: r.model, variant: r.variant, name: `${brand} ${modelName({ cat, brand, model: r.model, variant: r.variant }, sku, own)}`, prices: now, active, notes });
     } catch (err) {
       out.errors.push({ row: r.row, sku: r.sku, text: err.message });
     }
@@ -236,50 +260,84 @@ function itemOfRow(e, r) {
   return { id: addItem(e, { cat: cat.key, brand: r.brand, model: r.model, variant: r.variant, sku: r.sku || makeSku({ cat: cat.key, brand: r.brand, model: r.model, variant: r.variant }, own) }), isNew: true };
 }
 /**
- * The list as a table for Excel and the Google Sheet: every item, with or without stock.
+ * The list as a table for Excel and the Google Sheet: every item, with or without stock. No buying rate.
  * `shown`: 'both' | 'retail' | 'wholesale', the prices this person may see. `owner: false` leaves out what only the owner needs.
  */
 export function priceTable(e, { shown = 'both', owner = true, rows = priceRows(e) } = {}) {
   const head = [...PRICE_COLUMNS, ...READ_ONLY];
-  const drop = new Set([shown === 'retail' && 'Wholesale price', shown === 'wholesale' && 'Retail price', !owner && 'Active (Yes/No)'].filter(Boolean));
-  const cut = (r) => r.filter((_, i) => !drop.has(head[i]));
-  const split = (i) => (i.variant && i.model.toLowerCase().endsWith(i.variant.toLowerCase()) ? [i.model.slice(0, -i.variant.length).trim(), i.model.slice(-i.variant.length)] : [i.model, '']);
-  return [cut(head), ...rows.map((r) => cut([r.item.sku, categoryOf(r.item.cat).key, r.item.brand, ...split(r.item), r.min || '', r.max || '', r.wholesale || '', r.retail || '', r.item.off ? 'No' : 'Yes', r.rec?.notes || '', r.stock, r.rec?.from || '']))];
+  const drop = (h) => (shown === 'retail' && /^wholesale/i.test(h)) || (shown === 'wholesale' && /^retail/i.test(h)) || (!owner && /^active/i.test(h));
+  const cut = (r) => r.filter((_, i) => !drop(head[i]));
+  const split = (i) => (i.variant && i.model.toLowerCase().endsWith(i.variant.toLowerCase()) ? [i.model.slice(0, -i.variant.length).trim(), i.model.slice(-i.variant.length)] : [i.model, i.variant || '']);
+  return [cut(head), ...rows.map((r) => cut([r.item.sku, categoryOf(r.item.cat).label, r.item.brand, ...split(r.item), ...SELL_FIELDS.map((k) => r[k] || ''), r.item.off ? 'No' : 'Yes', r.rec?.notes || '', r.stock, r.rec?.from || '']))];
 }
-/** "Download template": the columns, one example (it is never imported) and a guide. → sheets for downloadXlsx */
+/**
+ * "Download template": the owner's own file (30 December 2026) with the brands of today: two lines of explanation, the columns,
+ * a grey example that is never imported, yellow cells to fill, and the "SKU guide". → sheets for downloadXlsx
+ */
 export function priceTemplate(brands) {
-  const kinds = CATEGORIES.map((c) => [c.key, c.label]);
+  const cats = ['iPhone', 'iPad', 'MacBook', 'Watch', 'Android', 'Laptop', 'TV', 'AC', 'Fridge', 'WM'].map(categoryOf);
+  const kinds = cats.map((c) => [SKU_KINDS[c.key].code, c.label, SKU_KINDS[c.key].pattern]);
+  const title = (t) => [t];
+  const usual = Object.keys(BRAND_CODES);
+  const place = (b) => (usual.includes(b.brand) ? usual.indexOf(b.brand) : 999);
+  const guide = [
+    title('SKU format: BRAND-CATEGORY-MODEL-VARIANT   (example APL-IPH-17-256)'),
+    ['Capital letters, numbers, dot and hyphen only. No spaces, no slash. Colour and condition are NOT in the SKU.'],
+    [],
+    title('Category codes'),
+    ['Code', 'Category', 'Pattern'],
+    ...kinds,
+    [],
+    title('Brand codes'),
+    ['Code', 'Brand'],
+    ...[...brands].sort((a, b) => place(a) - place(b)).map((b) => [b.code, b.brand]),
+    [],
+    title('Examples'),
+    ['SKU', 'Item'],
+    ['APL-IPH-17-256', 'iPhone 17 256GB'],
+    ['APL-IPH-16PM-512', 'iPhone 16 Pro Max 512GB'],
+    ['APL-MAC-AIR13-M4-16-512', 'MacBook Air 13 M4 16GB 512GB'],
+    ['APL-MAC-NEO', 'MacBook Neo'],
+    ['SAM-MOB-S25U-12-256', 'Samsung S25 Ultra 12/256'],
+    ['DEL-LAP-INSP15-I5-16-512', 'Dell Inspiron 15 i5 16/512'],
+    ['SNY-TV-65-S25M2', 'Sony 65 inch S25M2'],
+    ['DAI-AC-1.5T-5S', 'Daikin 1.5 ton 5 star'],
+    ['BLU-AC-2T-3S', 'Blue Star 2 ton 3 star'],
+    ['LGE-FRG-260L-DD', 'LG 260 L double door'],
+  ];
+  const rowsWith = (test) => guide.map((r, i) => (test(r, i) ? i + 1 : 0)).filter(Boolean);
   return [
-    { name: 'Prices', rows: [PRICE_COLUMNS, ['DAI-AC-1.5T-3S', 'AC', 'Daikin', '1.5 ton', '3 star', 24000, 26000, 28000, 31000, 'Yes', 'EXAMPLE, delete this row']] },
     {
-      name: 'Guide',
+      name: 'Prices',
       rows: [
-        ['Column', 'What to write'],
-        ['SKU', 'BRAND-CATEGORY-MODEL-VARIANT in capital letters, e.g. APL-IPH-17-256. An SKU that is in the ERP gets the new prices, an SKU that is not there becomes a new item'],
-        ['Category', kinds.map(([k]) => k).join(', ')],
-        ['Brand', 'Daikin, Sony, Apple …'],
-        ['Model / spec', '1.5 ton, 65 inch S25M2, iPhone 17 …'],
-        ['Variant', '3 star, 256GB … It can stay empty'],
-        ['Buy min, Buy max', 'The buying rate from – up to. Only numbers'],
-        ['Wholesale price', 'Selling price to dealers'],
-        ['Retail price', 'Selling price to customers. Not lower than the wholesale price'],
-        ['Active (Yes/No)', 'No: the item is not offered any more. Empty: it stays as it is'],
-        ['Notes', 'If you want'],
-        ['', ''],
-        ['Empty cells', 'An empty cell changes nothing. The old price stays'],
-        ['Then', 'Prices page → Import. You see everything first, and nothing is saved until you press Confirm import'],
+        ['MARCX prices – bulk add / update. Fill from row 5. Row 4 is an example (grey): replace or delete it before import.'],
+        ["Yellow cells = you fill. SKU format: see the 'SKU guide' tab. One price only? Put the same number in min and max. Same SKU again = prices updated, not a new item. Empty cell = old price kept. ₹, numbers only."],
+        PRICE_COLUMNS,
+        [EXAMPLE.sku, 'Air conditioner', 'Daikin', '1.5 ton 5 star inverter', '1.5T 5S', ...SELL_FIELDS.map((k) => EXAMPLE[k]), 'Yes', 'Example row – delete'],
       ],
+      style: {
+        heads: [3],
+        titles: [1],
+        notes: [2],
+        grey: [4],
+        fill: { from: 5, to: 504, cols: PRICE_COLUMNS.length },
+        numbers: [6, 7, 8, 9],
+        lists: [[2, cats.map((c) => c.label)], [10, ['Yes', 'No']]],
+        widths: [22, 16, 14, 26, 12, 12, 12, 14, 14, 14, 30],
+      },
     },
-    { name: 'SKU codes', rows: [['Brand', 'Code'], ...brands.map((b) => [b.brand, b.code])] },
+    { name: 'SKU guide', rows: guide, style: { heads: rowsWith((r) => r[0] === 'Code' || (r[0] === 'SKU' && r[1] === 'Item')), titles: rowsWith((r, i) => r.length === 1 && i !== 1), notes: [2], widths: [24, 44, 44] } },
   ];
 }
 
 /**
- * Puts the Google Sheet and the list here together. `base`: what both sides had after the last sync { SKU: [min, max, wholesale, retail, active, notes] }.
+ * Puts the Google Sheet and the list here together. `base`: what both sides had after the last sync { SKU: { retailMin, retail, …, active, notes } }.
  * A price changed on one side goes to the other side. Changed on both sides and different: the owner chooses (`choose`: { 'SKU|field': 'sheet' | 'erp' }).
  * Changes `e`. → { fromSheet, toSheet, added, conflicts, errors, base, writeSheet }
  */
-export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet') {
+export function mergeSheet(e, rows, was = null, choose = {}, by = 'Google Sheet') {
+  // a sheet of before the ranges: [min, max, wholesale, retail, active, notes]
+  const base = was && Object.fromEntries(Object.entries(was).map(([sku, v]) => [sku, Array.isArray(v) ? { min: v[0], max: v[1], wholesaleMin: v[2], wholesale: v[2], retailMin: v[3], retail: v[3], active: v[4], notes: v[5] } : v]));
   const key = (sku) => String(sku).trim().toUpperCase();
   const out = { fromSheet: 0, toSheet: 0, added: 0, conflicts: [], errors: [], base: {}, writeSheet: false };
   const listed = new Map();
@@ -289,8 +347,8 @@ export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet
     else listed.set(sku || `row ${r.row}`, r);
   }
   // somebody emptied the sheet or its price columns: that is a mistake, not a new price list
-  const priced = Object.entries(base || {}).filter(([, v]) => v.slice(0, 4).some(Boolean));
-  const gone = priced.filter(([sku]) => !PRICE_FIELDS.some((k) => +String(listed.get(sku)?.[k] ?? '').replace(/[₹,\s]/g, '') > 0));
+  const priced = Object.entries(base || {}).filter(([, v]) => SELL_FIELDS.some((k) => v[k]));
+  const gone = priced.filter(([sku]) => !SELL_FIELDS.some((k) => +String(listed.get(sku)?.[k] ?? '').replace(/[₹,\s]/g, '') > 0));
   assert(priced.length < 6 || gone.length <= priced.length / 2, `The sheet has no prices for ${gone.length} of ${priced.length} items. Nothing was changed here. Undo it in the sheet (Ctrl+Z), then sync again`);
 
   for (const [name, r] of listed) {
@@ -301,23 +359,25 @@ export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet
       const old = base?.[sku] || (it.codes || []).map((x) => base?.[key(x)]).find(Boolean);
       const here = priceOf(dayPrice(e, id));
       const take = {};
-      const next = [];
-      PRICE_FIELDS.forEach((k, i) => {
-        const there = r[k] === undefined ? here[k] : clean(r[k]);
-        const was = old ? old[i] : undefined;
-        if (there === here[k]) return next.push(there);
+      const next = {};
+      // one price in the sheet is from and up to
+      const line = pairs(Object.fromEntries(PRICE_FIELDS.map((k) => [k, r[k] === undefined ? 0 : clean(r[k])])));
+      PRICE_FIELDS.forEach((k) => {
+        const there = r[k] === undefined ? here[k] : line[k];
+        const was = old ? old[k] : undefined;
+        if (there === here[k]) return void (next[k] = there);
         const pick = choose[`${sku}|${k}`];
         if (pick === 'sheet' || (!pick && (here[k] === was || (was === undefined && !here[k])))) {
           take[k] = there;
-          return next.push(there);
+          return void (next[k] = there);
         }
         if (pick === 'erp' || there === was || (was === undefined && !there)) {
           out.toSheet++;
           out.writeSheet = true;
-          return next.push(here[k]);
+          return void (next[k] = here[k]);
         }
         out.conflicts.push({ sku: it.sku, name: `${it.brand} ${it.model}`, field: k, sheet: there, erp: here[k] });
-        return next.push(was ?? 0);
+        return void (next[k] = was ?? 0);
       });
       let changed = Object.keys(take).length > 0 && setPrice(e, { item: id, ...take }, by).changed;
       // Active and Notes: changed only in the sheet → taken; changed here → goes into the sheet
@@ -332,16 +392,16 @@ export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet
         ['active', yes, !it.off, (v) => setActive(e, { item: id, active: v })],
         ['notes', r.notes === undefined ? undefined : String(r.notes ?? '').trim(), rec?.notes || '', (v) => rec && setPrice(e, { item: id, note: v }, by)],
       ]) {
-        const was = old?.[k === 'active' ? 4 : 5];
-        if (there === undefined || there === now) next.push(now);
+        const was = old?.[k];
+        if (there === undefined || there === now) next[k] = now;
         else if (was !== undefined && was === now) {
           set(there);
           changed = true;
-          next.push(there);
+          next[k] = there;
         } else {
           out.toSheet++;
           out.writeSheet = true;
-          next.push(now);
+          next[k] = now;
         }
       }
       if (changed) out.fromSheet++;
@@ -360,7 +420,7 @@ export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet
   for (const r of priceRows(e)) {
     const sku = key(r.item.sku);
     if (out.base[sku] || listed.has(sku)) continue;
-    out.base[sku] = [...PRICE_FIELDS.map((k) => r[k]), !r.item.off, r.rec?.notes || ''];
+    out.base[sku] = { ...priceOf(r), active: !r.item.off, notes: r.rec?.notes || '' };
     out.toSheet++;
     out.writeSheet = true;
   }
@@ -371,19 +431,24 @@ export function mergeSheet(e, rows, base = null, choose = {}, by = 'Google Sheet
 /**
  * What the list says for a unit. The owner and the admins sell from the wholesale price; everybody else at the price
  * Hawas chose for the login (`shown`): retail, or wholesale. With both, the retail price counts.
+ * → { price, low, kind, … }: a sale begins with `price`, the upper one, and may go down to `low` without asking.
  */
 export function listPrice(e, unit, { admin = false, team = '', shown = 'retail' } = {}) {
   const p = pricesFor(e, { item: unit?.item, cond: unit?.cond, team });
   const kind = admin ? (p.wholesale ? 'wholesale' : 'retail') : shown === 'wholesale' ? 'wholesale' : 'retail';
-  return { price: p[kind], kind, wholesale: p.wholesale, retail: p.retail };
+  return { price: p[kind], low: p[`${kind}Min`], kind, wholesale: p.wholesale, wholesaleMin: p.wholesaleMin, retail: p.retail, retailMin: p.retailMin };
 }
-/** Lines of a sale whose price is not the one of the list: [{ unit, serial, name, list, price }] (prices as the buyer pays them). */
-export function offList(e, lines, who = {}) {
+/**
+ * Lines of a sale whose price is outside of the list: [{ unit, serial, name, list, low, price, kind }] (prices as the buyer pays them).
+ * `every`: each price that is not the one the list fills in, also between from and up to (for the audit log).
+ */
+export function offList(e, lines, who = {}, every = false) {
   return lines
     .map((l) => {
       const u = byId(e.units, l.unit);
-      const { price: list, kind } = u ? listPrice(e, u, who) : { price: 0 };
-      return list > 0 && +l.price > 0 && Math.abs(+l.price - list) >= 1.5 ? { unit: u.id, serial: u.serial, name: `${u.brand} ${u.model}`, list, kind, price: +l.price } : null;
+      const { price: list, low, kind } = u ? listPrice(e, u, who) : { price: 0 };
+      const price = +l.price;
+      return list > 0 && price > 0 && (price <= (every ? list : low) - 1.5 || price >= list + 1.5) ? { unit: u.id, serial: u.serial, name: `${u.brand} ${u.model}`, list, low, kind, price } : null;
     })
     .filter(Boolean);
 }

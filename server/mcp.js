@@ -441,7 +441,7 @@ const TOOLS = [
   {
     name: 'get_price_range',
     title: 'Price list',
-    description: 'Today’s prices of a model from the daily price list: buying rate (min – max) and the selling price this login may see (retail, wholesale or both).',
+    description: 'Today’s prices of a model from the daily price list: the selling price this login may see, from – up to (retail, wholesale or both), and the buying rate if there is one.',
     inputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model, brand or SKU, e.g. "Daikin 1 ton 3 star"' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } }, required: ['model'] },
     annotations: { readOnlyHint: true },
     allowed: (u) => can(u, 'prices'),
@@ -452,7 +452,7 @@ const TOOLS = [
       const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku} ${codesOf(S.items.find((i) => i.id === r.item)).join(' ')}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
       need(rows.length, `No price for "${model}"${condition ? ` (${condition})` : ''} in your list`);
       const team = (id) => teamsOf(S.settings).find((t) => t.id === id)?.name || id;
-      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(+r.max ? { min: r.min, max: r.max } : {}), ...(r.wholesale ? { wholesale: r.wholesale } : {}), ...(r.retail ? { retail: r.retail } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
+      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(+r.max ? { buying_rate_min: r.min, buying_rate_max: r.max } : {}), ...(r.retail ? { retail_min: r.retailMin || r.retail, retail_max: r.retail } : {}), ...(r.wholesale ? { wholesale_min: r.wholesaleMin || r.wholesale, wholesale_max: r.wholesale } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
     },
   },
   {

@@ -21,7 +21,7 @@ import { BrandCodesCard, SkuChangeCard, SkuField, skuState } from '../components
 import { CATEGORIES, brandCode, categoryOf } from '../lib/catalog.js';
 import { isNewSku } from '../lib/sku.js';
 import { inr } from '../lib/format.js';
-import { pricesFor } from '../lib/prices.js';
+import { pricesFor, rangeText } from '../lib/prices.js';
 import { textMatch } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useRemove } from '../components/remove.jsx';
@@ -217,8 +217,8 @@ export function ItemsPage() {
                   label: 'Retail today',
                   num: true,
                   render: (e) => {
-                    let v = pricesFor(S, { item: e.id }).retail;
-                    return v ? inr(v) : '—';
+                    let p = pricesFor(S, { item: e.id });
+                    return rangeText(p.retailMin, p.retail) || '—';
                   },
                 },
                 {

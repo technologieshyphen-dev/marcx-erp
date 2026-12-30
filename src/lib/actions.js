@@ -2,13 +2,13 @@ import { ADD_AREAS, DEFAULT_TEAMS, priceShown } from './access.js';
 import { CAPITAL_KINDS, GROUPS } from './capital.js';
 import { INCOME_CATS } from './constants.js';
 import { categoryOf } from './catalog.js';
-import { brandList, findBySku, findItem, skuProblem, suggestSku } from './sku.js';
+import { brandList, findBySku, findItem, skuProblem, suggestSku, modelName } from './sku.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { accountForMode, payVia } from './money.js';
 import { INVESTOR_CATS, PAID_TO_INVESTOR } from './mails.js';
-import { offList, pricesFor } from './prices.js';
+import { offList, pricesFor, rangeText } from './prices.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
 import { buyName, buySeries, saleSeries, takeBuyNo, takeSaleNo } from './series.js';
 const assert = (e, t) => {
@@ -119,9 +119,8 @@ export function addItem(e, t) {
   assert(!r, `SKU ${sku} is already used by ${r?.brand} ${r?.model}`);
   let i = categoryOf(t.cat);
   let variant = String(t.variant || '').trim();
-  let model = String(t.model).trim();
-  // the name of the item is one text ("1.5 ton 3 star"); the variant only remembers which end of it is the variant
-  if (variant && !model.toLowerCase().endsWith(variant.toLowerCase())) model = `${model} ${variant}`;
+  // the name of the item is one text ("1.5 ton 3 star"); the variant is remembered beside it, for the Excel file
+  let model = modelName(t, sku, own);
   let a = {
     sku,
     cat: i.key,
@@ -132,7 +131,7 @@ export function addItem(e, t) {
     buy: +t.buy || 0,
     sell: +t.sell || 0,
     legacy: !!(same && was.legacy),
-    ...(variant || was?.variant ? { variant } : {}),
+    ...(variant || was?.variant ? { variant: variant || (was.model === model ? was.variant : '') } : {}),
   };
   if (was) {
     if (!same) {
@@ -472,20 +471,20 @@ const checkListPrice = (e, t, lines, by) => {
   if (t.byAdmin || t.quote) return;
   let who = byId(e.users, by);
   let off = offList(e, lines, { team: who?.team, shown: priceShown(who) || 'retail' });
-  assert(!off.length, `${off.map((x) => `${x.serial}: the price of the list is ${inr(x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
+  assert(!off.length, `${off.map((x) => `${x.serial}: the price of the list is ${rangeText(x.low, x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
 };
 /** What was changed against the price list goes to the audit log, for the owner's sales too. */
 function logPrices(e, t, lines, ref, by) {
   let admin = !!t.byAdmin && !t.priceAsk;
   let user = byId(e.users, by)?.name || t.floorApprovedBy || '';
-  offList(e, lines, { admin, team: byId(e.users, by)?.team, shown: priceShown(byId(e.users, by)) || 'retail' }).forEach((x) =>
+  offList(e, lines, { admin, team: byId(e.users, by)?.team, shown: priceShown(byId(e.users, by)) || 'retail' }, true).forEach((x) =>
     (e.audit ||= []).unshift({
       id: newId('L'),
       at: new Date().toISOString(),
       user,
       action: 'Price changed on a sale',
       ref,
-      detail: `${x.name} (${x.serial}): list ${inr(x.list)} → sold for ${inr(x.price)}${t.priceAsk ? ` · asked by ${user}: ${t.priceAsk} · approved by ${t.floorApprovedBy || ''}` : ''}`,
+      detail: `${x.name} (${x.serial}): list ${rangeText(x.low, x.list)} → sold for ${inr(x.price)}${t.priceAsk ? ` · asked by ${user}: ${t.priceAsk} · approved by ${t.floorApprovedBy || ''}` : ''}`,
       ...(x.kind === 'wholesale' ? { wholesale: true } : { retail: true }), // shown only to logins that may see this price
     })
   );

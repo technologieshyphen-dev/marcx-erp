@@ -7,7 +7,7 @@ import { saveTeams } from '../lib/actions.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, readPriceTable } from '../lib/prices.js';
+import { PRICE_LABELS, SELL_FIELDS, applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, rangeText, readPriceTable } from '../lib/prices.js';
 import { brandList } from '../lib/sku.js';
 import { downloadXlsx, readTable } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
@@ -47,7 +47,7 @@ function TeamsSheet({ onClose }) {
 }
 
 const show = (v) => (typeof v === 'number' ? (v ? inr(v) : 'none') : v || 'empty');
-const PRICE_WORDS = [['min', 'Buy min'], ['max', 'Buy max'], ['wholesale', 'Wholesale'], ['retail', 'Retail']];
+const newPrices = (p) => [['Retail', p.retailMin, p.retail], ['Wholesale', p.wholesaleMin, p.wholesale]].filter((x) => x[2]).map(([w, a, b]) => `${w} ${rangeText(a, b)}`).join(' · ');
 /** What the file would change. Nothing is saved until "Confirm import". */
 function ImportPreview({ file, plan, onClose, onSave }) {
   const { added, changed, same, errors } = plan;
@@ -94,7 +94,10 @@ function ImportPreview({ file, plan, onClose, onSave }) {
               <li key={x.item} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
                 <span className="min-w-0">
                   <b className="block break-words font-mono">{x.sku}</b>
-                  <span className="text-[12.5px] text-muted">{x.name}</span>
+                  <span className="text-[12.5px] text-muted">
+                    {x.name}
+                    {x.file.toUpperCase() !== x.sku.toUpperCase() && ` · in the file: ${x.file}`}
+                  </span>
                 </span>
                 <span className="grid gap-0.5">
                   {x.changes.map((d) => (
@@ -113,13 +116,27 @@ function ImportPreview({ file, plan, onClose, onSave }) {
                   <b className="block break-words font-mono">{x.sku}</b>
                   <span className="text-[12.5px] text-muted">{x.name}</span>
                 </span>
-                <span className="num text-muted">{PRICE_WORDS.filter(([k]) => x.prices[k]).map(([k, w]) => `${w} ${inr(x.prices[k])}`).join(' · ') || 'no price yet'}</span>
+                <span className="num text-muted">{newPrices(x.prices) || 'no price yet'}</span>
               </li>
             ))}
           {!{ errors, changed, added }[tab].length && <li className="px-4 py-8 text-center text-muted">{tab === 'errors' ? 'No mistake in the file' : 'None'}</li>}
         </ul>
       </div>
     </Modal>
+  );
+}
+
+/** On the phone: retail and wholesale beside each other, from – up to. */
+function PhonePrices({ r, retail, whole }) {
+  return (
+    <span className="mt-1 grid grid-cols-2 gap-x-3 text-[13.5px]">
+      {[retail && ['Retail', r.retailMin, r.retail], whole && ['Wholesale', r.wholesaleMin, r.wholesale]].filter(Boolean).map(([name, low, high]) => (
+        <span key={name}>
+          <span className="block text-[11.5px] text-muted">{name}</span>
+          <b className="num text-ink">{rangeText(low, high) || '—'}</b>
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -143,6 +160,7 @@ export function PricesPage() {
   const all = every.filter((r) => !r.item.off);
   const idle = every.filter((r) => r.item.off);
   const none = all.filter((r) => !(retail ? r.retail : r.wholesale));
+  const bought = every.some((r) => r.max > 0); // no buying rate anywhere: no column for it
   const today = all.filter(pricedToday);
   const over = useMemo(() => (admin ? c.purchases().filter((p) => p.range?.over?.length) : []), [c, admin]);
   const list = (tab === 'none' ? none : tab === 'today' ? today : tab === 'off' && owner ? idle : all).filter((r) => (!cat || r.item.cat === cat) && textMatch(q, [r.item.sku, ...(r.item.codes || []), r.item.brand, r.item.model, r.rec?.notes]));
@@ -180,7 +198,7 @@ export function PricesPage() {
       <PageHeader
         title="Prices"
         ml="Vila"
-        sub={owner ? 'Every item with today’s prices. Search, tap the item, change, save.' : 'Today’s prices, set by Hawas. Buy inside the buying rate; more needs an approval.'}
+        sub={owner ? 'Every item with today’s prices. Search, tap the item, change, save.' : `Today’s prices, set by Hawas.${bought ? ' Buy inside the buying rate; more needs an approval.' : ''}`}
         actions={
           owner && (
             <>
@@ -248,13 +266,13 @@ export function PricesPage() {
               <DataTable
                 rows={list.slice(0, 400)}
                 onRow={owner ? open : undefined}
-                hide={[!whole && 'w', !retail && 'r'].filter(Boolean)}
+                hide={[...(whole ? [] : ['wholesaleMin', 'wholesale']), ...(retail ? [] : ['retailMin', 'retail']), !bought && 'b'].filter(Boolean)}
                 columns={[
                   { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px]">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
                   { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
-                  { key: 'b', label: 'Buying rate', num: true, mobile: 'sub', render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : <span className="text-muted">no buying rate</span>) },
-                  { key: 'w', label: 'Wholesale', num: true, ...(retail ? {} : { mobile: 'amount' }), render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
-                  { key: 'r', label: 'Retail', num: true, mobile: 'amount', render: (r) => (r.retail ? <b>{inr(r.retail)}</b> : '—') },
+                  ...SELL_FIELDS.map((k) => ({ key: k, label: PRICE_LABELS[k], num: true, mobile: 'none', className: k === 'wholesaleMin' && retail ? 'border-l border-line' : '', render: (r) => (r[k] ? <b className={k.endsWith('Min') ? 'font-medium' : ''}>{inr(r[k])}</b> : '—') })),
+                  { key: 'p', label: '', mobile: 'sub', className: 'md:hidden', render: (r) => <PhonePrices r={r} retail={retail} whole={whole} /> },
+                  { key: 'b', label: 'Buying rate', num: true, render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : '—') },
                   { key: 'u', label: 'Updated', render: (r) => (r.rec ? <span className="whitespace-nowrap text-[12px] text-muted">{r.rec.from === TODAY ? <b className="text-ok">today</b> : fmtDate(r.rec.from)} · {r.rec.by}</span> : <span className="text-[12px] text-muted">never</span>) },
                   ...(owner ? [{ key: 'e', label: '', render: (r) => <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10" icon={PencilIcon} aria-label={`Change the prices of ${r.item.sku}`} onClick={() => open(r)} /> }] : []),
                 ]}

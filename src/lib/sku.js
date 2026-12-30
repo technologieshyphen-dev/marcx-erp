@@ -72,7 +72,7 @@ export const SKU_KINDS = {
     },
   },
   iPad: {
-    code: 'IPD', shape: /^[A-Z0-9.]+(-[A-Z0-9.]+){1,3}$/, pattern: 'model + storage', example: 'APL-IPD-AIR11-M3-128',
+    code: 'IPD', shape: /^[A-Z0-9.]+(-[A-Z0-9.]+){1,3}$/, pattern: 'model + chip + storage', example: 'APL-IPD-AIR11-M3-128',
     make(t) {
       const m = memory(t.replace(/\bI\s?PAD\b/g, ' '));
       const chip = (m.rest.match(/\b[MA]\d{1,2}(\s*PRO)?\b/) || [''])[0];
@@ -210,6 +210,18 @@ export function skuProblem(sku, { cat, brand } = {}, own = {}) {
 }
 export const isNewSku = (sku) => !skuProblem(sku);
 
+/**
+ * The name of an item from "Model / spec" and "Variant": "1.5 ton" + "3 star" → "1.5 ton 3 star". A variant that only says
+ * the end of the SKU again ("1.5 ton 5 star inverter" + "1.5T 5S") is not written into the name.
+ */
+export function modelName({ cat, brand, model, variant }, sku, own = {}) {
+  const [m, v] = [clean(model), clean(variant)];
+  if (!v || m.toLowerCase().endsWith(v.toLowerCase())) return m;
+  const parts = up(sku).split('-');
+  const again = up(v).split(/[\s-]+/).every((w) => parts.includes(w)) && makeSku({ cat, brand, model: m }, own) === up(sku);
+  return again ? m : `${m} ${v}`;
+}
+
 const key = (s) => clean(s).toLowerCase();
 /** Every code of an item: the SKU of today and the old ones. */
 export const codesOf = (item) => [item?.sku, ...(item?.codes || [])].filter(Boolean);
@@ -226,7 +238,8 @@ export function findItem(items, t, own = {}) {
   if (hit) return hit;
   const want = clean(t.sku) || makeSku(t, own);
   if (!want) return (items || []).find((i) => !i.deleted && i.cat === t.cat && key(i.brand) === key(t.brand) && key(i.model) === key(t.model));
-  return (items || []).find((i) => !i.deleted && !isNewSku(i.sku) && makeSku(i, own) === want);
+  // the owner's own list counts before the SKU that the words of the item would give (macneo → APL-MAC-NEO)
+  return (items || []).find((i) => !i.deleted && !isNewSku(i.sku) && (OWNER_LIST[key(i.sku)] || makeSku(i, own)) === up(want));
 }
 
 /** The owner's own list for the change to the new format (30 December 2026). ?? = he gives the size. */

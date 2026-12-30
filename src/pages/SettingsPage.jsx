@@ -234,8 +234,7 @@ export function SettingsPage() {
                 hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown."
               />
               <Callout tone="info">
-                Issued bills are cancelled with a reason, never deleted. Other records can be deleted by an admin with
-                an e-mailed code and wait 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
+                Issued bills are cancelled with a reason, never deleted. Only Hawas can delete other records, with the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first, and the record waits 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
             </div>
           </Card>,

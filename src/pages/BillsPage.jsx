@@ -171,7 +171,7 @@ export function BillsPage() {
       {kyc && <AddDocSheet pb={kyc.id} kycOnly onClose={() => setKyc(null)} />}
       {adding && <AddDocSheet pb={adding.pb} unit={adding.id} onClose={() => setAdding(null)} />}
       <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted">
-        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Deleting a file needs Hawas or Rifan.
+        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Only Hawas can delete a file.
       </div>
     </>
   );

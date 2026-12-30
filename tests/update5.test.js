@@ -229,3 +229,52 @@ test('Part 0: a purchase above the rate is marked on the server when staff do no
   const mine = (await data('bala')).purchases.find((p) => p.id === all[0].id);
   assert.ok(!JSON.stringify(mine).includes('20777'), 'and the answer to staff does not name the rate');
 });
+
+test('Part 8: the SKU box: code first, then brand and model, the ones used last on top', async () => {
+  const { searchSkus, skuRows, recentSkus, wordsIn, groupBySku, daysText } = await import('../src/lib/stocklist.js');
+  const item = (i, sku, cat, brand, model) => ({ id: i, sku, cat, brand, model });
+  const S = {
+    items: [item('A', 'AcVOL1/3', 'AC', 'Voltas', '1 ton 3 star'), item('B', 'AcVOL1.5/3', 'AC', 'Voltas', '1.5 ton 3 star'), item('C', 'TV43', 'TV', 'Sony', '43 Bravia'), { ...item('D', 'OLD', 'TV', 'Sony', 'x'), deleted: true }],
+    units: [
+      { id: 'U1', item: 'A', cat: 'AC', cond: 'Used', status: 'in_stock', serial: 'S1' },
+      { id: 'U2', item: 'A', cat: 'AC', cond: 'Used', status: 'at_dealer', serial: 'S2' },
+      { id: 'U3', item: 'A', cat: 'AC', cond: 'New box', status: 'in_stock', serial: 'S3' },
+      { id: 'U4', item: 'C', cat: 'TV', cond: 'Used', status: 'sold', serial: 'S4' },
+    ],
+    purchases: [
+      { id: 'P1', date: '2026-12-01', enteredBy: 'x', lines: ['U1'] },
+      { id: 'P2', date: '2026-12-02', enteredBy: 'me', lines: ['U4'] },
+    ],
+    sales: [],
+  };
+  const rows = skuRows(S);
+  assert.deepEqual(rows.map((r) => [r.sku, r.stock, r.conds]), [['AcVOL1/3', 3, 'Used 2 · New box 1'], ['AcVOL1.5/3', 0, ''], ['TV43', 0, '']]);
+  assert.deepEqual(recentSkus(S, { id: 'me' }), ['C', 'A'], 'my own bills first');
+  const empty = searchSkus(rows, '', ['C']);
+  assert.deepEqual([empty.last.map((r) => r.id), empty.rows.map((r) => r.id)], [['C'], ['A', 'B']]);
+  const ids = (q) => searchSkus(rows, q).rows.map((r) => r.id);
+  assert.deepEqual(ids('voltas 1 ton'), ['A']);
+  assert.deepEqual(ids('vol13')[0], 'A', 'without the slash');
+  assert.deepEqual(ids('acvol'), ['A', 'B']);
+  assert.deepEqual(ids('bravia sony'), ['C']);
+  assert.deepEqual(ids('zzz'), []);
+  assert.ok(wordsIn('AC used', 'AcVOL1/3 Voltas 1 ton 3 star Used'));
+  const g = groupBySku(S, S.units.filter((u) => u.status !== 'sold'));
+  assert.deepEqual(g.map((x) => [x.sku, x.name, x.units.length]), [['AcVOL1/3', 'Voltas 1 ton 3 star', 3]]);
+  assert.deepEqual([daysText([1]), daysText([4, 12]), daysText([])], ['1 day', '4–12 days', '']);
+});
+
+test('Part 8: an item in an open quotation is “Reserved” for everybody, without the name of the buyer', async () => {
+  const { createEngine } = await import('../src/lib/engine.js');
+  const s = structuredClone(book);
+  A.createProforma(s, { date: TODAY, tax: 'bos', buyer: { name: BUYERS[1], phone: '9847000012', type: 'dealer' }, lines: [{ unit: id.unit.p6, price: PAST.asked }], byAdmin: true }, s.users[0].id);
+  const unit = s.units.find((u) => u.id === id.unit.p6);
+  assert.equal(createEngine(s).quoted(unit), true);
+  for (const uid of LIMITED) {
+    const v = redactFor(s, s.users.find((u) => u.id === uid));
+    assert.equal(createEngine(v).quoted(v.units.find((u) => u.id === unit.id)), true, uid);
+    assert.deepEqual(found(JSON.stringify({ ...v, contacts: [] }), [PAST.asked, ...BUYERS]), [], uid);
+  }
+  Object.assign(s.proformas[0], { status: 'cancelled' });
+  assert.equal(createEngine(s).quoted(unit), false);
+});

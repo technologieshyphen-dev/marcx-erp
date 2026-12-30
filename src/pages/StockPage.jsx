@@ -1,51 +1,20 @@
-import {
-  BoxesIcon,
-  MapPinIcon,
-  DownloadIcon,
-  LaptopIcon,
-  PackageCheckIcon,
-  PlusIcon,
-  ReceiptIcon,
-  RefrigeratorIcon,
-  SendIcon,
-  SmartphoneIcon,
-  SnowflakeIcon,
-  TruckIcon,
-  TvIcon,
-  Undo2Icon,
-  WashingMachineIcon,
-} from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, MapPinIcon, PackageCheckIcon, PlusIcon, ReceiptIcon, SendIcon, TruckIcon, Undo2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import { Chip, FilterChip } from '../components/chips.jsx';
 import { UnitStatus } from '../components/status.jsx';
-import {
-  Button,
-  Callout,
-  Card,
-  DataTable,
-  DefList,
-  Field,
-  Hint,
-  Modal,
-  PageHeader,
-  SearchInput,
-  Select,
-  Sheet,
-  Tabs,
-  cx,
-} from '../components/ui.jsx';
-import { can, canAdd, seesCost } from '../lib/access.js';
-import { alive, locationOf, locationsOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
+import { Badge, Button, Callout, Card, DefList, Empty, Field, Hint, Modal, PageHeader, SearchInput, Select, Sheet, TableExport, Tabs, cx } from '../components/ui.jsx';
+import { can, canAdd, seesCost, seesRange, seesWholesale } from '../lib/access.js';
+import { alive, locationOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
-import { ModelList, rateText } from '../components/prices.jsx';
+import { rateText } from '../components/prices.jsx';
 import { pricesFor } from '../lib/prices.js';
+import { DAY_STEPS, HERE, daysText, groupBySku, wordsIn } from '../lib/stocklist.js';
 import { ScanButton } from '../components/scan.jsx';
-import { AddSerialSheet, ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList, SerialTag } from '../components/unitExtras.jsx';
-import { CATEGORIES } from '../lib/catalog.js';
-import { CONDITIONS } from '../lib/constants.js';
+import { AddSerialSheet, ChecklistSheet, ChecklistSummary, JobsList, LabelButton, MoveSheet, MovesList } from '../components/unitExtras.jsx';
+import { categoryOf } from '../lib/catalog.js';
 import { fmtDate, inr } from '../lib/format.js';
-import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { downloadExcel } from '../lib/xlsx.js';
+import { useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
 /** Today's prices of an item, for its details. The wholesale price is in the data only when this login may see it. */
@@ -162,6 +131,11 @@ function UnitDetail({ id, onClose, onSend }) {
                 Back from dealer
               </Button>
             )}
+            {s.status === 'damaged' && (
+              <Button variant="soft" onClick={() => act((e) => markRepaired(e, s.id), { action: 'Marked repaired', ref: s.serial }, 'Back in stock')}>
+                Repaired
+              </Button>
+            )}
             {(s.status === 'in_stock' || s.status === 'at_dealer') && can(user, 'sales', 'full') && (
               <Button variant="ok" icon={ReceiptIcon} onClick={() => o(`/sales?new=1&unit=${s.id}`)}>
                 Sell
@@ -230,7 +204,8 @@ function UnitDetail({ id, onClose, onSend }) {
       )}
       <DefList
         rows={[
-          ['Kind', s.cat],
+          ['SKU', <b key="sku" className="font-mono">{s.sku || '—'}</b>],
+          ['Category', categoryOf(s.cat).label],
           ['HSN (goods code on GST bills)', s.hsn],
           ['Condition', s.cond],
           ...(s.tempId ? [['Temporary number before', `${s.tempId}${s.serialAdded ? ` · serial added by ${s.serialAdded.by}` : ''}`]] : []),
@@ -246,7 +221,6 @@ function UnitDetail({ id, onClose, onSend }) {
           ['Original bill', <BillBadge unit={s} />],
           ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
           ...(s.warrantyTill ? [['Warranty till', fmtDate(s.warrantyTill)]] : []),
-          ['SKU', s.sku || '—'],
           ['Bought in', r.pName(r.pOf(r.P(s.pb)))],
           ['Bought on', `${fmtDate(c.date)} · ${c.id}`],
           ...(c.contact ? [['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`]] : []),
@@ -284,421 +258,292 @@ function UnitDetail({ id, onClose, onSend }) {
     </Modal>
   );
 }
+/** The views of the Stock room. The first ones are always there, the others wait behind "More". */
+const VIEWS = [['in_stock', 'In stock'], ['reserved', 'Reserved'], ['sold', 'Sold']];
+const MORE = [['incoming', 'On the way'], ['damaged', 'Damaged'], ['repair', 'In repair'], ['nobill', 'Bill pending'], ['noserial', 'Serial pending'], ['returned', 'Returned'], ['models', 'All SKUs']];
+const QTY = { in_stock: 'in stock', reserved: 'reserved', sold: 'sold', incoming: 'on the way', damaged: 'damaged', repair: 'in repair', nobill: 'without bill', noserial: 'without serial', returned: 'returned', models: 'in stock' };
+const SORTS = [['sku', 'Category and name'], ['many', 'Most in stock'], ['old', 'Longest in stock']];
+
+/** One unit under its SKU: serial number, condition, place, days, who bought it. */
+function UnitRow({ u, onOpen, ticked, onTick }) {
+  const { c, S, user } = useStore();
+  const pb = c.P(u.pb) || {};
+  const days = c.unitAge(u);
+  const old = u.status !== 'sold' && days > S.settings.stockDays;
+  const by = pb.staff ? c.staffName(pb.staff) : '';
+  return (
+    <li className="flex items-stretch">
+      {onTick && (
+        <label className="grid w-12 shrink-0 cursor-pointer place-items-center">
+          <input type="checkbox" className="h-5 w-5" aria-label={`Select ${u.serial}`} checked={ticked} onChange={(e) => onTick(e.target.checked)} />
+        </label>
+      )}
+      <button type="button" onClick={onOpen} className={cx('flex min-h-[60px] min-w-0 flex-1 items-center gap-3 py-2.5 pr-3 text-left hover:bg-brand-soft/50', onTick ? 'pl-0' : 'pl-4')}>
+        <span className="min-w-0 flex-1">
+          <b className="block break-all font-mono text-[13.5px] leading-snug">{u.serial}</b>
+          <span className="block text-[12.5px] leading-snug text-muted">{[u.cond, locationOf(u, S.settings), by && `by ${by}`].filter(Boolean).join(' · ')}</span>
+          {u.status !== 'sold' && <span className={cx('block text-[12.5px] leading-snug', old ? 'font-bold text-neg' : 'text-muted')}>{days ? `${daysText([days])} in stock` : 'Came today'}</span>}
+        </span>
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <UnitStatus u={u} />
+          {u.noSerial && <Badge tone="warn">Serial pending</Badge>}
+          {seesCost(user) && <span className="num text-[13px] font-semibold">{inr(c.unitCost(u))}</span>}
+        </span>
+        <ChevronRightIcon className="h-4 w-4 shrink-0 text-muted" />
+      </button>
+    </li>
+  );
+}
+
+/** One SKU with its count; a tap shows each unit. */
+function SkuGroup({ g, view, open, onToggle, onUnit, tick, prices, cols }) {
+  const { c, S, user } = useStore();
+  const n = g.units.length;
+  const days = view === 'sold' ? [] : g.units.map(c.unitAge);
+  const old = days.some((d) => d > S.settings.stockDays);
+  const value = g.units.reduce((a, u) => a + c.unitCost(u), 0);
+  const badge = <Badge tone={!n ? 'muted' : { sold: 'ok', reserved: 'warn', damaged: 'neg', incoming: 'accent', nobill: 'warn', noserial: 'warn', returned: 'muted' }[view] || 'info'}>{n ? `${n} ${QTY[view]}` : 'no stock'}</Badge>;
+  const p = pricesFor(S, { item: g.item.id });
+  const price = p.retail > 0 ? inr(p.retail) : '';
+  const whole = prices.whole && p.wholesale > 0 ? inr(p.wholesale) : '';
+  return (
+    <li className={cx('overflow-hidden rounded-2xl border bg-surface transition', open ? 'border-brand/50 shadow-card' : 'border-line')}>
+      <button type="button" aria-expanded={open} onClick={onToggle} className="w-full px-4 py-3.5 text-left hover:bg-brand-soft/30">
+        {/* phone */}
+        <span className="flex items-center gap-3 xl:hidden">
+          <span className="min-w-0 flex-1">
+            <b className="block break-words font-mono text-[15px] leading-snug">{g.sku || '—'}</b>
+            <span className="block text-[14px] leading-snug">{g.name}</span>
+            <span className="block text-[12.5px] leading-snug text-muted">{[g.cat, g.conds].filter(Boolean).join(' · ')}</span>
+            {(days.length > 0 || price) && (
+              <span className="mt-0.5 block text-[12.5px] leading-snug">
+                {days.length > 0 && <span className={old ? 'font-bold text-neg' : 'text-muted'}>{daysText(days)}</span>}
+                {days.length > 0 && price && <span className="text-muted"> · </span>}
+                {price && <span className="font-semibold text-ok">Retail {price}</span>}
+                {whole && <span className="font-semibold text-brand"> · Wholesale {whole}</span>}
+              </span>
+            )}
+          </span>
+          <span className="flex shrink-0 flex-col items-end gap-1">
+            {badge}
+            {seesCost(user) && n > 0 && <span className="num text-[13.5px] font-bold">{inr(value)}</span>}
+          </span>
+          <ChevronDownIcon className={cx('h-4 w-4 shrink-0 text-muted transition', open && 'rotate-180')} />
+        </span>
+        {/* computer */}
+        <span className="hidden items-center gap-3 text-[13.5px] xl:grid" style={{ gridTemplateColumns: cols }}>
+          <span className="min-w-0">
+            <b className="block break-words font-mono text-[14px] leading-snug">{g.sku || '—'}</b>
+            <span className="block text-[13px] leading-snug text-muted">{g.name}</span>
+          </span>
+          <span className="text-muted">{g.cat}</span>
+          <span>{g.conds || '—'}</span>
+          <span className={cx('num', old ? 'font-bold text-neg' : 'text-muted')}>{daysText(days) || '—'}</span>
+          {prices.range && <span className="num text-right text-muted">{rateText(p) || '—'}</span>}
+          {prices.whole && <span className="num text-right">{whole || '—'}</span>}
+          <span className="num text-right font-semibold">{price || '—'}</span>
+          {seesCost(user) && view !== 'models' && <span className="num text-right font-semibold">{n ? inr(value) : '—'}</span>}
+          <span className="justify-self-end">{badge}</span>
+          <ChevronDownIcon className={cx('h-4 w-4 text-muted transition', open && 'rotate-180')} />
+        </span>
+      </button>
+      {open && (
+        <ul className="divide-y divide-line border-t border-line bg-surface2/50">
+          {g.units.map((u) => (
+            <UnitRow key={u.id} u={u} onOpen={() => onUnit(u.id)} ticked={tick?.ids.includes(u.id)} onTick={tick && ((on) => tick.onChange(on ? [...tick.ids, u.id] : tick.ids.filter((x) => x !== u.id)))} />
+          ))}
+          {!n && <li className="px-4 py-4 text-[13.5px] text-muted">Nothing in stock of this SKU.</li>}
+        </ul>
+      )}
+    </li>
+  );
+}
+
 export function StockPage() {
-  let { c: e, S: t, act, user } = useStore();
-  let i = useNavigate();
-  let [a, o] = useFilterParam('in_stock');
-  let [s, c] = useState('');
-  let [l, u] = useState(() => new URLSearchParams(window.location.search).get('cat') || '');
-  let [d, f] = useState('');
-  let [p, m] = useState('');
-  let [h, g] = useState(null);
-  let [_, y] = useState(() => new URLSearchParams(window.location.search).get('unit') || '');
-  let [loc, setLoc] = useState('');
-  let [moving, setMoving] = useState(null);
-  let del = useRemove('units');
-  let [serialFor, setSerialFor] = useState(null);
-  let b = can(user, 'stock', 'full');
-  let x = {
-    in_stock: t.units.filter((e) => e.status === 'in_stock'),
-    at_dealer: t.units.filter((e) => e.status === 'at_dealer'),
-    incoming: e.incomingUnits(),
-    sold: t.units.filter((e) => e.status === 'sold'),
-    damaged: t.units.filter((e) => e.status === 'damaged'),
-    returned: t.units.filter((e) => e.returnedFrom || e.status === 'returned' || e.status === 'sent_back'),
-    repair: t.units.filter((u) => (t.jobs || []).some((j) => j.unit === u.id && ['Pending', 'At shop'].includes(j.status))),
-    nobill: e.unitsWithoutBill(),
-    noserial: e.serialPending(),
+  const { c, S, user } = useStore();
+  const nav = useNavigate();
+  const [f, setF] = useFilterParam('in_stock');
+  const view = f === 'at_dealer' ? 'reserved' : f;
+  const [q, setQ] = useState('');
+  const [by, setBy] = useState(() => ({ cat: new URLSearchParams(window.location.search).get('cat') || '', brand: '', cond: '', staff: '', days: '', place: '' }));
+  const [sort, setSort] = useState('sku');
+  const [opened, setOpened] = useState({});
+  const [picking, setPicking] = useState(false);
+  const [unitId, setUnitId] = useState(() => new URLSearchParams(window.location.search).get('unit') || '');
+  const [toDealer, setToDealer] = useState(null);
+  const [moving, setMoving] = useState(null);
+  const del = useRemove('units');
+  const full = seesCost(user);
+  const canMove = can(user, 'stock', 'full');
+  const put = (o) => setBy((x) => ({ ...x, ...o }));
+
+  const units = (st) => S.units.filter((u) => u.status === st);
+  const lists = {
+    in_stock: units('in_stock'),
+    reserved: S.units.filter((u) => u.status === 'at_dealer' || c.quoted(u)),
+    incoming: c.incomingUnits(),
+    sold: units('sold'),
+    damaged: units('damaged'),
+    returned: S.units.filter((u) => u.returnedFrom || u.status === 'returned' || u.status === 'sent_back'),
+    repair: S.units.filter((u) => (S.jobs || []).some((j) => j.unit === u.id && ['Pending', 'At shop'].includes(j.status))),
+    nobill: c.unitsWithoutBill(),
+    noserial: c.serialPending(),
+    models: S.units.filter((u) => HERE.includes(u.status)),
   };
-  let S = (x[a] || [])
-    .filter((n) => {
-      let r = e.P(n.pb) || {};
-      if ((l && n.cat !== l) || (d && n.cond !== d) || (loc && locationOf(n, t.settings) !== loc)) {
-        return false;
-      }
-      if (p && a !== 'sold') {
-        let r = e.unitAge(n);
-        if (p === 'old' ? r <= t.settings.stockDays : r > t.settings.stockDays) {
-          return false;
-        }
-      }
-      return textMatch(s, [
-        n.id,
-        n.sku,
-        e.uname(n),
-        n.serial,
-        n.tempId,
-        n.cat,
-        n.cond,
-        e.C(r.contact).name,
-        e.staffName(r.staff),
-        e.C(n.dealer).name,
-        ...e.docsOf(n.pb, n.id).flatMap((d) => [d.original?.billNo, d.original?.shop]),
-      ]);
-    })
-    .sort((t, n) => e.unitAge(n) - e.unitAge(t));
-  let C = e.stockUnits();
-  let w = {
-    AC: SnowflakeIcon,
-    iPhone: SmartphoneIcon,
-    Android: SmartphoneIcon,
-    Laptop: LaptopIcon,
-    TV: TvIcon,
-    Fridge: RefrigeratorIcon,
-    WM: WashingMachineIcon,
+  const all = lists[view] || lists.in_stock;
+  const items = alive(S.items);
+  const itemOf = new Map(S.items.map((i) => [i.id, i]));
+  const brandOf = (u) => itemOf.get(u.item)?.brand || u.brand;
+  const step = DAY_STEPS.find(([k]) => k === by.days);
+  const fits = (u) => {
+    const age = by.days ? c.unitAge(u) : 0;
+    return (!by.cat || u.cat === by.cat) && (!by.brand || brandOf(u) === by.brand) && (!by.cond || u.cond === by.cond) && (!by.staff || c.P(u.pb)?.staff === by.staff) && (!by.place || locationOf(u, S.settings) === by.place) && (!step || (u.status !== 'sold' && age >= step[2] && age <= step[3]));
   };
+  const unitWords = (u) => {
+    const pb = c.P(u.pb) || {};
+    return [u.id, u.serial, u.tempId, u.cond, c.C(pb.contact).name, pb.staff && c.staffName(pb.staff), u.dealer && c.C(u.dealer).name, ...c.docsOf(u.pb, u.id).flatMap((d) => [d.original?.billNo, d.original?.shop])].filter(Boolean).join(' ');
+  };
+  let hit = false; // the search found single units (a serial number), so they are shown at once
+  let groups = groupBySku(S, all.filter(fits)).map((g) => {
+    const t = `${g.sku} ${g.name} ${g.cat}`;
+    if (!q.trim() || wordsIn(q, t)) return g;
+    const some = g.units.filter((u) => wordsIn(q, `${t} ${unitWords(u)}`));
+    if (some.length) hit = true;
+    return { ...g, units: some };
+  }).filter((g) => g.units.length);
+  if (view === 'models' && !by.cond && !by.staff && !by.days && !by.place) {
+    const there = new Set(groups.map((g) => g.item.id));
+    const none = items.filter((i) => !there.has(i.id) && (!by.cat || i.cat === by.cat) && (!by.brand || i.brand === by.brand)).map((i) => ({ key: i.id, item: i, sku: i.sku, name: `${i.brand} ${i.model}`, cat: categoryOf(i.cat).label, units: [], conds: '' }));
+    groups = [...groups, ...none.filter((g) => !q.trim() || wordsIn(q, `${g.sku} ${g.name} ${g.cat}`))];
+  }
+  const oldest = (g) => Math.max(0, ...g.units.map(c.unitAge));
+  if (sort === 'many') groups = [...groups].sort((a, b) => b.units.length - a.units.length);
+  if (sort === 'old') groups = [...groups].sort((a, b) => oldest(b) - oldest(a));
+  const shown = groups.flatMap((g) => g.units);
+  const value = shown.reduce((a, u) => a + c.unitCost(u), 0);
+
+  // the choices of the chips: only what is in this view
+  const count = (list, key) => list.reduce((m, u) => (key(u) ? { ...m, [key(u)]: (m[key(u)] || 0) + 1 } : m), {});
+  const opts = (words, m, name = (k) => k) => [['', words], ...Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, n]) => [k, name(k), n])];
+  const cats = opts('All categories', view === 'models' ? count(items, (i) => i.cat) : count(all, (u) => u.cat), (k) => categoryOf(k).label);
+  const brands = opts('All brands', view === 'models' ? count(items.filter((i) => !by.cat || i.cat === by.cat), (i) => i.brand) : count(all.filter((u) => !by.cat || u.cat === by.cat), brandOf));
+  const conds = opts('Any condition', count(all, (u) => u.cond));
+  const staff = opts('All staff', count(all, (u) => c.P(u.pb)?.staff), (k) => (k === user.staffId ? 'Bought by me' : c.staffName(k)));
+  const places = opts('All places', count(all, (u) => locationOf(u, S.settings)));
+  const filtered = Object.values(by).some(Boolean) || !!q.trim();
+  const extra = MORE.find(([k]) => k === view);
+
+  const prices = { whole: seesWholesale(user), range: view === 'models' && seesRange(user, S.settings) && (S.priceList || []).some((r) => +r.max > 0) };
+  const cost = full && view !== 'models';
+  const cols = ['minmax(150px,2.2fr)', 'minmax(90px,1fr)', 'minmax(70px,1fr)', '80px', prices.range && '118px', prices.whole && '78px', '78px', cost && '86px', '106px', '16px'].filter(Boolean).join(' ');
+  const heads = ['SKU', 'Category', 'Condition', 'Days', prices.range && ['Buying rate'], prices.whole && ['Wholesale'], ['Retail'], cost && ['Cost'], ['Quantity'], ''].filter((x) => x !== false);
+  const table = () => [
+    ['SKU', 'Item', 'Category', 'Condition', 'Serial / IMEI', 'Stock no', 'Status', 'Days in stock', 'Place', 'Bought by', 'Retail', ...(prices.whole ? ['Wholesale'] : []), ...(full ? ['Seller', 'Cost'] : [])],
+    ...groups.flatMap((g) => {
+      const p = pricesFor(S, { item: g.item.id });
+      const money = [p.retail || '', ...(prices.whole ? [p.wholesale || ''] : [])];
+      if (!g.units.length) return [[g.sku, g.name, g.cat, '', '', '', 'No stock', '', '', '', ...money, ...(full ? ['', ''] : [])]];
+      return g.units.map((u) => {
+        const pb = c.P(u.pb) || {};
+        return [g.sku, g.name, g.cat, u.cond, u.serial, u.id, { in_stock: c.quoted(u) ? 'Reserved' : 'In stock', at_dealer: 'Reserved', sold: 'Sold', incoming: 'On the way', damaged: 'Damaged', sent_back: 'Sent back' }[u.status] || 'Returned', u.status === 'sold' ? '' : c.unitAge(u), locationOf(u, S.settings), pb.staff ? c.staffName(pb.staff) : '', ...money, ...(full ? [c.C(pb.contact).name, Math.round(c.unitCost(u))] : [])];
+      });
+    }),
+  ];
   return (
     <>
       <PageHeader
         title="Stock room"
-        sub={`Every item with its serial number or IMEI${seesCost(user) ? ', at purchase price' : ''}`}
+        sub={full ? `${c.stockUnits().length} items here, ${inr(c.stockUnits().reduce((a, u) => a + c.unitCost(u), 0))} at purchase price` : `${c.stockUnits().length} items here. Tap a SKU to see each one`}
         actions={
-          <>
-            {seesCost(user) && <Button
-              variant="secondary"
-              icon={DownloadIcon}
-              onClick={() =>
-                downloadExcel('marcx-stock', [
-                  [
-                    'Stock no',
-                    'SKU',
-                    'Item',
-                    'Category',
-                    'Serial',
-                    'Condition',
-                    'From',
-                    'Staff',
-                    'Days',
-                    'Cost (agreed)',
-                    'Status',
-                  ],
-                  ...S.map((t) => {
-                    let n = e.P(t.pb);
-                    return [
-                      t.id,
-                      t.sku,
-                      e.uname(t),
-                      t.cat,
-                      t.serial,
-                      t.cond,
-                      e.C(n.contact).name,
-                      e.staffName(n.staff),
-                      e.unitAge(t),
-                      Math.round(e.unitCost(t)),
-                      t.status,
-                    ];
-                  }),
-                ])
-              }
-              className="hidden sm:inline-flex"
-            >
-              Excel, all details
-            </Button>}
-            {canAdd(user, 'purchases') && (
-              <Button icon={PlusIcon} onClick={() => i('/purchases?new=1')}>
-                Purchase
-              </Button>
-            )}
-          </>
+          canAdd(user, 'purchases') && (
+            <Button icon={PlusIcon} onClick={() => nav('/purchases?new=1')}>
+              Purchase
+            </Button>
+          )
         }
       />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-7">
-        {CATEGORIES.map((t) => {
-          let n = C.filter((e) => e.cat === t.key);
-          let R = w[t.key] || BoxesIcon;
-          let i = l === t.key;
-          return (
-            <button
-              key={t.key}
-              onClick={() => u(i ? '' : t.key)}
-              className={cx(
-                'flex items-center gap-3 rounded-2xl border bg-surface p-4 text-left shadow-card transition hover:-translate-y-0.5',
-                i ? 'border-brand ring-4 ring-brand/10' : 'border-line'
-              )}
-            >
-              <span
-                className={cx(
-                  'grid h-11 w-11 shrink-0 place-items-center rounded-xl',
-                  i ? 'bg-brand text-brand-ink' : 'bg-brand-soft text-brand'
-                )}
-              >
-                <R className="h-5 w-5" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[12px] font-semibold leading-snug text-muted">{t.label}</span>
-                <b className="num block font-display text-[20px] leading-tight">{n.length}</b>
-                {seesCost(user) && (
-                  <span className="num block truncate text-[12px] text-muted">
-                    {inr(n.reduce((t, n) => t + e.unitCost(n), 0))}
-                  </span>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
       <Card>
         <div className="flex flex-col gap-3">
-          <div className="grid gap-2 sm:grid-cols-4 2xl:grid-cols-[1fr_auto_auto_auto_auto]">
-            <div className="flex gap-2 sm:col-span-4 2xl:col-span-1">
-              <SearchInput value={s} onChange={c} placeholder="Search model, IMEI, seller, staff, stock no…" className="flex-1" />
-              <ScanButton onRead={(v) => c(v)} className="shrink-0" />
-            </div>
-            <Select
-              value={l}
-              onChange={(e) => u(e.target.value)}
-              options={[['', 'All categories'], ...CATEGORIES.map((e) => [e.key, e.label])]}
-            />
-            <Select
-              value={d}
-              onChange={(e) => f(e.target.value)}
-              options={[['', 'Any condition'], ...CONDITIONS]}
-            />
-            <Select
-              value={p}
-              onChange={(e) => m(e.target.value)}
-              options={[
-                ['', 'Any age'],
-                ['new', `≤ ${t.settings.stockDays} days`],
-                ['old', `> ${t.settings.stockDays} days (old)`],
-              ]}
-            />
-            <Select value={loc} onChange={(e) => setLoc(e.target.value)} options={[['', 'All locations'], ...locationsOf(t.settings)]} />
+          <div className="flex gap-2">
+            <SearchInput value={q} onChange={setQ} placeholder="SKU, model, serial / IMEI" className="flex-1 [&_input]:h-12 [&_input]:text-[16px]" />
+            <ScanButton onRead={(v) => setQ(v)} className="shrink-0" />
           </div>
-          <Tabs
-            value={a}
-            onChange={o}
-            items={[
-              ['in_stock', 'In stock', x.in_stock.length],
-              ['at_dealer', 'At dealer · price pending', x.at_dealer.length],
-              ['incoming', 'Incoming · paid, not received', x.incoming.length],
-              ['sold', 'Sold', x.sold.length],
-              ['damaged', 'Damaged', x.damaged.length, 'neg'],
-              ['repair', 'In repair', x.repair.length],
-              ['nobill', 'Bill pending', x.nobill.length, 'neg'],
-              ['noserial', 'Serial pending', x.noserial.length, 'neg'],
-              ['returned', 'Returned', x.returned.length],
-              ['models', 'All models', t.items.filter((q) => !q.deleted).length],
-            ]}
-          />
-          {a === 'models' && <ModelList q={s} cat={l} />}
-          {S.length > 0 && (
-            <div className="flex flex-wrap justify-end gap-2">
-              {b && ['in_stock', 'damaged', 'nobill'].includes(a) && (
+          <div className="grid grid-cols-[auto_auto_auto_minmax(0,1fr)] gap-1.5 max-[359px]:grid-cols-2 sm:flex sm:flex-wrap sm:gap-2" role="group" aria-label="Which items">
+            {VIEWS.map(([k, t]) => (
+              <Chip key={k} on={view === k} count={lists[k].length} onClick={() => (setF(k), setOpened({}))}>
+                {t}
+              </Chip>
+            ))}
+            <FilterChip label="More" value={extra ? view : ''} on={!!extra} onChange={(k) => (setF(k), setOpened({}))} options={MORE.map(([k, t]) => [k, t, k === 'models' ? items.length : lists[k].length])} />
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 border-t border-line pt-3 sm:flex sm:flex-wrap sm:gap-2" role="group" aria-label="Filters">
+            <FilterChip label="Category" value={by.cat} onChange={(cat) => put({ cat, brand: '' })} options={cats} />
+            <FilterChip label="Brand" value={by.brand} onChange={(brand) => put({ brand })} options={brands} />
+            <FilterChip label="Condition" value={by.cond} onChange={(cond) => put({ cond })} options={conds} />
+            {staff.length > 1 && <FilterChip label="Bought by" short="Staff" value={by.staff} onChange={(x) => put({ staff: x })} options={staff} />}
+            {view !== 'sold' && <FilterChip label="Days in stock" short="Days" value={by.days} onChange={(days) => put({ days })} options={[['', 'Any number of days'], ...DAY_STEPS.map(([k, t, lo, hi]) => [k, t, all.filter((u) => u.status !== 'sold' && c.unitAge(u) >= lo && c.unitAge(u) <= hi).length])]} />}
+            {places.length > 2 && <FilterChip label="Place" value={by.place} onChange={(place) => put({ place })} options={places} />}
+            <FilterChip label="Sort" value={sort} on={sort !== 'sku'} onChange={setSort} options={SORTS} />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <p className="mr-auto text-[13.5px]" aria-live="polite">
+              <b>{groups.length} SKU{groups.length === 1 ? '' : 's'}</b> · {shown.length} {QTY[view] || 'items'}
+              {full && shown.length > 0 && <span className="num text-muted"> · {inr(value)}</span>}
+            </p>
+            {filtered && (
+              <button type="button" className="-my-2 min-h-11 px-2 text-[13.5px] font-semibold text-brand underline md:min-h-9" onClick={() => (setQ(''), setBy({ cat: '', brand: '', cond: '', staff: '', days: '', place: '' }))}>
+                Clear
+              </button>
+            )}
+            {groups.length > 0 && <TableExport name="stock" exportRows={table} className="!mb-0 max-sm:hidden" />}
+          </div>
+          {groups.length ? (
+            <div>
+              <div className="hidden gap-3 px-[17px] pb-1.5 text-[12px] font-semibold text-muted xl:grid" style={{ gridTemplateColumns: cols }}>
+                {heads.map((h, i) => (Array.isArray(h) ? <span key={i} className="text-right">{h[0]}</span> : <span key={i}>{h}</span>))}
+              </div>
+              <ul className="flex flex-col gap-2">
+                {groups.map((g) => {
+                  const open = opened[g.key] ?? (hit || (!!q.trim() && groups.length === 1));
+                  return <SkuGroup key={g.key} g={g} view={view} open={open} onToggle={() => setOpened({ ...opened, [g.key]: !open })} onUnit={setUnitId} tick={picking ? del.pick : null} prices={prices} cols={cols} />;
+                })}
+              </ul>
+            </div>
+          ) : (
+            <Empty text={filtered ? 'Nothing fits. Clear the filters or search the last digits of the serial number.' : 'Nothing here'} />
+          )}
+          {shown.length > 0 && (
+            <div className="flex flex-wrap gap-2 border-t border-line pt-3">
+              <Button size="sm" variant="secondary" onClick={() => setOpened(Object.fromEntries(groups.map((g) => [g.key, !groups.every((x) => opened[x.key])])))}>
+                {groups.every((g) => opened[g.key]) ? 'Close all' : 'Open all'}
+              </Button>
+              {canMove && ['in_stock', 'damaged', 'nobill'].includes(view) && (
                 <Button size="sm" variant="secondary" icon={TruckIcon} onClick={() => setMoving([])}>
                   Move a lot
                 </Button>
               )}
-              <LabelButton units={S.slice(0, 60)}>{`Print labels (${Math.min(S.length, 60)})`}</LabelButton>
+              <TableExport name="stock" exportRows={table} className="!mb-0 sm:hidden" />
+              <LabelButton units={shown.slice(0, 60)}>{`Print labels (${Math.min(shown.length, 60)})`}</LabelButton>
+              {del.allowed && view !== 'sold' && (
+                <Button size="sm" variant="ghost" onClick={() => (picking && del.pick.onChange([]), !picking && setOpened(Object.fromEntries(groups.map((g) => [g.key, true]))), setPicking(!picking))}>
+                  {picking ? 'Stop selecting' : 'Select many'}
+                </Button>
+              )}
             </div>
           )}
-          {a !== 'models' && <DataTable
-            rows={S}
-            pick={del.pick}
-            exportName="stock"
-            hide={seesCost(user) ? [] : ['paid', 'cost']}
-            onRow={(e) => y(e.id)}
-            empty="No units here"
-            columns={[
-              {
-                key: 'id',
-                label: 'Stock no',
-                mobile: 'sub',
-                render: (e) => <span className="font-mono text-[12px] font-semibold text-brand">{e.id}</span>,
-              },
-              {
-                key: 'item',
-                label: 'Item',
-                mobile: 'title',
-                render: (t) => (
-                  <div className="md:min-w-[150px]">
-                    <b>{e.uname(t)}</b>
-                    <div className="font-mono text-[11px] text-muted">
-                      {t.sku}
-                      {' · '}
-                      {t.cat}
-                      {t.returnedFrom ? ` · returned from ${t.returnedFrom}` : ''}
-                    </div>
-                  </div>
-                ),
-              },
-              {
-                key: 'serial',
-                label: 'Serial / IMEI',
-                render: (e) => <SerialTag unit={e} onAdd={() => setSerialFor(e)} />,
-              },
-              {
-                key: 'cond',
-                label: 'Condition',
-                render: (e) => e.cond,
-              },
-              {
-                key: 'loc',
-                label: 'Location · bill',
-                render: (n) => (
-                  <div className="flex flex-col items-start gap-1">
-                    <span className="text-[12px]">{locationOf(n, t.settings)}</span>
-                    <BillBadge unit={n} short />
-                  </div>
-                ),
-              },
-              {
-                key: 'from',
-                label: 'From',
-                render: (t) => {
-                  let n = e.P(t.pb);
-                  return (
-                    <div className="md:min-w-[90px]">
-                      <span>{e.C(n.contact).name}</span>
-                      <div className="text-[11.5px] text-muted">
-                        {'by '}
-                        {e.staffName(n.staff)}
-                      </div>
-                    </div>
-                  );
-                },
-              },
-              {
-                key: 'days',
-                label: 'Days',
-                num: true,
-                render: (n) => {
-                  if (n.status === 'sold') {
-                    return '—';
-                  }
-                  let r = e.unitAge(n);
-                  return <span className={r > t.settings.stockDays ? 'font-bold text-neg' : ''}>{r}</span>;
-                },
-              },
-              {
-                key: 'paid',
-                label: 'Cost',
-                num: true,
-                mobile: 'amount',
-                render: (t) => {
-                  let n = e.unitPaid(t);
-                  return (
-                    <div>
-                      {inr(e.unitCost(t))}
-                      {n < t.price - 1 && (
-                        <div className="text-[11px] font-medium text-muted">
-                          {'paid '}
-                          {inr(n)}
-                        </div>
-                      )}
-                    </div>
-                  );
-                },
-              },
-              {
-                key: 'st',
-                label: 'Status',
-                mobile: 'badge',
-                render: (e) => <UnitStatus u={e} />,
-              },
-              {
-                key: 'act',
-                label: '',
-                mobile: 'hide',
-                render: (e) =>
-                  b && (
-                    <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                      {e.status === 'incoming' && (
-                        <Button
-                          size="sm"
-                          variant="soft"
-                          icon={PackageCheckIcon}
-                          onClick={() =>
-                            act(
-                              (t) => receivePurchase(t, e.pb),
-                              {
-                                action: 'Marked goods received',
-                                ref: e.pb,
-                              },
-                              'Received — now in stock'
-                            )
-                          }
-                        >
-                          Received
-                        </Button>
-                      )}
-                      {e.status === 'in_stock' && (
-                        <Button size="sm" variant="secondary" icon={SendIcon} onClick={() => g(e)}>
-                          Dealer
-                        </Button>
-                      )}
-                      {['in_stock', 'damaged'].includes(e.status) && (
-                        <Button size="sm" variant="ghost" icon={MapPinIcon} aria-label="Move" onClick={() => setMoving(e.id)} />
-                      )}
-                      {e.status === 'damaged' && (
-                        <Button
-                          size="sm"
-                          variant="soft"
-                          onClick={() => act((t) => markRepaired(t, e.id), { action: 'Marked repaired', ref: e.serial }, 'Back in stock')}
-                        >
-                          Repaired
-                        </Button>
-                      )}
-                      {e.status === 'at_dealer' && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon={Undo2Icon}
-                          onClick={() =>
-                            act(
-                              (t) => returnFromDealer(t, e.id),
-                              {
-                                action: 'Returned from dealer',
-                                ref: e.id,
-                              },
-                              'Back in stock'
-                            )
-                          }
-                          aria-label="Return from dealer"
-                        />
-                      )}
-                      {(e.status === 'in_stock' || e.status === 'at_dealer') &&
-                        can(user, 'sales', 'full') && (
-                          <Button
-                            size="sm"
-                            variant="ok"
-                            icon={ReceiptIcon}
-                            onClick={() => i(`/sales?new=1&unit=${e.id}`)}
-                          >
-                            Sell
-                          </Button>
-                        )}
-                    </div>
-                  ),
-              },
-            ]}
-            footMobile={
-              <div className="flex justify-between">
-                <span>
-                  {S.length}
-                  {' units'}
-                </span>
-                <span className="num">{inr(S.reduce((t, n) => t + e.unitCost(n), 0))}</span>
-              </div>
-            }
-          />}
-          <Hint>
-            Items enter the Stock room only when the purchase is marked received. Tap a unit on the phone to
-            see its actions and history.
-          </Hint>
+          <Hint>An item comes here when its purchase is marked received. Reserved: a dealer has it, or it is in an open quotation.</Hint>
         </div>
       </Card>
       {del.ui}
-      {serialFor && <AddSerialSheet unit={serialFor} onClose={() => setSerialFor(null)} />}
-      {h && <SendToDealerDialog unit={h} onClose={() => g(null)} />}
+      {toDealer && <SendToDealerDialog unit={toDealer} onClose={() => setToDealer(null)} />}
       {moving && <MoveSheet unitIds={[].concat(moving)} onClose={() => setMoving(null)} />}
-      {_ && e.U(_) && (
+      {unitId && c.U(unitId) && (
         <UnitDetail
-          id={_}
-          onClose={() => y('')}
-          onSend={(e) => {
-            y('');
-            g(e);
+          id={unitId}
+          onClose={() => setUnitId('')}
+          onSend={(u) => {
+            setUnitId('');
+            setToDealer(u);
           }}
         />
       )}

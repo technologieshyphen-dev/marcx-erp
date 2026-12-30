@@ -1177,6 +1177,7 @@ export function createEngine(e) {
     billStatusOf,
     originalBill,
     serialPending,
+    quoted: (u) => u?.status === 'in_stock' && !!(e.reserved?.[u.id] || (e.proformas || []).some((p) => p.status === 'draft' && !p.deleted && p.lines.some((x) => x.unit === u.id))),
     kycOf,
     unitsWithoutBill,
     stockAgeing,

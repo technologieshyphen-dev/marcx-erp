@@ -201,6 +201,8 @@ function redact(state, user) {
   out.sales = sold.map((s) => strip(s, ['exp', 'comm', 'floor']));
   out.notes = (state.notes || []).filter((n) => mySales.has(n.invoice));
   out.proformas = (state.proformas || []).filter((p) => p.enteredBy === user.id && (buys || p.tax !== 'bos') && (p.status === 'draft' || freshOwn(user, p)));
+  // which items are promised in somebody's open quotation, not to whom or for how much
+  out.reserved = Object.fromEntries((state.proformas || []).filter((p) => p.status === 'draft' && !p.deleted).flatMap((p) => (p.lines || []).map((l) => [l.unit, true])));
   out.pay = (state.pay || []).filter((p) => (p.kind === 'out' ? myBuys.has(p.doc) : user.role !== 'staff' && mySales.has(p.doc)));
   out.receipts = user.role === 'staff' ? [] : (state.receipts || []).filter((r) => freshOwn(user, r));
   const own = new Set((state.purchases || []).filter(mine).map((p) => p.id));

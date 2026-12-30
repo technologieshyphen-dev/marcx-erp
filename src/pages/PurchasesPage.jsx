@@ -43,12 +43,13 @@ import {
 import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
 import { billName } from '../lib/series.js';
 import { can, canAdd, canAsk, isOwnOnly, seesCost, seesDues, seesRange } from '../lib/access.js';
-import { alive, createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
+import { createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
 import { StagedFiles, filesProblem } from '../components/capture.jsx';
 import { AiMark, ReadWithAi, aiOn, readFile } from '../components/ai.jsx';
-import { BuyRate } from '../components/prices.jsx';
+import { BuyRate, NewItemForm } from '../components/prices.jsx';
+import { SkuPicker } from '../components/skupicker.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { ScanButton } from '../components/scan.jsx';
@@ -258,6 +259,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
   let [busy, setBusy] = useState('');
   let [left, setLeft] = useState(null); // files that could not be uploaded: { pb, files }
   let [ai, setAi] = useState({}); // fields that were filled from a photo: { name: true, 'l0.brand': true }
+  let [newSku, setNewSku] = useState(null); // "+ New SKU" for one line: { line, text }
   let [askSeller, setAskSeller] = useState(null); // details of a known seller were changed: save them too?
   let s = user.staffId || '';
   let [c, l] = useState(() => ({
@@ -305,7 +307,8 @@ function PurchaseForm({ open, onClose, onSaved }) {
   let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : c.seller.use ? S.contacts.find((k) => k.id === c.seller.use) : null;
   let changes = sellerChanges(known, c.seller);
   /** An empty line, or a new one: { cat, brand, model, … } goes there. */
-  let fillLine = (list, x) => {
+  let fillLine = (list, y) => {
+    let x = { ...y, fresh: !y.item }; // without a SKU the brand and the model stay open to correct them
     let at = list.findIndex((l) => !l.item && !l.brand && !l.model && !l.serial && !l.price);
     return at < 0 ? [[...list, { ...blankLine(), ...x }], list.length] : [list.map((l, i) => (i === at ? { ...l, ...x } : l)), at];
   };
@@ -507,9 +510,8 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     <span className="text-[12px] font-bold uppercase tracking-wide text-muted">
                       {'Item '}
                       {t + 1}
-                      {' · '}
-                      {a.label}
-                                          </span>
+                      {(e.item || e.fresh) && ` · ${a.label}`}
+                    </span>
                     {c.lines.length > 1 && (
                       <Button
                         variant="ghost"
@@ -525,40 +527,16 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     )}
                   </div>
                   <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
-                    <Field label="Item" className="col-span-2 md:col-span-4">
-                      <Select
+                    <Field label="SKU" mark={<AiMark on={ai[`l${t}.brand`] && !!e.item} />} className="col-span-2 md:col-span-4">
+                      <SkuPicker
                         value={e.item}
-                        onChange={(n) => {
-                          let r = i.item(n.target.value);
-                          d(
-                            t,
-                            r
-                              ? {
-                                  item: r.id,
-                                  cat: r.cat,
-                                  brand: r.brand,
-                                  model: r.model,
-                                  sku: r.sku,
-                                  price: e.price || '',
-                                }
-                              : {
-                                  item: '',
-                                  sku: '',
-                                }
-                          );
-                        }}
-                        options={[
-                          ['', '+ New model'],
-                          ...CATEGORIES.flatMap((e) =>
-                            alive(S.items)
-                              .filter((t) => t.cat === e.key)
-                              .map((e) => [e.id, `${e.sku} — ${e.brand} ${e.model}`])
-                          ),
-                        ]}
+                        onPick={(r) => d(t, { item: r.id, cat: r.cat, brand: r.brand, model: r.model, sku: r.sku, fresh: false })}
+                        onNew={(text) => setNewSku({ line: t, text })}
                       />
                     </Field>
-                    {!e.item && (
+                    {!e.item && e.fresh && (
                       <>
+                        <Hint className="col-span-2 md:col-span-6">This model has no SKU yet. It gets one when you save the bill.</Hint>
                         <Field label="Category" className="md:col-span-2">
                           <Select
                             value={e.cat}
@@ -736,6 +714,16 @@ function PurchaseForm({ open, onClose, onSaved }) {
           )}
         </section>
       </div>
+      {newSku && (
+        <NewItemForm
+          start={newSku.text}
+          onClose={() => setNewSku(null)}
+          onDone={(r) => {
+            d(newSku.line, { item: r.id, cat: r.cat, brand: r.brand, model: r.model, sku: r.sku, fresh: false });
+            setNewSku(null);
+          }}
+        />
+      )}
       {askSeller && (
         <Sheet
           open
@@ -909,12 +897,12 @@ function PurchaseDetail({ id, onClose }) {
               },
               {
                 key: 'item',
-                label: 'Item',
+                label: 'SKU',
                 mobile: 'title',
                 render: (e) => (
                   <div>
-                    <b>{n.uname(e)}</b>
-                    <div className="font-mono text-[11px] text-muted">{e.sku}</div>
+                    <b className="font-mono">{e.sku}</b>
+                    <div className="text-[12.5px] font-normal text-muted">{n.uname(e)}</div>
                   </div>
                 ),
               },

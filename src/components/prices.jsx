@@ -1,13 +1,12 @@
 // The daily price list: the form for one item, "Add new item", the linked Google Sheet, and the parts other pages show.
 import { ExternalLinkIcon, FileSpreadsheetIcon, HistoryIcon, LinkIcon, RefreshCwIcon, UnlinkIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { seesWholesale } from '../lib/access.js';
 import { CATEGORIES, categoryOf, findBySku, makeSku } from '../lib/catalog.js';
 import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
-import { PRICE_LABELS, addPricedItem, priceDays, priceRows, setPrice } from '../lib/prices.js';
+import { PRICE_LABELS, addPricedItem, priceDays, setPrice } from '../lib/prices.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
-import { Badge, Button, Callout, Card, DataTable, Field, Hint, Input, Segmented, Select, Sheet, cx } from './ui.jsx';
+import { Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, cx } from './ui.jsx';
 
 const FIELDS = ['min', 'max', 'wholesale', 'retail'];
 export const rateText = (r) => (r?.max > 0 ? (r.min > 0 && r.min !== r.max ? `${inr(r.min)} – ${inr(r.max)}` : inr(r.max)) : '');
@@ -108,26 +107,50 @@ export function PriceForm({ row, onClose, onNext }) {
   );
 }
 
-/** A model that is not in the list yet: it goes into Items (models) and gets its prices in one step. */
-export function NewItemForm({ start = '', onClose }) {
+/** What was typed in the search → brand and model of the form: "Voltas 1.5 ton" with a brand that is known. */
+const fromText = (S, text) => {
+  const t = String(text || '').trim();
+  const it = S.items.find((i) => i.brand && t.toLowerCase().startsWith(`${i.brand.toLowerCase()} `));
+  return it ? { cat: it.cat, brand: it.brand, model: t.slice(it.brand.length).trim() } : { model: t };
+};
+/**
+ * A model that is not in the list yet: it goes into Items (models) and gets its prices in one step.
+ * On a bill (`onDone(item)`) everybody may add a SKU; the prices are typed by the owner only.
+ */
+export function NewItemForm({ start = '', onClose, onDone }) {
   const { S, act, user } = useStore();
-  const [f, setF] = useState({ cat: 'AC', brand: '', model: start, sku: '', min: '', max: '', wholesale: '', retail: '' });
+  const owner = user.role === 'owner';
+  const [f, setF] = useState(() => ({ cat: 'AC', brand: '', sku: '', min: '', max: '', wholesale: '', retail: '', ...fromText(S, start) }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const auto = makeSku(f, S.settings.brandCodes);
   const sku = f.sku || auto;
   const twin = sku && findBySku(S.items, sku);
+  const save = () => {
+    let made = null;
+    // on a bill it is used at once, so there is no "Undo" that would take it out of the bill again
+    const ok = act(
+      (s) => {
+        const id = addPricedItem(s, { ...f, sku }, user.name);
+        made = { ...s.items.find((i) => i.id === id) };
+      },
+      { action: owner ? 'Added an item with prices' : 'Added a SKU', ref: sku, detail: `${f.brand} ${f.model}`, wholesale: owner },
+      onDone ? `${sku} is added` : `${sku} is in the price list, in Items and on the purchase bill`,
+      onDone ? { undo: false } : {}
+    );
+    if (ok) onDone ? onDone(made) : onClose();
+  };
   return (
     <Sheet
       open
       onClose={onClose}
-      title="Add new item"
+      title="New SKU"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!f.brand.trim() || !f.model.trim() || !!twin} onClick={() => act((s) => addPricedItem(s, { ...f, sku }, user.name), { action: 'Added an item with prices', ref: sku, detail: `${f.brand} ${f.model}`, wholesale: true }, `${sku} is in the price list, in Items and on the purchase bill`) && onClose()}>
-            Save
+          <Button disabled={!f.brand.trim() || !f.model.trim() || !!twin} onClick={save}>
+            {onDone ? 'Save and use it' : 'Save'}
           </Button>
         </>
       }
@@ -148,11 +171,16 @@ export function NewItemForm({ start = '', onClose }) {
           <Field label="Model" required>
             <Input value={f.model} onChange={(e) => set({ model: e.target.value })} placeholder={categoryOf(f.cat).hint} />
           </Field>
-          <Field label="Short code" hint="Fills by itself" error={twin ? `Used by ${twin.brand} ${twin.model}` : ''}>
+          <Field label="SKU (short code)" hint="Fills by itself" error={twin ? `Used by ${twin.brand} ${twin.model}${twin.deleted ? ' (deleted)' : ''}` : ''}>
             <Input value={f.sku} onChange={(e) => set({ sku: e.target.value })} placeholder={auto} className="font-mono" />
           </Field>
         </div>
-        <PriceFields f={f} set={set} />
+        {twin && !twin.deleted && onDone && (
+          <Button variant="soft" onClick={() => onDone(twin)}>
+            Use {twin.sku} · {twin.brand} {twin.model}
+          </Button>
+        )}
+        {owner ? <PriceFields f={f} set={set} /> : <Hint>Hawas puts the prices on the Prices page.</Hint>}
       </div>
     </Sheet>
   );
@@ -303,29 +331,5 @@ export function BuyRate({ range, price }) {
       {over && <b> · {inr(price - range.max)} more. “Bought for more”: write the reason, Hawas or Rifan approves</b>}
       {under && <b> · below the rate, check the item</b>}
     </p>
-  );
-}
-
-/** Stock room, "All models": every item with its stock and today's prices, also without stock. */
-export function ModelList({ q = '', cat = '' }) {
-  const { S, user } = useStore();
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = priceRows(S).filter((r) => (!cat || r.item.cat === cat) && words.every((w) => `${r.item.sku} ${r.item.brand} ${r.item.model}`.toLowerCase().includes(w)));
-  return (
-    <DataTable
-      exportName="models"
-      rows={rows}
-      empty="No item fits"
-      hide={[!seesWholesale(user) && 'w', !rows.some((r) => r.max) && 'b'].filter(Boolean)}
-      columns={[
-        { key: 'm', label: 'Item', mobile: 'title', render: (r) => <b>{r.item.brand} {r.item.model}</b> },
-        { key: 's', label: 'SKU', mobile: 'sub', render: (r) => <span className="font-mono text-[12px]">{r.item.sku}</span> },
-        { key: 'n', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock}</Badge> : <Badge>0</Badge>) },
-        { key: 'b', label: 'Buying rate', num: true, render: (r) => rateText(r) || '—' },
-        { key: 'w', label: 'Wholesale', num: true, render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
-        { key: 'r', label: 'Retail', num: true, mobile: 'amount', render: (r) => (r.retail ? inr(r.retail) : '—') },
-      ]}
-      footMobile={`${rows.length} models`}
-    />
   );
 }

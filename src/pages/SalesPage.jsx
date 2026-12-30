@@ -1,4 +1,5 @@
 import {
+  ChevronDownIcon,
   ArrowLeftRightIcon,
   BanIcon,
   CheckIcon,
@@ -74,6 +75,8 @@ import {
   shipSale,
 } from '../lib/actions.js';
 import { listPrice, offList } from '../lib/prices.js';
+import { groupBySku, wordsIn } from '../lib/stocklist.js';
+import { SkuLine } from '../components/skupicker.jsx';
 import { ReadWithAi } from '../components/ai.jsx';
 import { requestChange } from '../lib/approvals.js';
 import { SharePdfButton } from '../components/receipts.jsx';
@@ -137,8 +140,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       ...e,
     }));
   let S0 = a.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
-  let m = S0
-    .filter((e) => textMatch(d, [e.id, e.sku, c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name]));
+  let m = S0.filter((e) => wordsIn(d, [e.id, e.sku, c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name].filter(Boolean).join(' ')));
+  let groups = groupBySku(a, m);
+  let [openSku, setOpenSku] = useState({});
   let h = (e) =>
     u((t) => {
       let n = {
@@ -207,7 +211,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
   let askApproval = () => {
     // the button is never dead: it says what is missing
     if (!tax) return toast('Choose GST bill or Normal bill at the top', 'neg');
-    if (!g.length) return toast('Choose the item first', 'neg');
+    if (!g.length) return toast('Choose the SKU first', 'neg');
     if (!l.buyer.use && !String(l.buyer.name || '').trim()) return toast('Type the name of the buyer', 'neg');
     if (floorReason.trim().length < 4) return toast('Write the reason for the lower price', 'neg');
     let ok = act(
@@ -234,13 +238,93 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       onClose();
     }
   };
+  /** One unit with its serial number. `alone`: the only one of its SKU, so the SKU stands here too. */
+  let unitRow = (e, alone) => {
+              let t = e.id in l.picked;
+              return (
+                <li
+                  key={e.id}
+                  className={cx(
+                    'flex shrink-0 flex-wrap items-center gap-3 rounded-xl border bg-surface px-3 py-2.5 transition sm:flex-nowrap',
+                    t ? 'border-brand ring-2 ring-brand/15' : 'border-transparent'
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => h(e.id)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <span
+                      className={cx(
+                        'grid h-5 w-5 shrink-0 place-items-center rounded-md border-2',
+                        t ? 'border-brand bg-brand text-brand-ink' : 'border-line'
+                      )}
+                    >
+                      {t && <CheckIcon className="h-3.5 w-3.5" strokeWidth={3} />}
+                    </span>
+                    <span className="min-w-0">
+                      {alone ? (
+                        <>
+                          <b className="block break-words font-mono text-[14px] leading-snug">{e.sku}</b>
+                          <span className="block text-[13px] leading-snug text-ink/80">{c.uname(e)}</span>
+                          <span className="block font-mono text-[12.5px]">{e.serial}</span>
+                        </>
+                      ) : (
+                        <b className="block break-words font-mono text-[13.5px]">{e.serial}</b>
+                      )}
+                      <span className="block text-[12px] text-muted">
+                        {e.cond}
+                        {e.noSerial ? ' · serial number missing' : ''}
+                        {costs && ` · cost ${inr(c.unitCost(e))}`}
+                        {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${inr(listOf(e).wholesale)}`}</b>}
+                        {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${inr(listOf(e).retail)}`}</b>}
+                        {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
+                        {' · '}
+                        {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
+                        {' days '}
+                        {e.status === 'at_dealer' && <b className="text-warn">{`· at ${e.dealer ? c.C(e.dealer).name : 'a dealer'}`}</b>}
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1">
+                        <BillBadge unit={e} short />
+                        {e.warrantyTill && <Badge tone={e.warrantyTill >= TODAY ? 'ok' : 'muted'}>Warranty {fmtDate(e.warrantyTill)}</Badge>}
+                        {e.qc && <Badge tone={e.qc.working === false ? 'neg' : 'ok'}>Checked{e.qc.damage ? ' · damage noted' : ''}</Badge>}
+                      </span>
+                    </span>
+                  </button>
+                  {t && (
+                   <span className="flex w-full shrink-0 flex-col gap-1 sm:w-44">
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      aria-label={`Price of ${c.uname(e)}`}
+                      readOnly={!admin && !asking && listOf(e).price > 0}
+                      autoFocus={l.picked[e.id] === ''}
+                      value={shown(e.id)}
+                      onChange={(t) =>
+                        u((n) => ({
+                          ...n,
+                          picked: {
+                            ...n.picked,
+                            [e.id]: t.target.value,
+                          },
+                        }))
+                      }
+                      placeholder={onTop ? 'Price before GST ₹' : 'Sell price ₹'}
+                      className={cx('h-10 !py-0', !admin && !asking && listOf(e).price > 0 && 'bg-surface2', low.some((x) => x.unit === e.id) && '!border-neg')}
+                    />
+                    <PriceNote list={listOf(e)} admin={admin} own={others.find((x) => x.unit === e.id)} asking={asking} onList={() => u((n) => ({ ...n, picked: { ...n.picked, [e.id]: null } }))} />
+                   </span>
+                  )}
+                </li>
+              );
+    };
   return (
     <Modal
       open={open}
       onClose={onClose}
       wide
       title={l.kind === 'proforma' ? 'New quotation (proforma)' : 'New sale'}
-      sub={l.kind === 'invoice' && nextSaleName(a) ? `Bill number ${nextSaleName(a)}. It is given when you save.` : 'Choose the items from the Stock room'}
+      sub={l.kind === 'invoice' && nextSaleName(a) ? `Bill number ${nextSaleName(a)}. It is given when you save.` : 'Choose the SKU from the stock room'}
       footer={
         <>
           <div className="mr-auto flex items-baseline gap-3 text-[13px]">
@@ -361,81 +445,24 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
               </Badge>
             }
           >
-            Items from stock room
+            SKU from the stock room
           </StepRow>
           <div className="flex gap-2" onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), pickExact())}>
-            <SearchInput value={d} onChange={f} placeholder="Scan the serial, or search model, IMEI, stock no…" className="flex-1" />
+            <SearchInput value={d} onChange={f} placeholder="SKU, brand, model or serial / IMEI" className="flex-1" />
             <ScanButton onRead={pickExact} className="shrink-0" />
           </div>
-          <ul className="scroll-thin mt-2 flex max-h-[300px] flex-col gap-1.5 overflow-y-auto rounded-2xl border border-line bg-surface2/40 p-1.5">
-            {m.map((e) => {
-              let t = e.id in l.picked;
+          <ul className="scroll-thin mt-2 flex max-h-[min(420px,60dvh)] flex-col gap-1.5 overflow-y-auto rounded-2xl border border-line bg-surface2/40 p-1.5">
+            {groups.map((x) => {
+              if (x.units.length === 1) return unitRow(x.units[0], true);
+              let picked = x.units.filter((q) => q.id in l.picked).length;
+              let isOpen = openSku[x.key] ?? (picked > 0 || (!!d.trim() && x.units.length < 6));
               return (
-                <li
-                  key={e.id}
-                  className={cx(
-                    'flex flex-wrap items-center gap-3 rounded-xl border bg-surface px-3 py-2.5 transition sm:flex-nowrap',
-                    t ? 'border-brand ring-2 ring-brand/15' : 'border-transparent'
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => h(e.id)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <span
-                      className={cx(
-                        'grid h-5 w-5 shrink-0 place-items-center rounded-md border-2',
-                        t ? 'border-brand bg-brand text-brand-ink' : 'border-line'
-                      )}
-                    >
-                      {t && <CheckIcon className="h-3.5 w-3.5" strokeWidth={3} />}
-                    </span>
-                    <span className="min-w-0">
-                      <b className="block truncate text-[13px]">{c.uname(e)}</b>
-                      <span className="block truncate text-[11.5px] text-muted">
-                        {e.serial}
-                        {e.noSerial ? ' · serial number missing' : ''}
-                        {costs && ` · cost ${inr(c.unitCost(e))}`}
-                        {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${inr(listOf(e).wholesale)}`}</b>}
-                        {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${inr(listOf(e).retail)}`}</b>}
-                        {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
-                        {' · '}
-                        {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
-                        {' days '}
-                        {e.status === 'at_dealer' && <b className="text-warn">{`· at ${e.dealer ? c.C(e.dealer).name : 'a dealer'}`}</b>}
-                      </span>
-                      <span className="mt-1 flex flex-wrap items-center gap-1">
-                        <BillBadge unit={e} short />
-                        {e.warrantyTill && <Badge tone={e.warrantyTill >= TODAY ? 'ok' : 'muted'}>Warranty {fmtDate(e.warrantyTill)}</Badge>}
-                        {e.qc && <Badge tone={e.qc.working === false ? 'neg' : 'ok'}>Checked{e.qc.damage ? ' · damage noted' : ''}</Badge>}
-                      </span>
-                    </span>
+                <li key={x.key} className={cx('shrink-0 overflow-hidden rounded-xl border bg-surface', picked ? 'border-brand' : 'border-line')}>
+                  <button type="button" aria-expanded={isOpen} onClick={() => setOpenSku({ ...openSku, [x.key]: !isOpen })} className="flex min-h-[60px] w-full items-center gap-2 px-3 py-2.5 text-left">
+                    <SkuLine sku={x.sku} name={x.name} cat={x.cat} conds={x.conds} stock={x.units.length} right={<Badge tone={picked ? 'brand' : 'ok'} className="shrink-0">{picked ? `${picked} of ${x.units.length} picked` : `${x.units.length} in stock`}</Badge>} />
+                    <ChevronDownIcon className={cx('h-4 w-4 shrink-0 text-muted transition', isOpen && 'rotate-180')} />
                   </button>
-                  {t && (
-                   <span className="flex w-full shrink-0 flex-col gap-1 sm:w-44">
-                    <Input
-                      type="number"
-                      inputMode="decimal"
-                      aria-label={`Price of ${c.uname(e)}`}
-                      readOnly={!admin && !asking && listOf(e).price > 0}
-                      autoFocus={l.picked[e.id] === ''}
-                      value={shown(e.id)}
-                      onChange={(t) =>
-                        u((n) => ({
-                          ...n,
-                          picked: {
-                            ...n.picked,
-                            [e.id]: t.target.value,
-                          },
-                        }))
-                      }
-                      placeholder={onTop ? 'Price before GST ₹' : 'Sell price ₹'}
-                      className={cx('h-10 !py-0', !admin && !asking && listOf(e).price > 0 && 'bg-surface2', low.some((x) => x.unit === e.id) && '!border-neg')}
-                    />
-                    <PriceNote list={listOf(e)} admin={admin} own={others.find((x) => x.unit === e.id)} asking={asking} onList={() => u((n) => ({ ...n, picked: { ...n.picked, [e.id]: null } }))} />
-                   </span>
-                  )}
+                  {isOpen && <ul className="flex flex-col gap-1 border-t border-line bg-surface2/50 p-1.5">{x.units.map((q) => unitRow(q))}</ul>}
                 </li>
               );
             })}
@@ -852,13 +879,13 @@ function SaleDetail({ id, onClose }) {
             columns={[
               {
                 key: 'item',
-                label: 'Item',
+                label: 'SKU',
                 mobile: 'title',
                 render: (e) => (
                   <div>
-                    <b>{n.uname(n.U(e.unit))}</b> {n.isReturned(h, e) && <Badge tone="muted">Returned</Badge>}{' '}
+                    <b className="font-mono">{n.U(e.unit).sku || n.uname(n.U(e.unit))}</b> {n.isReturned(h, e) && <Badge tone="muted">Returned</Badge>}{' '}
                     {e.hold && <Badge tone="warn">On hold{e.holdNote ? ` · ${e.holdNote}` : ''}</Badge>}
-                    <div className="font-mono text-[11px] text-muted">{n.U(e.unit).sku}</div>
+                    <div className="text-[12.5px] font-normal text-muted">{n.uname(n.U(e.unit))}</div>
                   </div>
                 ),
               },
@@ -1535,9 +1562,14 @@ function ProformaDetail({ id, onClose, onConverted }) {
         columns={[
           {
             key: 'i',
-            label: 'Item',
+            label: 'SKU',
             mobile: 'title',
-            render: (e) => <b>{r.uname(r.U(e.unit))}</b>,
+            render: (e) => (
+              <span>
+                <b className="font-mono">{r.U(e.unit).sku || r.uname(r.U(e.unit))}</b>
+                <span className="block text-[12.5px] font-normal text-muted">{r.uname(r.U(e.unit))}</span>
+              </span>
+            ),
           },
           {
             key: 's',

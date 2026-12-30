@@ -4,7 +4,11 @@ export function UnitStatus({ u }) {
   let { c } = useStore();
   switch (u.status) {
     case 'in_stock':
-      return (
+      return c.quoted(u) ? (
+        <Badge tone="warn" dot>
+          Reserved · quotation
+        </Badge>
+      ) : (
         <Badge tone="info" dot>
           In stock
         </Badge>
@@ -12,9 +16,7 @@ export function UnitStatus({ u }) {
     case 'at_dealer':
       return (
         <Badge tone="warn" dot>
-          {'At '}
-          {c.C(u.dealer).name}
-          {' · price pending'}
+          Reserved · at {u.dealer ? c.C(u.dealer).name : 'a dealer'}
         </Badge>
       );
     case 'incoming':

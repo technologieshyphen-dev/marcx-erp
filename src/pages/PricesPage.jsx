@@ -121,7 +121,7 @@ export function PricesPage() {
                 Teams
               </Button>
               <Button icon={PlusIcon} onClick={() => setAdding('')}>
-                Add new item
+                New SKU
               </Button>
             </>
           )
@@ -180,7 +180,7 @@ export function PricesPage() {
                 onRow={owner ? open : undefined}
                 hide={[!whole && 'w'].filter(Boolean)}
                 columns={[
-                  { key: 'm', label: 'Item', mobile: 'title', render: (r) => (<span><b className="block">{r.item.brand} {r.item.model}</b><span className="font-mono text-[11.5px] font-normal text-muted">{r.item.sku}</span></span>) },
+                  { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px]">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
                   { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
                   { key: 'b', label: 'Buying rate', num: true, mobile: 'sub', render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : <span className="text-muted">no buying rate</span>) },
                   { key: 'w', label: 'Wholesale', num: true, render: (r) => (r.wholesale ? inr(r.wholesale) : '—') },
@@ -193,7 +193,7 @@ export function PricesPage() {
             ) : (
               <Empty
                 text={q ? `“${q}” is not in the list` : 'Nothing here'}
-                action={owner && q && <Button size="sm" icon={PlusIcon} onClick={() => setAdding(q)}>Add new item</Button>}
+                action={owner && q && <Button size="sm" icon={PlusIcon} onClick={() => setAdding(q)}>New SKU</Button>}
               />
             )}
             {list.length > 400 && <Hint>The first 400 are shown. Search to see the others.</Hint>}

@@ -212,7 +212,7 @@ export const ADD_AREAS = [
 /** Where this role can add when nothing is chosen for the login. */
 export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMISSIONS[role]?.[a] === 'full' || (role === 'staff' && a === 'purchases'));
 /** The ticks that make sense for a role. */
-export const addAreasFor = (role) => ADD_AREAS.filter(([a]) => PERMISSIONS[role]?.[a] || (role === 'staff' && a === 'payments'));
+export const addAreasFor = (role) => ADD_AREAS.filter(([a]) => (role === 'staff' ? ['purchases', 'sales', 'payments'].includes(a) : PERMISSIONS[role]?.[a]));
 /** May this login enter something new there? */
 export const canAdd = (u, area) => {
   if (!u || u.role === 'investor') return false;
@@ -220,6 +220,7 @@ export const canAdd = (u, area) => {
   if (isAdmin(u)) return true;
   // paying a seller later than with the bill: only when it is ticked, and only for the own purchases
   if (ownWorkOnly(u) && area === 'payments') return Array.isArray(u.adds) && u.adds.includes('payments');
+  if (ownWorkOnly(u) && !['purchases', 'sales'].includes(area)) return false;
   if (!PERMISSIONS[u.role]?.[area]) return false; // a page the role cannot open
   return (Array.isArray(u.adds) ? u.adds : roleAdds(u.role)).includes(area);
 };

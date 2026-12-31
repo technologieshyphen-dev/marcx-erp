@@ -2,7 +2,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import * as A from '../src/lib/actions.js';
-import { can, canAdd } from '../src/lib/access.js';
+import { addAreasFor, can, canAdd } from '../src/lib/access.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays } from '../src/lib/format.js';
 import { holdProblem, holds, pfState } from '../src/lib/holds.js';
@@ -217,6 +217,8 @@ test('17: what a staff login may open', () => {
   for (const page of ['stock', 'items', 'sales', 'staffprofit', 'partners', 'investors', 'banking', 'today', 'dues', 'receipts', 'payments', 'expenses', 'credit', 'reports', 'gst', 'docs', 'exports', 'settings', 'users', 'audit', 'bin', 'returns', 'alerts', 'followups']) assert.equal(can(st, page), false, page);
   for (const page of ['home', 'purchases', 'bills', 'custdocs', 'prices', 'contacts', 'mymoney', 'attendance', 'hr', 'payroll', 'approvals']) assert.equal(can(st, page), true, page);
   assert.deepEqual([canAdd(st, 'purchases'), canAdd(st, 'sales'), canAdd(st, 'payments')], [true, false, false]);
+  assert.deepEqual(addAreasFor('staff').map(([a]) => a), ['purchases', 'sales', 'payments']);
+  assert.equal(canAdd({ ...st, adds: ['purchases', 'payroll', 'expenses'] }, 'payroll'), false);
   assert.deepEqual([canAdd({ ...st, adds: ['sales'] }, 'sales'), can({ ...st, adds: ['sales'] }, 'sales')], [true, true]);
 });
 

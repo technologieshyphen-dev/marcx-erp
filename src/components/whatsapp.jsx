@@ -137,7 +137,7 @@ function TextSheet({ k, now, run, busy, connected, onClose }) {
 }
 
 export function WhatsAppCard() {
-  const { S, user, mode, toast, syncNow, saveNow } = useStore();
+  const { S, user, mode, toast, syncNow, saveNow, confirm } = useStore();
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState('');
@@ -178,7 +178,7 @@ export function WhatsAppCard() {
             <Button size="sm" variant="secondary" icon={RefreshCwIcon} disabled={busy} onClick={() => run({ do: 'refresh' }, 'Up to date')}>
               Refresh
             </Button>
-            <Button size="sm" variant="ghost" className="text-neg" icon={UnplugIcon} disabled={busy} onClick={() => run({ do: 'disconnect' }, 'WhatsApp Business is disconnected')}>
+            <Button size="sm" variant="ghost" className="text-neg" icon={UnplugIcon} disabled={busy} onClick={() => confirm({ title: 'Disconnect WhatsApp Business?', text: 'No message goes out by itself any more. The WhatsApp button on the bills works as before.', money: false, word: 'DISCONNECT', tone: 'danger', yes: 'Yes, disconnect', run: () => run({ do: 'disconnect' }, 'WhatsApp Business is disconnected') })}>
               Disconnect
             </Button>
           </span>
@@ -199,7 +199,7 @@ export function WhatsAppCard() {
             return (
               <li key={k} className="flex flex-wrap items-center gap-3 px-3.5 py-3">
                 <div className="min-w-[210px] flex-1">
-                  <Toggle checked={!!t.on} disabled={busy} onChange={(v) => run({ do: 'save', key: k, on: v })} label={WA_TEMPLATES[k].label} hint={`Sent ${WA_TEMPLATES[k].when}`} />
+                  <Toggle checked={!!t.on} disabled={busy} onChange={(v) => confirm({ title: `${WA_TEMPLATES[k].label}: switch it ${v ? 'on' : 'off'}?`, text: v ? `Goes out by itself, ${WA_TEMPLATES[k].when}.` : 'Nobody gets this message any more.', money: false, yes: `Yes, switch it ${v ? 'on' : 'off'}`, run: () => run({ do: 'save', key: k, on: v }) })} label={WA_TEMPLATES[k].label} hint={`Sent ${WA_TEMPLATES[k].when}`} />
                 </div>
                 <Badge tone={tone}>{label}</Badge>
                 <Button size="sm" variant="secondary" icon={PencilIcon} onClick={() => setOpen(k)}>
@@ -220,7 +220,7 @@ export function WhatsAppCard() {
           <Field label="Report message goes to">
             <Input inputMode="tel" value={rule.reportTo} onChange={(e) => setRule({ ...rule, reportTo: e.target.value })} placeholder="Your own mobile" />
           </Field>
-          <Button variant="secondary" disabled={busy} onClick={() => run({ do: 'save', reminder: { every: rule.every, after: rule.after }, reportTo: rule.reportTo }, 'Saved')}>
+          <Button variant="secondary" disabled={busy} onClick={() => confirm({ title: 'Save the reminder rule?', lines: [['Every', `${rule.every} days`], ['Extra days', String(rule.after)], rule.reportTo && ['Report goes to', rule.reportTo]], money: false, yes: 'Yes, save', run: () => run({ do: 'save', reminder: { every: rule.every, after: rule.after }, reportTo: rule.reportTo }, 'Saved') })}>
             Save
           </Button>
         </div>
@@ -231,7 +231,7 @@ export function WhatsAppCard() {
               <Field label="Send a test message to" className="w-56">
                 <Input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="10-digit mobile" />
               </Field>
-              <Button variant="secondary" icon={SendIcon} disabled={busy || !phone} onClick={() => run({ do: 'test', phone }, 'Test sent')}>
+              <Button variant="secondary" icon={SendIcon} disabled={busy || !phone} onClick={() => confirm({ title: `Send a test message to ${phone}?`, money: false, yes: 'Yes, send it', run: () => run({ do: 'test', phone }, 'Test sent') })}>
                 Send test
               </Button>
             </div>

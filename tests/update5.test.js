@@ -18,7 +18,8 @@ const OLD = '2026-12-20T06:00:00.000Z';
 const PAST = { boughtAsha: 23457, boughtBala: 31273, soldHawas: 28911, soldAsha: 35119, repair: 1777, rateBefore: 22229, asked: 26863 };
 const BUYERS = ['Zebra Buyers', 'Yak Traders'];
 const FRESH = { bought: 41357, sold: 47713, buyer: 'Walker Fresh' };
-const LIMITED = ['asha', 'bala', 'office', 'clerk'];
+const LIMITED = ['office', 'clerk'];
+const STAFF = ['asha', 'bala']; // see tests/update8.test.js for the whole of Part 17
 
 let api;
 let book;
@@ -71,8 +72,8 @@ function makeBook() {
   Object.assign(s.purchases.find((p) => p.id === id.p5), { date: TODAY });
   id.s3 = sell(id.p5, 'S2', 'asha', FRESH.sold, FRESH.buyer, '9847000013', now);
   id.item = s.items[0].id;
-  setPrice(s, { item: id.item, min: 20001, max: PAST.rateBefore, wholesale: 30303, retail: 34343 }, 'Hawas', OLD);
-  setPrice(s, { item: id.item, min: 20002, max: 20777, wholesale: 30304, retail: 34344 }, 'Hawas', new Date().toISOString());
+  setPrice(s, { item: id.item, retail: PAST.rateBefore, wholesale: 30303 }, 'Hawas', OLD);
+  setPrice(s, { item: id.item, retailMin: 20002, retail: 34344, wholesaleMin: 30304, wholesale: 30304 }, 'Hawas', new Date().toISOString());
   id.unit = Object.fromEntries(['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].map((k) => [k, unit(id[k])]));
   return s;
 }
@@ -86,7 +87,7 @@ before(async () => {
   const own = (await api.call('POST', '/setup', { company: { company: 'TEST TRADERS' }, owner: { name: 'Hawas', username: 'hawas', email: 'h@example.com', password: PW } })).body.token;
   const r = await api.call('POST', '/admin/import', { format: 'MARCX_ERP_BACKUP', version: 1, data: book }, own);
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  for (const u of ['hawas', 'rifan', 'ca', ...LIMITED]) {
+  for (const u of ['hawas', 'rifan', 'ca', ...LIMITED, ...STAFF]) {
     tok[u] = (await api.call('POST', '/auth/login', { login: u, password: PW })).body.token;
     assert.ok(tok[u], u);
   }
@@ -98,7 +99,7 @@ test('Part 0: who may see old prices and buyers', () => {
   assert.deepEqual(['owner', 'admin', 'accountant', 'ops', 'staff', 'billing', 'investor'].filter((role) => seesPast({ role })), ['owner', 'admin', 'accountant']);
   assert.deepEqual(['owner', 'admin', 'accountant'].filter((role) => isAdmin({ role })), ['owner', 'admin']);
   for (const role of ['staff', 'ops', 'billing'])
-    for (const page of ['reports', 'exports', 'dues', 'receipts', 'payments', 'banking', 'today', 'gst', 'returns', 'partners', 'audit']) assert.equal(can({ role }, page), false, `${role} ${page}`);
+    for (const page of [...(role === 'staff' ? ['stock', 'items', 'sales', 'staffprofit', 'docs', 'alerts'] : []), 'reports', 'exports', 'dues', 'receipts', 'payments', 'banking', 'today', 'gst', 'returns', 'partners', 'audit']) assert.equal(can({ role }, page), false, `${role} ${page}`);
   assert.equal(mayOpen({ role: 'ops' }, '/party/K1'), false);
   assert.equal(mayOpen({ role: 'ops' }, '/bills'), true);
   assert.equal(mayOpen({ role: 'owner' }, '/profit?t=total'), true);
@@ -121,42 +122,42 @@ test('Part 0: no old price, no sold price and no buyer in the data of staff, off
       assert.ok(!/"profit"|"cost":\d|"floor"/.test(JSON.stringify(rest)), `${uid}: a profit or cost in ${from}`);
     }
   }
+  // staff: their own purchase price, and nothing of all the rest, not even a name
+  for (const [uid, own] of [['asha', PAST.boughtAsha], ['bala', PAST.boughtBala]]) {
+    const text = JSON.stringify(await data(uid));
+    assert.deepEqual(found(text, values), [own], uid);
+    assert.deepEqual(found(text, [...BUYERS, FRESH.sold, FRESH.buyer]), [], uid);
+    assert.ok(!/"profit"|"cost":\d|"floor"/.test(text), uid);
+  }
 });
 
-test('Part 0: what somebody entered today stays readable for him, and for nobody else', async () => {
-  const a = await data('asha');
-  assert.equal(a.purchases.find((p) => p.id === id.p7).total, FRESH.bought);
-  assert.equal(a.units.find((u) => u.id === id.unit.p7).price, FRESH.bought);
-  assert.deepEqual(a.sales.map((s) => [s.id, s.lines[0].price]), [[id.s3, FRESH.sold]]);
-  assert.deepEqual([...new Set(a.pay.map((p) => p.doc))].sort(), [id.p5, id.p7].sort());
-  // her older bills: that they exist, from whom and with which papers
-  const old = a.purchases.find((p) => p.id === id.p1);
-  assert.equal(old.total, null);
-  assert.ok(old.contact && old.staff === 'S2' && !('remark' in old));
-  assert.equal(a.units.find((u) => u.id === id.unit.p1).sale, 'sold');
-  // of the others: the item only
-  const bala = a.purchases.find((p) => p.id === id.p2);
-  assert.deepEqual([bala.total, bala.contact, bala.staff], [null, '', '']);
+test('Part 0: a staff login has its own bills whole, on any day; nobody else has them', async () => {
+  for (const book2 of [book, (() => { const later = structuredClone(book); for (const list of ['purchases', 'sales', 'pay', 'receipts']) for (const r of later[list]) r.enteredAt = OLD; return later; })()]) {
+    const a = redactFor(book2, book2.users.find((u) => u.id === 'asha'));
+    assert.deepEqual(a.purchases.map((p) => p.id).sort(), [id.p1, id.p3, id.p5, id.p6, id.p7].sort());
+    assert.equal(a.purchases.find((p) => p.id === id.p7).total, FRESH.bought);
+    assert.equal(a.units.find((u) => u.id === id.unit.p1).price, PAST.boughtAsha);
+    assert.equal(a.units.find((u) => u.id === id.unit.p1).sale, 'sold', 'sold, without the bill');
+    assert.deepEqual(a.sales, [], 'selling is not ticked for her');
+    assert.deepEqual([...new Set(a.pay.map((p) => p.doc))].sort(), [id.p1, id.p3, id.p5, id.p6, id.p7].sort());
+  }
   for (const uid of ['bala', 'office', 'clerk']) assert.deepEqual(found(JSON.stringify(await data(uid)), [FRESH.bought, FRESH.sold]), [], uid);
-  // the next morning it is gone for her too
-  const later = structuredClone(book);
-  for (const list of ['purchases', 'sales', 'pay', 'receipts']) for (const r of later[list]) r.enteredAt = OLD;
-  assert.deepEqual(found(JSON.stringify(redactFor(later, later.users.find((u) => u.id === 'asha'))), [FRESH.bought, FRESH.sold]), []);
 });
 
-test('Part 0: price list: retail for all, wholesale by the tick, the buying range by the switch, never the days before', () => {
+test('Part 0: price list: the price each login may see, never the days before', () => {
   const row = (s) => s.priceList.find((r) => r.item === id.item);
   const a = row(seen('asha'));
-  assert.deepEqual([a.retail, a.wholesale, a.max, a.history], [34344, undefined, 20777, undefined]);
+  assert.deepEqual([a.retailMin, a.retail, a.wholesale, a.history, a.by], [20002, 34344, undefined, undefined, '']);
   assert.equal(row(seen('office')).history, undefined);
   const c = row(seen('clerk'));
-  assert.deepEqual([c.retail, c.min, c.max, c.wholesale], [34344, 0, 0, undefined]);
-  const off = structuredClone(book);
-  off.settings.staffSeesRange = false;
-  off.users.find((u) => u.id === 'bala').wholesale = true;
-  const b = row(redactFor(off, off.users.find((u) => u.id === 'bala')));
-  assert.deepEqual([b.retail, b.wholesale, b.min, b.max], [34344, 30304, 0, 0]);
-  assert.equal(row(redactFor(off, off.users[0])).max, 20777);
+  assert.deepEqual([c.retail, c.wholesale], [34344, undefined]);
+  // the wholesale price reaches a staff login only when it sells at it
+  const b = structuredClone(book);
+  const bala = b.users.find((u) => u.id === 'bala');
+  bala.priceShown = 'both';
+  assert.equal(row(redactFor(b, bala)).wholesale, undefined);
+  bala.adds = ['purchases', 'sales'];
+  assert.deepEqual([row(redactFor(b, bala)).retail, row(redactFor(b, bala)).wholesale], [34344, 30304]);
 });
 
 test('Part 0: PDFs, the record address and the Excel of the whole book', async () => {
@@ -175,15 +176,20 @@ test('Part 0: PDFs, the record address and the Excel of the whole book', async (
   assert.equal(await pdf('asha', 'purchase', id.p7), 200, 'the voucher of today');
   assert.equal(await pdf('hawas', 'purchase', id.p1), 200);
   assert.equal(await pdf('rifan', 'sale', id.s1), 200);
+  for (const [u, own, other] of [['asha', 'p1', 'p2'], ['bala', 'p2', 'p1']]) {
+    assert.equal(await pdf(u, 'purchase', id[own]), 200, 'an own bill, on any day');
+    for (const [kind, doc] of [['purchase', id[other]], ['cover', id[other]], ['sale', id.s1], ['sale', id.s2], ['statement', book.contacts[0].id], ['account', 'all'], ['receipt', book.receipts[0].id], ['approval', id.unit.p4]]) assert.equal(await pdf(u, kind, doc), 403, `${u} ${kind}`);
+    assert.equal((await fetch(`${api.base}/excel`, { headers: { Authorization: `Bearer ${tok[u]}` } })).status, 403);
+  }
   // a harmless change answers with what the login may read, not with the whole stored record
-  const r = await api.call('PATCH', `/records/units/${encodeURIComponent(id.unit.p2)}`, { location: 'Office' }, tok.bala);
+  const r = await api.call('PATCH', `/records/units/${encodeURIComponent(id.unit.p2)}`, { location: 'Office' }, tok.office);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.record.price, null);
   // the link a seller got today still opens tomorrow
   const link = await api.call('POST', '/pdf/share', { kind: 'purchase', id: id.p7 }, tok.asha);
   assert.equal(link.status, 200);
   assert.equal((await fetch(link.body.url.replace(/^https?:\/\/[^/]+\/api/, api.base))).status, 200);
-  assert.equal((await api.call('POST', '/pdf/share', { kind: 'purchase', id: id.p1 }, tok.asha)).status, 403);
+  assert.equal((await api.call('POST', '/pdf/share', { kind: 'purchase', id: id.p2 }, tok.asha)).status, 403);
 });
 
 test('Part 0: a save by a login without the old prices never wipes them', async () => {
@@ -196,7 +202,7 @@ test('Part 0: a save by a login without the old prices never wipes them', async 
     assert.equal(r.status, 200, `${u}: ${JSON.stringify(r.body)}`);
   };
   const before = await data('hawas');
-  await change('asha', (s) => A.moveUnits(s, { units: [id.unit.p6], to: 'Godown', date: TODAY }, { name: 'Asha' }));
+  await change('office', (s) => A.moveUnits(s, { units: [id.unit.p6], to: 'Godown', date: TODAY }, { name: 'Office' }));
   await change('office', (s) => A.returnFromDealer(s, id.unit.p4));
   await change('office', (s) => (s.contacts.find((k) => k.name === BUYERS[1]).place = 'Kochi'));
   const full = await data('hawas');
@@ -211,7 +217,7 @@ test('Part 0: a save by a login without the old prices never wipes them', async 
   assert.equal(u(await data('office'), 'p4').dealer, '');
 });
 
-test('Part 0: a purchase above the rate is marked on the server when staff do not see the rate', async () => {
+test('Part 0: a purchase for more than the purchase price is marked on the server too', async () => {
   const save = async (u, fn) => {
     const base = await data(u);
     const next = structuredClone(base);
@@ -219,15 +225,17 @@ test('Part 0: a purchase above the rate is marked on the server when staff do no
     const { ops, meta } = diffState(base, next);
     return api.call('POST', '/sync', { v: 10, ops, meta, batch: Math.random().toString(36) }, tok[u]);
   };
-  assert.equal((await save('hawas', (s) => (s.settings.staffSeesRange = false))).status, 200);
-  const buy = (n, price) => (s) => A.createPurchase(s, { date: TODAY, staff: 'S3', goods: 'received', byAdmin: true, seller: { name: 'Seller Two', phone: '9847000002' }, lines: [{ item: id.item, serial: `RG${n}`, cond: 'Used', price }] }, 'bala');
-  assert.equal((await save('bala', buy(1, 25000))).status, 200);
-  assert.equal((await save('bala', buy(2, 20500))).status, 200);
+  const buy = (n, price) => (s) => {
+    const pb = A.createPurchase(s, { date: TODAY, staff: 'S3', goods: 'received', byAdmin: true, seller: { name: 'Seller Two', phone: '9847000002' }, lines: [{ item: id.item, serial: `RG${n}`, cond: 'Used', price }] }, 'bala');
+    delete s.purchases.find((p) => p.id === pb).range; // a phone that says nothing about it
+  };
+  for (const [n, price] of [[1, 36000], [2, 30000]]) {
+    const r = await save('bala', buy(n, price));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  }
   const all = (await data('hawas')).purchases.slice(-2);
   assert.deepEqual(all.map((p) => [p.range.status, p.range.over.length]), [['pending', 1], ['ok', 0]]);
-  assert.equal(all[0].range.over[0].max, 20777);
-  const mine = (await data('bala')).purchases.find((p) => p.id === all[0].id);
-  assert.ok(!JSON.stringify(mine).includes('20777'), 'and the answer to staff does not name the rate');
+  assert.equal(all[0].range.over[0].max, 34344);
 });
 
 test('Part 8: the SKU box: code first, then brand and model, the ones used last on top', async () => {
@@ -264,17 +272,18 @@ test('Part 8: the SKU box: code first, then brand and model, the ones used last 
   assert.deepEqual([daysText([1]), daysText([4, 12]), daysText([])], ['1 day', '4–12 days', '']);
 });
 
-test('Part 8: an item in an open quotation is “Reserved” for everybody, without the name of the buyer', async () => {
+test('Part 8: an item on a proforma is “On hold” for everybody, without the name of the buyer', async () => {
   const { createEngine } = await import('../src/lib/engine.js');
+  const { saveProforma } = await import('../src/lib/proforma.js');
   const s = structuredClone(book);
-  A.createProforma(s, { date: TODAY, tax: 'bos', buyer: { name: BUYERS[1], phone: '9847000012', type: 'dealer' }, lines: [{ unit: id.unit.p6, price: PAST.asked }], byAdmin: true }, s.users[0].id);
+  const pf = saveProforma(s, { date: TODAY, tax: 'bos', buyer: { name: BUYERS[1], phone: '9847000012', type: 'dealer' }, lines: [{ unit: id.unit.p6, price: PAST.asked }], byAdmin: true }, s.users[0].id);
   const unit = s.units.find((u) => u.id === id.unit.p6);
-  assert.equal(createEngine(s).quoted(unit), true);
+  assert.equal(createEngine(s).onHold(unit), pf);
   for (const uid of LIMITED) {
     const v = redactFor(s, s.users.find((u) => u.id === uid));
-    assert.equal(createEngine(v).quoted(v.units.find((u) => u.id === unit.id)), true, uid);
-    assert.deepEqual(found(JSON.stringify({ ...v, contacts: [] }), [PAST.asked, ...BUYERS]), [], uid);
+    assert.equal(createEngine(v).onHold(v.units.find((u) => u.id === unit.id)), true, uid);
+    assert.deepEqual(found(JSON.stringify({ ...v, contacts: [] }), [PAST.asked, ...BUYERS, pf]), [], uid);
   }
   Object.assign(s.proformas[0], { status: 'cancelled' });
-  assert.equal(createEngine(s).quoted(unit), false);
+  assert.equal(createEngine(s).onHold(unit), '');
 });

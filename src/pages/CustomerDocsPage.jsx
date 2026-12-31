@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { AddDocSheet, DocRow } from '../components/documents.jsx';
 import { Badge, Button, Callout, Card, DataTable, DefList, Empty, Hint, PageHeader, PeriodFilter, SearchInput, Select, cx, periodMatch } from '../components/ui.jsx';
-import { can, isAdmin, seesCost, seesDues, teamsOf } from '../lib/access.js';
+import { ownWorkOnly, can, isAdmin, seesCost, seesDues, teamsOf } from '../lib/access.js';
 import { DOC_TYPES, alive, docLabel } from '../lib/actions.js';
 import { customerIndex, customerRow, customerWords } from '../lib/custdocs.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
@@ -51,8 +51,8 @@ function CustomerList() {
           <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
             <Select aria-label="Who" value={f.who} onChange={(e) => set({ who: e.target.value })} options={[['', 'Everyone'], ['seller', 'Sellers'], ['customer', 'Buyers'], ['dealer', 'Dealers']]} />
             <Select aria-label="What is missing" value={f.missing} onChange={(e) => set({ missing: e.target.value })} options={[['', 'Complete or not'], ['aadhaar', 'Aadhaar missing'], ['pan', 'PAN missing'], ['bill', 'Bill pending']]} />
-            <Select aria-label="Staff" value={f.staff} onChange={(e) => set({ staff: e.target.value })} options={[['', 'All staff'], ...S.staff.map((s) => [s.id, s.name])]} />
-            <Select aria-label="Team" value={f.team} onChange={(e) => set({ team: e.target.value })} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} />
+            {!ownWorkOnly(user) && <Select aria-label="Staff" value={f.staff} onChange={(e) => set({ staff: e.target.value })} options={[['', 'All staff'], ...S.staff.map((s) => [s.id, s.name])]} />}
+            {!ownWorkOnly(user) && <Select aria-label="Team" value={f.team} onChange={(e) => set({ team: e.target.value })} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} />}
             <PeriodFilter value={f.period} onChange={(period) => set({ period })} />
           </div>
           <DataTable
@@ -82,7 +82,7 @@ function CustomerList() {
 
 /** PDFs that belong to a deal: made from the book, so they are always right. */
 const madePdfs = (d, user) =>
-  (user.role === 'staff' && d.kind !== 'Purchase') || d.amount == null
+  (user.role === 'staff' && !['Purchase', 'Sale'].includes(d.kind)) || d.amount == null
     ? []
     : d.kind === 'Purchase'
       ? [['purchase', d.id, 'Purchase voucher']]

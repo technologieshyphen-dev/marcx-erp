@@ -24,7 +24,7 @@ export function ToDrawing({ x, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!who || reason.trim().length < 4} onClick={() => change('expenseToDrawing', { id: x.id, who, reason }, { ref: x.desc, summary: `${inr(x.amount)}: expense → drawing of ${c.person(who).name}`, okMessage: 'Changed to a partner drawing' }) && onClose()}>
+          <Button disabled={!who || reason.trim().length < 4} onClick={async () => await change('expenseToDrawing', { id: x.id, who, reason }, { ref: x.desc, summary: `${inr(x.amount)}: expense → drawing of ${c.person(who).name}`, okMessage: 'Changed to a partner drawing' }) && onClose()}>
             Change
           </Button>
         </>
@@ -87,7 +87,7 @@ export function MoveAdvances({ onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!items.length || !!after?.error || reason.trim().length < 4} onClick={() => change('moveAdvances', { items, reason }, { ref: `${items.length} advances`, summary: `${inr(total)} from Expenses to Payroll`, okMessage: `${items.length} advances moved into Payroll` }) && onClose()}>
+          <Button disabled={!items.length || !!after?.error || reason.trim().length < 4} onClick={async () => await change('moveAdvances', { items, reason }, { ref: `${items.length} advances`, summary: `${inr(total)} from Expenses to Payroll`, okMessage: `${items.length} advances moved into Payroll` }) && onClose()}>
             Move {items.length || ''}
           </Button>
         </>

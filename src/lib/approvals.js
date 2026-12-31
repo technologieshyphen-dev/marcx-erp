@@ -103,8 +103,8 @@ export function decideChange(state, { id, approve, comment }, user) {
   assert(r && r.status === 'pending', 'This request is not pending any more');
   // A draft made through Claude is confirmed (or discarded) by the person who made it, or an admin.
   const ownDraft = r.action === 'confirmDraft' && r.by === user?.id;
-  assert(isApprover(user) || ownDraft, 'Only Hawas (super admin) or an admin can approve');
-  assert(!approve || ownDraft || mayDecide(user, r), isDelete(r.action) ? 'Only Hawas can approve a delete' : 'Only Hawas can approve this');
+  assert(isApprover(user) || ownDraft, 'Only the owner or an admin can approve');
+  assert(!approve || ownDraft || mayDecide(user, r), isDelete(r.action) ? 'Only the owner can approve a delete' : 'Only the owner can approve this');
   if (!approve && ownDraft && !comment) comment = 'Discarded';
   if (approve) REQUESTS[r.action].run(state, { ...r.args, approvedBy: user.name, approvedById: user.id, askedBy: r.byName });
   else assert(String(comment || '').trim().length >= 2, 'Write why it is rejected');

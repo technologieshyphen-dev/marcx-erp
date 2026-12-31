@@ -10,7 +10,7 @@ import { api } from '../sync/client.js';
 
 /** Deleted records wait here for 30 days. Admins see them; only the owner deletes. The Google Sheet keeps every one for ever. */
 export function BinPage() {
-  const { S, act, user, toast, saveNow, syncNow } = useStore();
+  const { S, act, user, toast, saveNow, syncNow, confirm } = useStore();
   const [sheet, setSheet] = useState(null);
   useEffect(() => {
     if (user.role === 'owner') api.deletedSheet().then(setSheet, () => null);
@@ -24,18 +24,20 @@ export function BinPage() {
     .filter((b) => textMatch(q, [b.ref, b.party, b.kind, b.reason, b.byName, b.askedBy]))
     .sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const back = async (b) => {
-    if (b.soft) return act((s) => restoreRecord(s, { collection: b.soft, id: b.id }), { action: 'Restored', ref: b.ref }, `${b.ref} is back`);
-    setBusy(b.id);
-    try {
-      await saveNow();
-      await api.restoreBin(b.id);
-      await syncNow();
-      toast(`${b.ref} is back in the book`);
-    } catch (e) {
-      toast(e.message, 'neg');
-    } finally {
-      setBusy('');
-    }
+    if (b.soft) return act((s) => restoreRecord(s, { collection: b.soft, id: b.id }), { action: 'Restored', ref: b.ref }, `${b.ref} is back`, { ask: { title: `Bring ${b.ref} back?`, lines: [b.kind], yes: 'Yes, bring it back' } });
+    return confirm({
+      title: `Bring ${b.ref} back?`,
+      lines: [[b.kind, b.party || b.ref], b.amount > 0 && ['Amount', inr(b.amount), true], ['Deleted by', b.byName || ''], b.reason && ['Reason then', b.reason]],
+      text: 'It counts again, with everything that belonged to it. Money, stock and profit change back.',
+      money: true,
+      yes: 'Yes, bring it back',
+      run: async () => {
+        await saveNow();
+        await api.restoreBin(b.id);
+        await syncNow();
+        toast(`${b.ref} is back in the book`);
+      },
+    });
   };
   const make = async () => {
     setBusy('sheet');

@@ -1,9 +1,9 @@
 // The one daily price list. Every item (SKU) has one line: retail price from–to and wholesale price from–to.
 //   · "retail" and "wholesale" are the upper price, "retailMin" and "wholesaleMin" the lower one; one price = both the same
 //   · which of the two is higher is the owner's business, nothing here compares them
-//   · the buying rate (min, max) is kept beside them, only for the purchase bill
+//   · the retail price is also the purchase price: what we pay somebody we buy from
 //   · the owner changes it (Prices page, Excel or the linked Google Sheet), everybody else only reads it
-//   · each login gets the price Hawas chose for it (Users & roles, "Price shown"): retail, wholesale or both
+//   · each login gets the price the owner chose for it (Users & roles, "Price shown"): retail, wholesale or both
 //   · the purchase bill compares the agreed price with it, a sale takes its price from it
 import { addItem } from './actions.js';
 import { CATEGORIES, categoryNamed, categoryOf } from './catalog.js';
@@ -16,11 +16,10 @@ const assert = (ok, msg) => {
 const byId = (list, id) => (list || []).find((r) => r.id === id);
 /** What an item is sold for: the columns of the Prices page, of Excel and of the Google Sheet. */
 export const SELL_FIELDS = ['retailMin', 'retail', 'wholesaleMin', 'wholesale'];
-export const BUY_FIELDS = ['min', 'max'];
-export const PRICE_FIELDS = [...SELL_FIELDS, ...BUY_FIELDS];
-export const PRICE_LABELS = { retailMin: 'Retail min', retail: 'Retail max', wholesaleMin: 'Wholesale min', wholesale: 'Wholesale max', min: 'Buying rate from', max: 'Buying rate up to' };
+export const PRICE_FIELDS = SELL_FIELDS;
+export const PRICE_LABELS = { retailMin: 'Retail min', retail: 'Retail max', wholesaleMin: 'Wholesale min', wholesale: 'Wholesale max' };
 /** [lower, upper] of one kind of price. */
-const PAIRS = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale'], ['min', 'max']];
+const PAIRS = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale']];
 /** "₹35,500 – ₹36,500", one price "₹40,000", nothing entered "". */
 export const rangeText = (low, high) => (+high > 0 ? (+low > 0 && +low !== +high ? `${inr(low)} – ${inr(high)}` : inr(high)) : '');
 /** Changed days that are kept on each line. Every single change is in the audit log and in the backups as well. */
@@ -34,17 +33,14 @@ const special = (r) => !!(r.team || r.staff || r.cond);
 /** The line of an item in the daily list, or null. */
 export const dayPrice = (e, item) => (e.priceList || []).find((r) => r.item === item && live(r) && !special(r)) || null;
 
-/** All prices of an item for one person: { min, max, retailMin, retail, wholesaleMin, wholesale, rec }. 0 = not entered. */
-export function pricesFor(e, { item, cond = '', team = '', staffId = '' }) {
+/** All prices of an item: { retailMin, retail, wholesaleMin, wholesale, rec }. 0 = not entered. */
+export function pricesFor(e, { item, cond = '', team = '' }) {
   const rows = (e.priceList || []).filter((r) => r.item === item && live(r));
-  const pick = (list) => list.find((r) => r.cond && r.cond === cond) || list.find((r) => !r.cond);
   const base = rows.find((r) => !special(r)) || null;
-  const own = (staffId && pick(rows.filter((r) => r.staff === staffId))) || (team && pick(rows.filter((r) => !r.staff && r.team === team))) || null;
-  const buy = own && +own.max > 0 ? own : base && +base.max > 0 ? base : null;
   const sell = rows.filter((r) => special(r) && !r.staff && +r.retail > 0 && (!r.cond || r.cond === cond));
   const p = priceOf(base);
   const old = priceOf(sell.find((r) => r.team === team) || sell[0]);
-  return { ...p, ...(p.retail ? {} : { retail: old.retail, retailMin: old.retailMin }), min: +buy?.min || 0, max: +buy?.max || 0, buy, rec: base };
+  return { ...p, ...(p.retail ? {} : { retail: old.retail, retailMin: old.retailMin }), rec: base };
 }
 
 const clean = (v) => {
@@ -52,7 +48,7 @@ const clean = (v) => {
   assert(n >= 0, 'A price cannot be below zero');
   return n;
 };
-/** The six prices of a line. A line of before the ranges has one retail and one wholesale price: from and up to are the same. */
+/** The four prices of a line. A line of before the ranges has one retail and one wholesale price: from and up to are the same. */
 function priceOf(r) {
   const p = Object.fromEntries(PRICE_FIELDS.map((k) => [k, +r?.[k] || 0]));
   return { ...p, retailMin: p.retailMin || p.retail, wholesaleMin: p.wholesaleMin || p.wholesale };
@@ -63,7 +59,7 @@ function pairs(p, name = '') {
   const now = { ...p };
   for (const [low, high] of PAIRS) {
     if (now[low] && !now[high]) now[high] = now[low];
-    if (now[high] && !now[low] && high !== 'max') now[low] = now[high];
+    if (now[high] && !now[low]) now[low] = now[high];
     assert(now[low] <= now[high], `${name}${PRICE_LABELS[low]} ${inr(now[low])} is more than ${PRICE_LABELS[high]} ${inr(now[high])}`);
   }
   return now;
@@ -131,8 +127,6 @@ const HEAD = [
   ['brand', /^brand$/],
   ['model', /^(model|model ?\/ ?spec|spec|name|item)$/],
   ['variant', /^variant$/],
-  ['min', /^(min|buying ?min|buy ?min|buy from|buying rate ?min|buying rate from|from)$/],
-  ['max', /^(max|buying ?max|buy ?max|buy up ?to|buying rate ?max|buying rate up to|up to)$/],
   ['retailMin', /^retail( price)? ?(min|from)$/],
   ['retail', /^retail( price)? ?(max|up ?to)$/],
   ['wholesaleMin', /^whole ?sale( price)? ?(min|from)$/],
@@ -430,7 +424,7 @@ export function mergeSheet(e, rows, was = null, choose = {}, by = 'Google Sheet'
 // ---- the sale -------------------------------------------------------------------------------------------------------------
 /**
  * What the list says for a unit. The owner and the admins sell from the wholesale price; everybody else at the price
- * Hawas chose for the login (`shown`): retail, or wholesale. With both, the retail price counts.
+ * The owner chose for the login (`shown`): retail, or wholesale. With both, the retail price counts.
  * → { price, low, kind, … }: a sale begins with `price`, the upper one, and may go down to `low` without asking.
  */
 export function listPrice(e, unit, { admin = false, team = '', shown = 'retail' } = {}) {

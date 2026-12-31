@@ -5,7 +5,7 @@ import { setBrandCode } from '../lib/actions.js';
 import { categoryOf } from '../lib/catalog.js';
 import { SKU_KINDS, SKU_MAX, brandList, changeSkus, findBySku, findItem, planProblems, skuPlan, skuProblem, suggestSku } from '../lib/sku.js';
 import { useStore } from '../store.jsx';
-import { Badge, Button, Callout, Card, Field, Hint, Input, Sheet, cx } from './ui.jsx';
+import { Badge, Button, Card, Field, Input, Sheet, cx } from './ui.jsx';
 
 /** What the app says about the SKU of a form { cat, brand, model, sku, id }: → { sku, auto, need, bad, twin, ok } */
 export function skuState(S, t) {
@@ -45,7 +45,7 @@ export function BrandCodesCard() {
   const admin = ['owner', 'admin'].includes(user.role);
   const [edit, setEdit] = useState(null);
   const list = brandList(S.settings.brandCodes, S.items);
-  const save = () => act((s) => setBrandCode(s, edit.brand, edit.code), { action: 'Changed brand code', detail: `${edit.brand} → ${edit.code}` }, 'Brand code saved') && setEdit(null);
+  const save = async () => await act((s) => setBrandCode(s, edit.brand, edit.code), { action: 'Changed brand code', detail: `${edit.brand} → ${edit.code}` }, 'Brand code saved', { ask: { title: `Use ${edit.code} for ${edit.brand}?`, text: 'For new SKUs. SKUs that are there already stay as they are.', money: false, effect: false, yes: 'Yes, save' } }) && setEdit(null);
   return (
     <Card
       id="sku"
@@ -130,7 +130,6 @@ export function SkuChangeCard() {
   const { S, act, user } = useStore();
   const [typed, setTyped] = useState({});
   const [off, setOff] = useState({});
-  const [sure, setSure] = useState(false);
   const plan = skuPlan(S);
   if (user.role !== 'owner' || !plan.length) return null;
   const rows = plan.map((r) => ({ ...r, sku: typed[r.id] ?? r.next }));
@@ -138,12 +137,27 @@ export function SkuChangeCard() {
   const wrong = planProblems(S, chosen.map(({ id, sku }) => ({ id, sku })));
   const ready = chosen.filter((r) => !wrong[r.id]);
   const open = rows.filter((r) => !off[r.id] && (!r.sku || r.sku.includes('??')));
-  const save = () =>
-    act(
-      (s) => changeSkus(s, ready.map(({ id, sku }) => ({ id, sku }))),
+  const save = async () => {
+    let done = [];
+    const ok = await act(
+      (s) => (done = changeSkus(s, ready.map(({ id, sku }) => ({ id, sku })))),
       { action: 'Changed SKUs to the new format', ref: `${ready.length} items`, detail: ready.map((r) => `${r.old} → ${r.sku}`).join(' · ') },
-      `${ready.length} SKUs changed. The old codes are still found in the search`
-    ) && (setSure(false), setTyped({}));
+      `${ready.length} SKUs changed. The old codes are still found in the search`,
+      {
+        undo: false,
+        ask: {
+          title: `Change ${ready.length} SKU${ready.length === 1 ? '' : 's'} now?`,
+          lines: ready.map((r) => [r.old, r.sku]),
+          text: 'Only the SKU and the spelling of the name change, everywhere at once. No bill number, date, amount, payment, stock count or serial number changes. The old codes are still found in the search.',
+          warn: open.length ? `${open.map((r) => r.old).join(', ')} stay${open.length === 1 ? 's' : ''} as it is: ${open.map((r) => r.need || 'the new SKU').join(', ')} is missing.` : '',
+          word: 'CHANGE',
+          backup: 'Change SKUs',
+          yes: 'Yes, change them',
+        },
+      }
+    );
+    if (ok && done.length) setTyped({});
+  };
   return (
     <Card title={`New SKU for ${plan.length} item${plan.length === 1 ? '' : 's'}`} icon={TagsIcon} sub="Look at the list and correct what you like. Bills, stock and history stay with the item, and the old code is still found in the search">
       <ul className="divide-y divide-line rounded-2xl border border-line">
@@ -168,29 +182,11 @@ export function SkuChangeCard() {
         })}
       </ul>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Button icon={CheckIcon} disabled={!ready.length || Object.keys(wrong).length > 0} onClick={() => setSure(true)}>
+        <Button icon={CheckIcon} disabled={!ready.length || Object.keys(wrong).length > 0} onClick={save}>
           Change {ready.length} SKU{ready.length === 1 ? '' : 's'}
         </Button>
         {open.length > 0 && <Badge tone="warn">{open.length} still open, they stay as they are</Badge>}
       </div>
-      {sure && (
-        <Sheet
-          open
-          onClose={() => setSure(false)}
-          title={`Change ${ready.length} SKUs now?`}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setSure(false)}>
-                Look again
-              </Button>
-              <Button onClick={save}>Change them</Button>
-            </>
-          }
-        >
-          <Callout tone="info">Only the short code changes. No bill, price, date or amount changes. The list of old and new codes goes to the audit log.</Callout>
-          <Hint className="mt-3">You can correct a single SKU later: tap the item in the list.</Hint>
-        </Sheet>
-      )}
     </Card>
   );
 }

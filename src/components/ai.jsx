@@ -145,7 +145,7 @@ export function AiCard() {
   return (
     <Card title="Read with AI" icon={SparklesIcon} sub="A photo of a bill, invoice or ID fills the purchase or sale form" actions={on && st && <Badge tone={st.ok ? 'ok' : 'warn'}>{st.ok ? 'AI is ready' : 'Simple reader'}</Badge>}>
       <div className="grid gap-3">
-        <Toggle checked={on} onChange={(v) => act((s) => saveSettings(s, { ai: { off: !v } }), { action: v ? 'Switched “Read with AI” on' : 'Switched “Read with AI” off' }, v ? 'Read with AI is on' : 'Read with AI is off')} label="Read with AI" hint="It only fills the form. Nothing is saved until somebody presses Save." />
+        <Toggle checked={on} onChange={(v) => act((s) => saveSettings(s, { ai: { off: !v } }), { action: v ? 'Switched “Read with AI” on' : 'Switched “Read with AI” off' }, v ? 'Read with AI is on' : 'Read with AI is off', { ask: { title: v ? 'Switch “Read with AI” on?' : 'Switch “Read with AI” off?', money: false, effect: false, yes: 'Yes' } })} label="Read with AI" hint="It only fills the form. Nothing is saved until somebody presses Save." />
         {on && st && !st.ok && (
           <Callout
             tone="warn"

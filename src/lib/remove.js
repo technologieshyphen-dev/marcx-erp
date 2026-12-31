@@ -93,8 +93,8 @@ function unitFree(e, u) {
   if (u.status === 'at_dealer') no(`${u.serial} is with ${byId(e.contacts, u.dealer)?.name || 'a dealer'} — take it back to stock first`);
   const s = e.sales.find((x) => x.lines.some((l) => l.unit === u.id));
   if (s) no(`${u.serial} is written on ${s.id}${s.status === 'cancelled' ? ' (cancelled)' : ''}. That bill must stay complete, so this cannot be deleted`);
-  const pf = (e.proformas || []).find((x) => !x.deleted && x.status === 'draft' && x.lines.some((l) => l.unit === u.id));
-  if (pf) no(`${u.serial} is on the proforma ${pf.id} — delete that first`);
+  const pf = (e.proformas || []).find((x) => !x.deleted && x.status !== 'cancelled' && x.lines.some((l) => l.unit === u.id || (l.used || []).some((y) => y.unit === u.id)));
+  if (pf) no(`${u.serial} is on the proforma ${pf.id} — cancel that first`);
 }
 const unitExtras = (e, rows, ids) => {
   take(e, rows, 'jobs', (j) => ids.includes(j.unit));
@@ -141,6 +141,7 @@ const HOW = {
   receipts(e, r, rows) {
     openMonth(e, r);
     const mine = e.pay.filter((p) => p.rcpt === r.id);
+    if (mine.some((p) => String(p.doc).startsWith('ADVBACK:'))) no(`A part of ${r.id} was given back to the customer. Delete that refund first`);
     const docs = mine.map((p) => p.doc).filter(Boolean);
     const moved = e.pay.find((p) => p.type === 'realloc' && p.amount < 0 && docs.includes(p.doc) && p.status !== 'cancelled');
     if (moved) no(`A part of this money was moved to another bill (${moved.ref}) — correct the receipt instead`);
@@ -198,9 +199,10 @@ const HOW = {
     return { ref: `${credit.to}${credit.note ? ` · ${credit.note}` : ''}`, party: `came back ${fmtDate(line.date)}`, amount: line.amount, links: ['only this line; the credit itself stays'], back: { credit: credit.id, line, at }, rows };
   },
   proformas(e, p, rows) {
-    if (p.status === 'converted') no(`${p.id} became ${p.invoice} — cancel that invoice instead`);
+    if (p.status === 'converted' || p.invoices?.length) no(`${p.id} became ${(p.invoices || [p.invoice]).join(', ')} — cancel that invoice instead`);
+    if (e.pay.some((x) => x.pf === p.id && !x.type && !x.doc && x.status !== 'cancelled')) no(`An advance was received on ${p.id}. Give it back or use it on a bill first`);
     take(e, rows, 'proformas', (x) => x === p);
-    return { ref: p.id, party: byId(e.contacts, p.contact)?.name || '', amount: p.lines.reduce((a, l) => a + l.price, 0), links: [] };
+    return { ref: p.id, party: byId(e.contacts, p.contact)?.name || '', amount: p.lines.reduce((a, l) => a + l.price * (l.unit ? 1 : +l.qty || 1), 0), links: [] };
   },
   salPay(e, x, rows) {
     openMonth(e, x);

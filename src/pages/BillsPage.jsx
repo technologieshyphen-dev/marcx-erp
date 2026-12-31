@@ -4,11 +4,12 @@ import { useNavigate } from 'react-router';
 import { AddDocSheet, BillBadge, KycBadge } from '../components/documents.jsx';
 import { inr } from '../lib/format.js';
 import { Button, Card, DataTable, PageHeader, SearchInput, Select, Stat, Tabs } from '../components/ui.jsx';
-import { isAdmin, seesCost, teamsOf } from '../lib/access.js';
+import { isAdmin, ownWorkOnly, seesCost, teamsOf } from '../lib/access.js';
 import { addFollowup, setBillStatus } from '../lib/actions.js';
 import { TODAY, fmtDate, waLink } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
+import { ByFilter } from '../components/entry.jsx';
 
 const plusDays = (n) => {
   const d = new Date(`${TODAY}T00:00:00Z`);
@@ -23,6 +24,7 @@ export function BillsPage() {
   const [tab, setTab] = useFilterParam('pending');
   const [q, setQ] = useState('');
   const [team, setTeam] = useState('');
+  const [who, setWho] = useState('');
   const [adding, setAdding] = useState(null);
   const [kyc, setKyc] = useState(null);
   /** WhatsApp to the seller; the message never asks for the full Aadhaar number. */
@@ -31,7 +33,7 @@ export function BillsPage() {
   const units = S.units
     .filter((u) => !['returned', 'sent_back'].includes(u.status))
     .filter((u) => c.P(u.pb)?.contact !== '' || isAdmin(user))
-    .filter((u) => !team || c.P(u.pb)?.team === team);
+    .filter((u) => (!team || c.P(u.pb)?.team === team) && (!who || c.enteredBy(c.P(u.pb) || {}) === who));
   const by = (st) => units.filter((u) => c.billStatusOf(u) === st);
   // The same count as the Stock room and the dashboard: units still with us. Sold ones are shown apart.
   const withUs = (u) => ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status);
@@ -39,7 +41,7 @@ export function BillsPage() {
   const pendingSold = by('pending').filter((u) => !withUs(u));
   const noId = c
     .purchases()
-    .filter((p) => p.contact && !c.kycOf(p.contact).length && (!team || p.team === team))
+    .filter((p) => p.contact && !c.kycOf(p.contact).length && (!team || p.team === team) && (!who || c.enteredBy(p) === who))
     .filter((p) => textMatch(q, [p.id, c.billNo(p.id), c.C(p.contact).name, c.C(p.contact).phone, c.staffName(p.staff)]))
     .sort((a, b) => b.date.localeCompare(a.date));
   const idByStaff = Object.entries(noId.reduce((m, p) => ({ ...m, [p.staff]: (m[p.staff] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
@@ -64,7 +66,7 @@ export function BillsPage() {
         <Stat label="In stock without bill" value={pendingHere.length} sub={pendingSold.length ? `+ ${pendingSold.length} already sold` : ''} tone="warn" onClick={() => setTab('pending')} />
         <Stat label="Bill received" value={by('received').length} tone="ok" onClick={() => setTab('received')} />
         <Stat label="Seller has no bill" value={by('none').length} onClick={() => setTab('none')} />
-        <Stat label="Purchases without seller ID" value={noId.length} tone={noId.length ? 'neg' : 'ok'} sub={`${open.length} open reminders`} onClick={() => setTab('kyc')} />
+        <Stat label="Purchases without seller ID" value={noId.length} tone={noId.length ? 'neg' : 'ok'} sub={ownWorkOnly(user) ? '' : `${open.length} open reminders`} onClick={() => setTab('kyc')} />
       </div>
       <Card>
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -81,9 +83,10 @@ export function BillsPage() {
             ]}
           />
         </div>
-        <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_200px]">
+        <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_auto_auto]">
           <SearchInput value={q} onChange={setQ} placeholder="Serial, seller, original bill no, shop" />
-          {isAdmin(user) && <Select value={team} onChange={(e) => setTeam(e.target.value)} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} />}
+          {isAdmin(user) && <ByFilter rows={S.purchases} value={who} onChange={setWho} />}
+          {isAdmin(user) && <Select aria-label="Team" value={team} onChange={(e) => setTeam(e.target.value)} options={[['', 'All teams'], ...teamsOf(S.settings).map((t) => [t.id, t.name])]} />}
         </div>
         {tab === 'kyc' ? (
           <>
@@ -153,11 +156,11 @@ export function BillsPage() {
                     <Button size="sm" icon={CameraIcon} onClick={() => setAdding(u)}>
                       Attach
                     </Button>
-                    <Button size="sm" variant="ghost" icon={BellPlusIcon} onClick={() => remind(u)}>
+                    <Button size="sm" variant="ghost" icon={BellPlusIcon} className={ownWorkOnly(user) ? 'hidden' : ''} onClick={() => remind(u)}>
                       Remind
                     </Button>
                     {c.billStatusOf(u) === 'pending' && (
-                      <Button size="sm" variant="ghost" onClick={() => act((s) => setBillStatus(s, { units: [u.id], status: 'none' }), { action: 'Marked: seller has no bill', ref: u.serial }, 'Marked “no bill”')}>
+                      <Button size="sm" variant="ghost" onClick={() => act((s) => setBillStatus(s, { units: [u.id], status: 'none' }), { action: 'Marked: seller has no bill', ref: u.serial }, 'Marked “no bill”', { ask: { title: `The seller has no bill for ${u.serial}?`, text: 'You can still add a bill later.', yes: 'Yes, mark it' } })}>
                         No bill
                       </Button>
                     )}
@@ -171,7 +174,7 @@ export function BillsPage() {
       {kyc && <AddDocSheet pb={kyc.id} kycOnly onClose={() => setKyc(null)} />}
       {adding && <AddDocSheet pb={adding.pb} unit={adding.id} onClose={() => setAdding(null)} />}
       <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted">
-        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Only Hawas can delete a file.
+        <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Only the owner can delete a file.
       </div>
     </>
   );

@@ -1,7 +1,7 @@
 // Header button + dialog that shows where the ERP data is saved (Google Drive or this browser)
 // and offers sync, JSON backup and restore.
 import { useEffect, useRef, useState } from "react";
-import { can } from "../lib/access.js";
+import { can, ownWorkOnly } from "../lib/access.js";
 import { fmtDateTime } from "../lib/format.js";
 import { api, downloadExcel } from "../sync/client.js";
 import { useStore } from "../store.jsx";
@@ -54,7 +54,7 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 function DriveDialog({ open, onClose }) {
   const ref = useRef(null);
   const fileRef = useRef(null);
-  const { S, mode, sync, syncNow, restoreBackup, user, toast, health } =
+  const { S, mode, sync, syncNow, restoreBackup, user, toast, health, confirm } =
     useStore();
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -114,15 +114,21 @@ function DriveDialog({ open, onClose }) {
         text = await entry.async("string");
       } else text = await file.text();
       const pack = JSON.parse(text);
-      if (
-        !confirm(
-          "Replace ALL current ERP records with this backup? A copy of the current data is kept first.",
-        )
-      )
-        return;
-      await restoreBackup(pack);
-      toast("Backup restored");
-      setMessage("Backup restored.");
+      // the popup stands on the page itself, so this window closes first
+      onClose();
+      await confirm({
+        title: "Replace the whole book with this backup?",
+        lines: [["File", file.name], pack.createdAt && ["Made on", fmtDateTime(pack.createdAt)]],
+        warn: "Everything entered after this backup is gone from the book.",
+        text: "A copy of the book as it is now is kept first.",
+        word: "RESTORE",
+        tone: "danger",
+        yes: "Yes, replace everything",
+        run: async () => {
+          await restoreBackup(pack);
+          toast("Backup restored");
+        },
+      });
     });
 
   const status =
@@ -241,14 +247,21 @@ function DriveDialog({ open, onClose }) {
             <button
               type="button"
               disabled={!!busy}
-              onClick={() =>
-                run("google", async () => {
-                  const { authUrl } = await api.googleConnect({});
-                  window.location.href = authUrl;
-                })
-              }
+              onClick={() => {
+                onClose();
+                confirm({
+                  title: "Connect the Google account again?",
+                  text: "Google opens and asks you to sign in with the company’s account. Your data stays where it is.",
+                  money: false,
+                  yes: "Yes, open Google",
+                  run: async () => {
+                    const { authUrl } = await api.googleConnect({});
+                    window.location.href = authUrl;
+                  },
+                });
+              }}
             >
-              {busy === "google" ? "Opening Google…" : "Reconnect Google"}
+              Reconnect Google
             </button>
           )}
         </div>
@@ -294,6 +307,14 @@ export function DriveSyncButton() {
   const { user, mode, sync } = useStore();
   const [open, setOpen] = useState(false);
   if (!user) return null;
+  // a staff login sees only whether its work is saved, nothing about the company’s Drive
+  if (ownWorkOnly(user))
+    return (
+      <span className="marcx-drive-trigger" role="status" title={label(mode, sync)} aria-label={label(mode, sync)}>
+        <CloudIcon />
+        <span className="marcx-dot" data-state={DOT[sync.status] || "offline"} />
+      </span>
+    );
   return (
     <>
       <button

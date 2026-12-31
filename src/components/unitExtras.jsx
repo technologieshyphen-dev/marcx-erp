@@ -108,8 +108,8 @@ export function MoveSheet({ unitIds: first, onClose }) {
           <Button
             icon={MapPinIcon}
             disabled={!unitIds.length}
-            onClick={() =>
-              act((s) => moveUnits(s, { units: unitIds, to, date, note: [note, eway && `E-way bill ${eway}`].filter(Boolean).join(' · ') }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`) && onClose()
+            onClick={async () =>
+              await act((s) => moveUnits(s, { units: unitIds, to, date, note: [note, eway && `E-way bill ${eway}`].filter(Boolean).join(' · ') }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`, { ask: { title: `Move ${unitIds.length} item${unitIds.length === 1 ? '' : 's'} to ${to}?`, lines: unitIds.slice(0, 8).map((u) => c.U(u)?.serial), yes: 'Yes, move' } }) && onClose()
             }
           >
             Move
@@ -183,7 +183,7 @@ export function JobSheet({ unit, job, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={WrenchIcon} onClick={() => act((s) => saveJob(s, f, user), { action: job ? 'Updated job card' : 'Opened job card', ref: unit.serial, detail: `${f.problem} · ${f.status}${f.status === 'Done' ? ` · ${inr(+f.cost || 0)}` : ''}` }, 'Job card saved') && onClose()}>
+          <Button icon={WrenchIcon} onClick={async () => await act((s) => saveJob(s, f, user), { action: job ? 'Updated job card' : 'Opened job card', ref: unit.serial, detail: `${f.problem} · ${f.status}${f.status === 'Done' ? ` · ${inr(+f.cost || 0)}` : ''}` }, 'Job card saved', { ask: { title: job ? 'Save this job card?' : 'Open this job card?', lines: [f.problem, ['Status', f.status], +f.cost > 0 && ['Cost', inr(+f.cost)]], yes: 'Yes, save' } }) && onClose()}>
             Save
           </Button>
         </>
@@ -357,10 +357,10 @@ export function AddSerialSheet({ unit, onClose }) {
   const change = useChange();
   const [v, setV] = useState('');
   const sold = unit.status === 'sold';
-  const save = () => {
+  const save = async () => {
     const ok = sold
-      ? change('addSerial', { unit: unit.id, serial: v, reason: `Serial of ${unit.serial} found` }, { ref: unit.serial, summary: `${unit.serial} → ${v}`, okMessage: 'Serial number added' })
-      : act((s) => addSerial(s, { unit: unit.id, serial: v }, user), { action: 'Added serial number', ref: unit.serial, detail: `${unit.serial} → ${v} · ${c.uname(unit)}` }, 'Serial number added');
+      ? await change('addSerial', { unit: unit.id, serial: v, reason: `Serial of ${unit.serial} found` }, { ref: unit.serial, summary: `${unit.serial} → ${v}`, okMessage: 'Serial number added' })
+      : await act((s) => addSerial(s, { unit: unit.id, serial: v }, user), { action: 'Added serial number', ref: unit.serial, detail: `${unit.serial} → ${v} · ${c.uname(unit)}` }, 'Serial number added', { ask: { title: 'Save this serial number?', lines: [['Now', unit.serial], ['Then', v, true]], yes: 'Yes, save' } });
     if (ok) onClose();
   };
   return (

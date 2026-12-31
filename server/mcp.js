@@ -2,10 +2,10 @@
 // using the same ERP logins and permissions. Every write becomes a draft / proforma / pending entry that
 // the user confirms in the app (Approvals → Confirm); nothing is posted to the books directly.
 import crypto from 'node:crypto';
-import { can, isAdmin, seesCost, seesInvestors, seesRange, teamsOf } from '../src/lib/access.js';
+import { can, canAdd, isAdmin, seesCost, seesInvestors, teamsOf } from '../src/lib/access.js';
 import { codesOf, findBySku } from '../src/lib/sku.js';
 import { accountForMode } from '../src/lib/money.js';
-import { createProforma } from '../src/lib/actions.js';
+import { saveProforma } from '../src/lib/proforma.js';
 import * as A from '../src/lib/actions.js';
 import { requestChange } from '../src/lib/approvals.js';
 import { CAPITAL_KINDS } from '../src/lib/capital.js';
@@ -441,7 +441,7 @@ const TOOLS = [
   {
     name: 'get_price_range',
     title: 'Price list',
-    description: 'Today’s prices of a model from the daily price list: the selling price this login may see, from – up to (retail, wholesale or both), and the buying rate if there is one.',
+    description: 'Today’s prices of a model from the daily price list: the selling price this login may see, from – up to (retail, wholesale or both). The retail price is also the purchase price: what we pay when we buy.',
     inputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model, brand or SKU, e.g. "Daikin 1 ton 3 star"' }, condition: { type: 'string', enum: ['New box', 'Used', 'Under warranty', 'Open box', 'Refurbished'] } }, required: ['model'] },
     annotations: { readOnlyHint: true },
     allowed: (u) => can(u, 'prices'),
@@ -452,7 +452,7 @@ const TOOLS = [
       const rows = (S.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && (isAdmin(user) || (!r.team && !r.staff) || r.team === user.team || r.staff === user.staffId) && words.every((w) => `${r.name} ${r.sku} ${codesOf(S.items.find((i) => i.id === r.item)).join(' ')}`.toLowerCase().includes(w)) && (!condition || !r.cond || r.cond === condition));
       need(rows.length, `No price for "${model}"${condition ? ` (${condition})` : ''} in your list`);
       const team = (id) => teamsOf(S.settings).find((t) => t.id === id)?.name || id;
-      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(+r.max ? { buying_rate_min: r.min, buying_rate_max: r.max } : {}), ...(r.retail ? { retail_min: r.retailMin || r.retail, retail_max: r.retail } : {}), ...(r.wholesale ? { wholesale_min: r.wholesaleMin || r.wholesale, wholesale_max: r.wholesale } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
+      return { ranges: rows.slice(0, 20).map((r) => ({ model: r.name, sku: r.sku, condition: r.cond || 'any', ...(r.retail ? (user.role === 'staff' ? { purchase_price_min: r.retailMin || r.retail, purchase_price_max: r.retail } : { retail_min: r.retailMin || r.retail, retail_max: r.retail }) : {}), ...(r.wholesale ? { wholesale_min: r.wholesaleMin || r.wholesale, wholesale_max: r.wholesale } : {}), ...(r.team ? { team: team(r.team) } : {}), notes: r.notes, valid_from: r.from })) };
     },
   },
   {
@@ -526,7 +526,7 @@ const TOOLS = [
       const p = period && /^\d{4}-\d{2}$/.test(period) ? period : c.curPeriod();
       const range = from ? { start: from, end: to || TODAY } : c.pRange(p);
       const names = { sales: 'Sales', purchases: 'Purchases', stock: 'Stock', expenses: 'Expenses', cash: 'Cash & Bank', payments: 'Payments', returns: 'Returns', partner_profit: 'Partner profit' };
-      if (report === 'partner_profit') need(seesInvestors(user), 'Only Hawas can see partner profit');
+      if (report === 'partner_profit') need(seesInvestors(user), 'Only the owner can see partner profit');
       if (['expenses', 'cash'].includes(report)) need(can(user, report === 'cash' ? 'banking' : 'expenses'), 'Your role cannot see this report');
       const sheet = buildSheets(c, S, { from: range.start, to: range.end }).find((s) => s.name === names[report]);
       need(sheet, 'Unknown report');
@@ -594,7 +594,6 @@ const TOOLS = [
         ...accountArg(S, a.account),
         ...(a.remark ? { remark: String(a.remark), remarkPrint: true } : {}),
         rangeReason: a.above_range_reason || '',
-        ...(seesRange(user, S.settings) ? {} : { hideRange: true }),
         kycReason: a.no_id_reason || '',
         notes: `Entered via ${via(user)}`,
       };
@@ -604,8 +603,8 @@ const TOOLS = [
   },
   {
     name: 'create_sale_proforma',
-    title: 'Draft a proforma (quotation)',
-    description: 'Creates an editable proforma for units in stock. It becomes a locked invoice only when the user converts it in the app (and picks GST bill or Normal bill).',
+    title: 'Make a proforma invoice',
+    description: 'Creates a proforma for units in stock and keeps them on hold for the customer. It becomes a locked invoice only when the user converts it in the app (and picks GST bill or Normal bill).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -618,7 +617,7 @@ const TOOLS = [
       required: ['buyer_name', 'buyer_phone', 'items'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
-    allowed: (u) => can(u, 'sales', 'full'),
+    allowed: (u) => canAdd(u, 'sales'),
     async run(a, user, ctx) {
       const { view: S } = await load(user, ctx);
       need(!(user.role === 'billing' && a.tax === 'bos'), 'Your login makes GST bills only');
@@ -631,10 +630,10 @@ const TOOLS = [
       const id = await write(
         user,
         ctx,
-        (s) => createProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', gstOnTop: true, lines, note: a.note || `Made via ${via(user)}`, byAdmin: isAdmin(user) }, user.id),
+        (s) => saveProforma(s, { date: TODAY, buyer: { name: a.buyer_name, phone: String(a.buyer_phone).replace(/\D/g, '').slice(-10), type: 'dealer' }, tax: a.tax || 'margin', lines, note: a.note || `Made via ${via(user)}`, byAdmin: isAdmin(user) }, user.id),
         { action: 'Created proforma', detail: `${lines.length} item(s) for ${a.buyer_name}` }
       );
-      return { proforma: id, status: 'draft — open Sales → Proformas to convert it to an invoice', total: lines.reduce((s, l) => s + l.price, 0) };
+      return { proforma: id, status: 'draft, the items are on hold. Open Sales → Proforma to convert it to an invoice', total: lines.reduce((s, l) => s + l.price, 0) };
     },
   },
   {
@@ -716,11 +715,11 @@ TOOLS.push(
     annotations: { readOnlyHint: false, destructiveHint: false },
     allowed: (u) => can(u, 'bills', 'own') || can(u, 'purchases', 'own'),
     async run(a, user, ctx) {
-      const { r, state } = await load(user, ctx);
+      const { r, state, view } = await load(user, ctx);
       let unit = null;
       let pbId = (state.purchases || []).find((p) => p.id === a.purchase || buyName(p) === String(a.purchase || '').toUpperCase())?.id || a.purchase;
       if (a.serial) {
-        unit = state.units.find((u) => u.serial.toUpperCase() === String(a.serial).trim().toUpperCase());
+        unit = view.units.find((u) => u.serial.toUpperCase() === String(a.serial).trim().toUpperCase());
         need(unit, `No unit with serial ${a.serial}`);
         pbId = unit.pb;
       }

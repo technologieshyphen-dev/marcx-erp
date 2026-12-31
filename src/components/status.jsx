@@ -4,9 +4,9 @@ export function UnitStatus({ u }) {
   let { c } = useStore();
   switch (u.status) {
     case 'in_stock':
-      return c.quoted(u) ? (
+      return c.onHold(u) ? (
         <Badge tone="warn" dot>
-          Reserved · quotation
+          On hold – {c.onHold(u) === true ? 'proforma' : c.onHold(u)}
         </Badge>
       ) : (
         <Badge tone="info" dot>

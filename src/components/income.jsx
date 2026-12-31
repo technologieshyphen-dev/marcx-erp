@@ -21,7 +21,7 @@ export function IncomeForm({ first, onClose }) {
   const { S, c, act, user } = useStore();
   const [f, setF] = useState(() => ({ cat: INCOME_CATS[0], amount: '', date: TODAY, desc: '', ref: '', ...startVia(S, user, 'income', 'Bank'), ...first }));
   const set = (x) => setF((o) => ({ ...o, ...x }));
-  const save = () => act((s) => addIncome(s, f, user), { action: 'Added other income', ref: f.cat, detail: `${rupees(+f.amount || 0)} · ${c.acctOf(f)}` }, 'Other income saved', { undo: true }) && onClose();
+  const save = async () => await act((s) => addIncome(s, f, user), { action: 'Added other income', ref: f.cat, detail: `${rupees(+f.amount || 0)} · ${c.acctOf(f)}` }, 'Other income saved', { ask: { title: 'Save this income?', lines: [[f.cat, rupees(+f.amount || 0), true], ['Received by', c.acctOf(f)], ['Date', fmtDate(f.date)]], yes: 'Yes, save' }, undo: true }) && onClose();
   return (
     <Modal
       open

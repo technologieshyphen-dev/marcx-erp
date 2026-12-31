@@ -100,7 +100,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
     const ok = act(
       (s) => requestChange(s, { action: 'deleteMany', args: { items: chosen, reason }, ref: go.length === 1 ? go[0].ref : `${go.length} records`, summary: `${names}${go.length > 3 ? ` and ${go.length - 3} more` : ''} · ${inr(plan.total)}` }, user),
       { action: 'Asked to delete', ref: names, detail: `${reason} · ${go.length} record(s) · ${inr(plan.total)}` },
-      'Sent to Hawas for approval'
+      'Sent to the owner for approval'
     );
     if (ok) finish();
   };
@@ -112,7 +112,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
       <Sheet
         open
         onClose={onClose}
-        title={owner ? `${word} ${what}?` : `Ask Hawas to ${word.toLowerCase()} ${what}?`}
+        title={owner ? `${word} ${what}?` : `Ask the owner to ${word.toLowerCase()} ${what}?`}
         footer={
           <>
             <Button variant="secondary" className="flex-1" onClick={onClose}>
@@ -127,7 +127,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
         {plan.total > 0 && <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>}
         <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. It can be brought back from the recycle bin for ${BIN_DAYS} days.` : 'It keeps its number and shows “Cancelled”.'}</p>
         {go.length === 1 && first.links.length > 0 && <p className="mt-2 text-[13px] text-muted">{first.links.join(' · ')}</p>}
-        <p className="mt-2 text-[13px] text-muted">{owner ? 'Next: the reason, and the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first.' : 'Next: the reason. Then Hawas decides. Nothing is deleted before that.'}</p>
+        <p className="mt-2 text-[13px] text-muted">{owner ? 'Next: the reason, and the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first.' : 'Next: the reason. Then the owner decides. Nothing is deleted before that.'}</p>
       </Sheet>
     );
   }
@@ -137,7 +137,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
       onTop
       onClose={onClose}
       title={go.length ? `${owner ? word : `Ask to ${word.toLowerCase()}`} ${go.length} record${go.length === 1 ? '' : 's'}${plan.total > 0 ? ` · ${inr(plan.total)}` : ''}` : 'This cannot be deleted'}
-      sub={owner ? 'Check the list, write the reason, type the code from the company mailbox' : 'Only Hawas can delete. He decides about the whole group at once'}
+      sub={owner ? 'Check the list, write the reason, type the code from the company mailbox' : 'Only the owner can delete. He decides about the whole group at once'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -150,7 +150,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
               </Button>
             ) : (
               <Button icon={SendIcon} disabled={!ready} onClick={ask}>
-                Ask Hawas to delete
+                Ask the owner to delete
               </Button>
             ))}
         </>

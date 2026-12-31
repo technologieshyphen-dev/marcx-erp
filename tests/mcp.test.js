@@ -41,7 +41,7 @@ test('OAuth: register → sign in with the ERP login → code → token (PKCE)',
   assert.equal(pageRes.status, 200);
   assert.match(await pageRes.text(), /Connect Claude/);
   const bad = await raw('POST', `/oauth/authorize?${q}`, new URLSearchParams({ login: 'hawas', password: 'wrong' }).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
-  assert.match(await bad.text(), /Wrong password/);
+  assert.match(await bad.text(), /Wrong username or password/);
   const ok = await raw('POST', `/oauth/authorize?${q}`, new URLSearchParams({ login: 'hawas', password: 'Strong#Pass1' }).toString(), { 'Content-Type': 'application/x-www-form-urlencoded' });
   assert.equal(ok.status, 302);
   const back = new URL(ok.headers.get('location'));

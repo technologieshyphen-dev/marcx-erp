@@ -1,21 +1,24 @@
 // HTTP API for MARCX ERP. One handler serves every /api/* route (Vercel function and local dev server).
 import crypto from 'node:crypto';
-import { hashPassword, issueToken, safeEqual, verifyToken } from './auth.js';
+import { issueToken, keepPassword, safeEqual } from './auth.js';
+import { EMAIL_RE, IDLE_MS, checkCode, checkLogin, codeTo, createChallenge, currentUser, endedBefore, keepAlive, loginRoutes, sendCode, spendChallenge } from './logins.js';
 import { config } from './config.js';
 import { googleCreds, resolveStorageMode } from './credentials.js';
 import { postToken, resetAccessToken } from './google.js';
 import { readVault, vaultKind, writeVault } from './vault.js';
 import { waitUntil } from '@vercel/functions';
 import { EXCEL_NAME, buildWorkbook } from './excel.js';
-import { codeMail, companyMail, linkMail, mailAvailable, maskEmail, sendMail } from './mail.js';
+import { codeMail, companyMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
-import { can, isAdmin, seesDues, seesPast } from '../src/lib/access.js';
+import { can, canAdd, isAdmin, ownWorkOnly, seesDues, seesPast } from '../src/lib/access.js';
+import { pfState } from '../src/lib/holds.js';
+import { markSent } from '../src/lib/proforma.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { BUILD } from '../src/lib/build.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { makeClient, mcpRoutes } from './mcp.js';
-import { canSeeBill, canSeePurchase, canUseDeal, redactFor, visibleDocs } from './policy.js';
+import { canSeeBill, canSeePurchase, canUseDeal, publicUser, redactFor, visibleDocs } from './policy.js';
 import { SHAREABLE_DOCS, changeDocType, docLabel, docParty, renameDocument, replaceDocument } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
@@ -33,10 +36,11 @@ import { markAttendance } from '../src/lib/attendance.js';
 import { approvalMails, isLive } from '../src/lib/live.js';
 import { applyOpening, openingTotals } from '../src/lib/opening.js';
 import { hasOldTemps, renameTemps, startBuySeries, startSaleSeries } from '../src/lib/series.js';
-import { deletedBy, isDelete } from '../src/lib/approvals.js';
+import { REQUESTS, deletedBy, isDelete } from '../src/lib/approvals.js';
+import { changedFields } from '../src/lib/changes.js';
 import { mailOn } from '../src/lib/mails.js';
 import { deletedSheet, keepCopies, makeDeletedSheet } from './deleted.js';
-import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailPeople, mailRequests, salaryMail, sendLogged, sendNow, staffMail } from './notify.js';
+import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailPeople, mailRequests, proformaMail, salaryMail, sendLogged, staffMail } from './notify.js';
 import * as wa from './whatsapp.js';
 import { aiStatus, aiToken, readPhoto } from './ai.js';
 import { kickPriceSync, makePriceSheet, sheetStatus, syncPrices, unlinkPriceSheet } from './pricesheet.js';
@@ -132,150 +136,21 @@ async function repo() {
   return new Repo(storage, { onChange: scheduleExcel });
 }
 
-async function currentUser(req, r, { ai = false } = {}) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  const session = verifyToken(token);
-  // the token of an AI connection opens /api/mcp and nothing else, so its entries always wait as drafts
-  if (!session || session.typ !== (ai && session.typ ? 'access' : undefined)) throw httpError(401, 'Your session has ended. Please sign in again.');
-  const user = (await r.users()).find((u) => u.id === session.uid);
-  if (!user || !user.active) throw httpError(401, 'This login is switched off.');
-  if (endedBefore(user.since, session) || (session.typ && endedBefore(user.aiSince, session))) throw httpError(401, 'Your session has ended. Please sign in again.');
-  return ai ? { ...user, via: session.typ ? session.via : '' } : user;
-}
-/** Was this token made before the sign-ins of the login were ended (new link, password reset, "Disconnect")? */
-export const endedBefore = (since, token) => !!since && (token.iat || 0) < Date.parse(since);
-/** They sign in with the password and an e-mailed code, never with a link alone. */
-const STRONG = ['owner', 'admin', 'accountant'];
-const LINK_TTL = 15 * 60_000;
-const LONG_HOURS = 30 * 24;
 const siteOf = (req) => config.siteUrl || originOf(req);
-
-const publicUser = ({ pass, invite, ...u }) => u;
 
 function stamp(name, ext) {
   return `MARCX-${name}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
 }
 
-// ---- one-time e-mail codes (sign-in and first-run setup), kept in the private "auth" document ----
-const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
-const CODE_TTL = 10 * 60_000;
-const MAX_TRIES = 5;
-const LOCK_AFTER = 5;
-const LOCK_MS = 15 * 60_000;
+/** What a browser gets when somebody signed in. */
+const session = (user, state, rev, token) => ({ token, user: publicUser(user), state: sanitize(state, user), rev });
 
-async function createChallenge(r, payload) {
-  const auth = (await r.storage.read('auth')) || { challenges: {} };
-  const now = Date.now();
-  for (const [k, v] of Object.entries(auth.challenges || {})) if (v.exp < now) delete auth.challenges[k];
-  const id = crypto.randomBytes(16).toString('hex');
-  const code = String(crypto.randomInt(100000, 1000000));
-  auth.challenges[id] = { ...payload, hash: sha(id + code), exp: now + CODE_TTL, tries: 0 };
-  await r.storage.write('auth', auth);
-  return { id, code };
-}
-
-async function spendChallenge(r, id, code, purpose) {
-  const auth = (await r.storage.read('auth')) || { challenges: {} };
-  const ch = auth.challenges?.[id];
-  if (!ch || ch.purpose !== purpose || ch.exp < Date.now()) throw httpError(400, 'This code has expired. Start again to get a new code.');
-  if (!safeEqual(sha(id + String(code || '').trim()), ch.hash)) {
-    ch.tries += 1;
-    if (ch.tries >= MAX_TRIES) delete auth.challenges[id];
-    await r.storage.write('auth', auth);
-    throw httpError(ch.tries >= MAX_TRIES ? 429 : 401, ch.tries >= MAX_TRIES ? 'Too many wrong codes. Start again to get a new code.' : 'Code does not match. Try again.');
-  }
-  delete auth.challenges[id];
-  await r.storage.write('auth', auth);
-  return ch;
-}
-
-/**
- * Password check shared by the app sign-in and the Claude (OAuth) sign-in: lockout after 5 wrong
- * passwords, e-mailed code for owners / admins / accountant when two-step is on.
- * Returns { user, state, rev } or { twoStep, challenge, sentTo, role }.
- */
-async function checkLogin(r, login, password) {
-  const { state, rev } = await r.loadState();
-  const needle = String(login || '').trim().toLowerCase();
-  const user = (state.users || []).find((u) =>
-    !u.deleted && [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle)
-  );
-  if (!user) throw httpError(401, 'No user with that username, email or mobile');
-  if (!user.active) throw httpError(403, 'This user is switched off. Ask an owner to activate it.');
-  if (!user.pass) throw httpError(403, 'This login has no password. Press “Get a sign-in link by e-mail”, or open the first-login link from Hawas.');
-  // Too many wrong passwords lock the login for a while (stops password guessing).
-  const auth = (await r.storage.read('auth')) || { challenges: {} };
-  const fail = auth.fails?.[user.id];
-  if (fail?.until > Date.now()) {
-    const mins = Math.ceil((fail.until - Date.now()) / 60_000);
-    throw httpError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or ask an owner to reset your password.`);
-  }
-  if (!safeEqual(hashPassword(String(password || '')), user.pass)) {
-    auth.fails = auth.fails || {};
-    const count = (fail && fail.until <= Date.now() && fail.count >= LOCK_AFTER ? 0 : fail?.count || 0) + 1;
-    auth.fails[user.id] = { count, until: count >= LOCK_AFTER ? Date.now() + LOCK_MS : 0 };
-    await r.storage.write('auth', auth);
-    const left = LOCK_AFTER - count;
-    throw httpError(401, left > 0 ? `Wrong password (${left} tr${left === 1 ? 'y' : 'ies'} left)` : 'Too many wrong passwords. This login is locked for 15 minutes.');
-  }
-  if (fail) {
-    delete auth.fails[user.id];
-    await r.storage.write('auth', auth);
-  }
-  // Without Gmail permission no code can be sent: fall back to password-only instead of locking owners out.
-  const twoStep = state.settings?.twoStep && ['owner', 'admin', 'accountant'].includes(user.role) && !config.twoStepDisabled && (await mailAvailable());
-  if (twoStep) {
-    const to = await codeTo(user, 'login', state.settings);
-    if (!to.length) throw httpError(403, 'Two-step sign-in sends a code to your e-mail, but this login has no e-mail. Ask an owner to add it in Users & roles.');
-    const { id, code } = await createChallenge(r, { purpose: 'login', uid: user.id });
-    await sendNow(r, { to: to.join(', '), ...codeMail(code, { company: state.settings.company }) }, { kind: 'login', title: 'Login code', name: user.name, later });
-    return { twoStep: true, challenge: id, sentTo: to.map(maskEmail).join(' and '), role: user.role };
-  }
-  return { user, state, rev };
-}
-
-function session(user, state, rev, hours) {
-  return { token: issueToken(user, hours), user: publicUser(user), state: sanitize(state, user), rev };
-}
-
-/**
- * Where a code goes. Deleting: only the company mailbox (the connected Google account). The owner's other codes: the company
- * mailbox and his own address. Any other login gets its own login code, else that person could never sign in.
- */
-async function codeTo(user, purpose, settings) {
-  const box = await companyMail();
-  if (purpose === 'remove') return [box || user.email].filter(Boolean);
-  if (user.role !== 'owner') return [user.email].filter(Boolean);
-  const own = String(settings?.codeMails || user.email || '').split(/[,;\s]+/).filter((x) => EMAIL_RE.test(x));
-  const seen = new Set();
-  return [box, ...own].filter((x) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
-}
-
-/** Sends the 6-digit code the owner must type before records are deleted or the book is reset. */
-const CODE_FOR = { remove: 'delete or cancel records', reset: 'reset all demo data', opening: 'change the opening position', live: 'switch “Live” off' };
-async function sendCode(r, user, purpose) {
-  if (!CODE_FOR[purpose]) throw httpError(400, 'Unknown code');
-  if (user.role !== 'owner') throw httpError(403, purpose === 'remove' ? 'Only Hawas can delete. Use “Ask to delete”' : 'Only the super admin can do this');
-  if (!(await mailAvailable())) throw httpError(503, 'E-mail codes are off. Turn them on in Settings → Security, then try again.');
-  const meta = await r.meta();
-  const to = await codeTo(user, purpose, meta?.settings);
-  if (!to.length) throw httpError(400, 'Your login has no e-mail address. Add it in Users & roles, then try again.');
-  const { id, code } = await createChallenge(r, { purpose, uid: user.id });
-  await sendNow(r, { to: to.join(', '), ...codeMail(code, { company: meta?.settings?.company || 'MARCX ERP', purpose: CODE_FOR[purpose] }) }, { kind: 'code', title: `Code to ${CODE_FOR[purpose]}`, name: user.name, later });
-  return { challenge: id, sentTo: to.map(maskEmail).join(' and ') };
-}
-async function checkCode(r, user, body, purpose) {
-  const ch = await spendChallenge(r, String(body.challenge || ''), body.code, purpose);
-  if (ch.uid !== user.id) throw httpError(403, 'This code was sent to another login');
-}
 /** The copies of everything a list of requests would delete. */
 const copiesFor = (r, state, list, user) => keepCopies(r, state, user, list.map((c) => ({ items: deletedBy(c), reason: c.reason, askedBy: c.byName })));
 const logLine = (user, action, ref, detail) => ({ id: `L${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`, at: new Date().toISOString(), user: user.name, action, ref, detail });
 const removalLog = (done) => done.map((d) => `${d.ref}${d.party ? ` (${d.party})` : ''} ₹${Math.round(d.amount).toLocaleString('en-IN')} ${d.how === 'cancel' ? 'cancelled' : 'deleted'}`).join(' · ').slice(0, 1500);
 
 const USERNAME_RE = /^[a-z0-9._-]{3,20}$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function cleanSetup(body) {
   const c = body.company || {};
@@ -297,7 +172,7 @@ function cleanSetup(body) {
   if (!EMAIL_RE.test(owner.email)) throw httpError(400, 'Enter a valid e-mail — sign-in codes are sent there');
   const pw = String(o.password || '');
   if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
-  owner.pass = hashPassword(pw);
+  owner.pass = keepPassword(pw);
   return { company, owner };
 }
 
@@ -312,11 +187,11 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
   const paid = kind === 'payment' ? (state.pay || []).find((p) => p.id === id) : null;
   const ofPurchase = ['purchase', 'checklist', 'cover'].includes(kind) ? id : kind === 'preturn' ? (state.purchaseReturns || []).find((x) => x.id === id)?.pb : (state.purchases || []).some((p) => p.id === paid?.doc) ? paid.doc : '';
   const today = (collection, doc) => link || canSeeBill(state, user, collection, doc);
-  const onlyAdmins = 'Only Hawas and Rifan can open this paper. You can open the papers of what you entered today';
+  const onlyAdmins = ownWorkOnly(user) ? 'You can open the papers of your own work' : 'Only the owner and the admins can open this paper. You can open the papers of what you entered today';
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
     if (kind !== 'checklist' && !today('purchases', ofPurchase)) throw httpError(403, onlyAdmins);
-  } else if (!['payslip', 'advance'].includes(kind) && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
+  } else if (!['payslip', 'advance'].includes(kind) && (user.role === 'investor' || (user.role === 'staff' && !(['sale', 'challan', 'proforma', 'receipt'].includes(kind) && canAdd(user, 'sales'))))) throw httpError(403, 'Your role cannot open this document');
   else if (!seesPast(user) && !['payslip', 'advance', 'account', 'statement'].includes(kind)) {
     const ofSale = ['sale', 'challan'].includes(kind) ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : kind === 'payment' ? paid?.doc : '';
     const ok = kind === 'receipt' ? today('receipts', id) : kind === 'proforma' ? redactFor(state, user).proformas.some((x) => x.id === id) || link : kind === 'approval' ? (state.units || []).some((u) => u.id === id && u.sentOn === TODAY) || link : !!ofSale && today('sales', ofSale);
@@ -363,12 +238,19 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
  * Bills that carry the sheet's MRC numbers: new sales go on with that series, new purchases with MX-444 …
  * Temporary serials are called TMP-26-0001 (they were MX-26-0001). Done once, it changes no bill, date or amount.
  */
-const needsSeries = (state) => !state.settings?.purchaseNo || hasOldTemps(state) || (!state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] })));
+const needsSeries = (state) => !state.settings?.purchaseNo || !state.settings.staffSales || hasOldTemps(state) || (!state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] })));
 function beginSeries(s) {
+  // Staff buy, they do not sell unless the owner ticks it for a login. The old default had put that tick on every staff login: taken off once.
+  if (!s.settings.staffSales) {
+    s.settings.staffSales = 'ticked';
+    const off = (s.users || []).filter((u) => u.role === 'staff' && Array.isArray(u.adds) && u.adds.includes('sales'));
+    for (const u of off) u.adds = u.adds.filter((a) => a !== 'sales');
+    if (off.length) s.audit.unshift(logLine({ name: 'System' }, 'Sales switched off for staff', off.map((u) => u.username).join(', '), 'The owner can tick “May add new entries in: Sales” for one login in Users & roles.'));
+  }
   const next = startSaleSeries(s);
   if (next) s.audit.unshift(logLine({ name: 'System' }, 'Bill numbers go on from the sheet', next, 'The next sale bill gets this number. It can be changed in Settings before that bill is made.'));
   const buy = startBuySeries(s);
-  if (buy) s.audit.unshift(logLine({ name: 'System' }, 'Purchase numbers go on from the sheet', buy, 'The next purchase bill gets this number. Hawas can change it in Settings.'));
+  if (buy) s.audit.unshift(logLine({ name: 'System' }, 'Purchase numbers go on from the sheet', buy, 'The next purchase bill gets this number. The owner can change it in Settings.'));
   const temps = renameTemps(s);
   if (temps) s.audit.unshift(logLine({ name: 'System' }, 'Temporary serial numbers renamed', 'TMP-26-…', `${temps} item(s): MX-26-0001 is called TMP-26-0001 now, the digits stay. MX- is only for purchase bills.`));
 }
@@ -399,7 +281,7 @@ async function requireGoogleAdmin(req, body) {
 
 /** Route table: [method, pattern, handler]. Patterns use :params. */
 const routes = [
-  ['GET', '/health', async () => {
+  ['GET', '/health', async ({ req }) => {
     const mode = await resolveStorageMode();
     const creds = await googleCreds().catch(() => null);
     const out = {
@@ -453,6 +335,11 @@ const routes = [
         out.configured = false;
         out.error = e.message;
       }
+    }
+    // Which Google account and folder it is, and the backups, are for the owner, the admins and the CA. Before the set-up nobody is signed in yet.
+    if (out.needsSetup === false) {
+      const who = await currentUser(req, new Repo(await getStorage())).catch(() => null);
+      if (!seesPast(who)) for (const k of ['googleAccount', 'googleSource', 'credentials', 'folder', 'backup', 'excel', 'sessionSecret', 'canConnect']) delete out[k];
     }
     return out;
   }],
@@ -536,54 +423,7 @@ const routes = [
     const data = createEmptyData(company, owner);
     const meta = await r.writeState(data, owner.name);
     const user = data.users[0];
-    return session(user, data, meta.rev);
-  }],
-
-  ['POST', '/auth/login', async ({ body }) => {
-    const r = await repo();
-    const out = await checkLogin(r, body.login, body.password);
-    if (out.twoStep) return out;
-    return session(out.user, out.state, out.rev);
-  }],
-
-  // Owner account recovery with the site's SETUP_KEY (only the site admin can read it in Vercel).
-  ['POST', '/auth/recover', async ({ body }) => {
-    if (!config.setupKey) throw httpError(503, 'SETUP_KEY is not set on the server.');
-    if (!safeEqual(String(body.setupKey || '').trim(), config.setupKey)) {
-      await new Promise((r) => setTimeout(r, 800));
-      throw httpError(403, 'Setup key is not correct');
-    }
-    const pw = String(body.password || '');
-    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
-    const r = await repo();
-    const users = await r.users();
-    const needle = String(body.login || '').trim().toLowerCase();
-    const owners = users.filter((u) => u.role === 'owner');
-    const target = needle
-      ? owners.find((u) => [u.username, u.email, u.phone].filter(Boolean).map((v) => String(v).toLowerCase()).includes(needle))
-      : owners.find((u) => u.active) || owners[0];
-    if (!target) throw httpError(404, needle ? 'No owner login with that username, email or mobile' : 'No owner login found');
-    const actor = { ...target, role: 'owner' };
-    const updated = { ...target, pass: hashPassword(pw), active: true };
-    await r.applyOps(actor, [
-      { op: 'update', collection: 'users', id: target.id, record: updated },
-      { op: 'create', collection: 'audit', id: `L${Date.now().toString(36)}`, index: 0, record: { id: `L${Date.now().toString(36)}`, at: new Date().toISOString(), user: target.name, action: 'Password reset with setup key', ref: target.username, detail: '' } },
-    ]);
-    const auth = (await r.storage.read('auth')) || { challenges: {} };
-    if (auth.fails?.[target.id]) {
-      delete auth.fails[target.id];
-      await r.storage.write('auth', auth);
-    }
-    return { username: target.username, name: target.name, email: target.email || '' };
-  }],
-
-  ['POST', '/auth/verify', async ({ body }) => {
-    const r = await repo();
-    const ch = await spendChallenge(r, body.challenge, body.code, 'login');
-    const { state, rev } = await r.loadState();
-    const user = (state.users || []).find((u) => u.id === ch.uid);
-    if (!user || !user.active) throw httpError(403, 'This user is switched off.');
-    return session(user, state, rev);
+    return session(user, data, meta.rev, issueToken(user, IDLE_MS / 3600_000, { sid: crypto.randomBytes(9).toString('base64url') }));
   }],
 
   // Names shown as "tap to fill" cards on the sign-in page, like the original demo (never passwords).
@@ -598,128 +438,6 @@ const routes = [
       .slice(0, 12)
       .map((u) => ({ name: u.name, username: u.username, role: u.role }));
     return { people };
-  }],
-
-  // ---- first login: the person chooses the password himself. The link works once, for 7 days, and nobody else learns the password ----
-  ['POST', '/users/:id/invite', async ({ req, params, body }) => {
-    const r = await repo();
-    const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only an admin can make a first-login link');
-    const target = (await r.users()).find((u) => u.id === params.id && !u.deleted);
-    if (!target) throw httpError(404, 'Login not found');
-    if (user.role !== 'owner' && ['owner', 'admin'].includes(target.role)) throw httpError(403, 'Only the super admin can do this for an owner / admin login');
-    // by e-mail: the address is saved with the login, the link goes there and is not shown here
-    const mail = body?.email === undefined ? '' : String(body.email).trim();
-    if (body?.email !== undefined) {
-      if (!EMAIL_RE.test(mail)) throw httpError(400, `${target.name}: the e-mail address looks wrong`);
-      if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Turn it on in Settings → Security, then try again.');
-      if (!mailOn((await r.meta())?.settings, 'link')) throw httpError(409, 'Login links by e-mail are switched off. Turn them on in Settings → E-mails');
-    }
-    const key = crypto.randomBytes(18).toString('base64url');
-    const now = Date.now();
-    const until = new Date(now + 7 * 864e5).toISOString();
-    await r.mutate(user.name, (s) => {
-      const other = mail && s.users.find((u) => u.id !== target.id && !u.deleted && String(u.email || '').toLowerCase() === mail.toLowerCase());
-      if (other) throw httpError(409, `${mail} belongs to the login of ${other.name} already`);
-      const u = s.users.find((x) => x.id === target.id);
-      if (mail) u.email = mail;
-      u.invite = { hash: sha(key), until, by: user.name, ...(mail ? { mail } : {}) };
-      if (u.firstLogin) u.firstLogin = mail ? 'sent' : 'waiting';
-      else u.since = new Date(now).toISOString(); // a new link for somebody who had one (lost phone): the old sign-ins end
-      s.audit.unshift(logLine(user, mail ? 'Sent a first-login link by e-mail' : 'Made a first-login link', target.username, `${mail ? `To ${maskEmail(mail)}. ` : ''}Works once, for 7 days`));
-    });
-    const url = `${siteOf(req)}/#welcome=${target.id}.${key}`;
-    if (!mail) return { url, until, username: target.username };
-    try {
-      await sendNow(r, { to: mail, ...linkMail({ name: target.name, url, company: (await r.meta())?.settings?.company || 'MARCX ERP', first: true }) }, { kind: 'link', title: 'First-login link', name: target.name, later });
-    } catch (e) {
-      await r.mutate(user.name, (s) => {
-        const u = s.users.find((x) => x.id === target.id);
-        if (u.firstLogin) u.firstLogin = 'waiting';
-      });
-      throw e;
-    }
-    return { sentTo: mail, until, username: target.username };
-  }],
-  ['POST', '/auth/invite', async ({ body }) => {
-    const r = await repo();
-    const [id, key] = String(body.token || '').split('.');
-    const target = (await r.users()).find((u) => u.id === id && !u.deleted);
-    const ok = target?.active && target.invite && target.invite.until > new Date().toISOString() && safeEqual(sha(String(key || '')), target.invite.hash);
-    if (!ok) throw httpError(410, 'This link was used already or has expired. Ask Hawas for a new one.');
-    // a link that came by e-mail proves the address, so staff may go in without a password and use e-mail links from now on
-    const direct = !STRONG.includes(target.role) && !!target.invite.mail && target.invite.mail === target.email;
-    if (body.password === undefined && !body.enter) return { name: target.name, username: target.username, email: target.email || '', direct };
-    if (body.enter && !direct) throw httpError(400, 'Choose a password');
-    const pw = String(body.password || '');
-    if (!body.enter && (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw))) throw httpError(400, 'Password: at least 8 characters with letters and numbers');
-    await r.mutate(target.name, (s) => {
-      const u = s.users.find((x) => x.id === id);
-      if (!u.invite || u.invite.hash !== target.invite.hash) throw httpError(410, 'This link was used already. Ask Hawas for a new one.');
-      delete u.invite;
-      delete u.firstLogin;
-      if (!body.enter) Object.assign(u, { pass: hashPassword(pw), passwordSet: new Date().toISOString() });
-      s.audit.unshift(logLine(target, body.enter ? 'Opened the first-login link' : 'Chose their own password', target.username, body.enter ? 'Signs in with e-mail links' : 'With the first-login link'));
-    });
-    const auth = (await r.storage.read('auth')) || { challenges: {} };
-    if (auth.fails?.[id]) {
-      delete auth.fails[id];
-      await r.storage.write('auth', auth);
-    }
-    if (STRONG.includes(target.role)) return { username: target.username };
-    const { state, rev } = await r.loadState();
-    return session(state.users.find((u) => u.id === id), state, rev, body.stay ? LONG_HOURS : undefined);
-  }],
-
-  // ---- "Get a sign-in link by e-mail", for staff, office and billing logins and investors ----
-  // The answer is the same whether the login exists or not.
-  ['POST', '/auth/link', async ({ req, body }) => {
-    const r = await repo();
-    const needle = String(body.login || '').trim().toLowerCase();
-    if (!needle) throw httpError(400, 'Type your e-mail, user name or mobile first');
-    if (!(await mailAvailable()) || !mailOn((await r.meta())?.settings, 'link')) throw httpError(503, 'E-mail is off. Sign in with the password, or ask Hawas.');
-    const site = siteOf(req);
-    later(
-      (async () => {
-        const user = (await r.users()).find((u) => !u.deleted && u.active && [u.username, u.email, u.phone].filter(Boolean).some((v) => String(v).toLowerCase() === needle));
-        if (!user?.email || STRONG.includes(user.role)) return;
-        const auth = (await r.storage.read('auth')) || { challenges: {} };
-        const now = Date.now();
-        auth.links = Object.fromEntries(Object.entries(auth.links || {}).filter(([, x]) => now - x.at < 3600_000));
-        const mine = Object.values(auth.links).filter((x) => x.uid === user.id);
-        if (mine.length >= 5 || mine.some((x) => now - x.at < 60_000)) return; // the last one still works
-        const key = crypto.randomBytes(24).toString('base64url');
-        auth.links[sha(key)] = { uid: user.id, at: now, exp: now + LINK_TTL };
-        await r.storage.write('auth', auth);
-        await sendNow(r, { to: user.email, ...linkMail({ name: user.name, url: `${site}/#enter=${key}`, company: (await r.meta())?.settings?.company || 'MARCX ERP' }) }, { kind: 'link', title: 'Sign-in link', name: user.name });
-      })(),
-      '[sign-in link]'
-    );
-    return { ok: true };
-  }],
-  // Without `go` it only says whose link it is: programs that check e-mails open links too, and must not use it up.
-  ['POST', '/auth/link/use', async ({ body }) => {
-    const r = await repo();
-    const auth = (await r.storage.read('auth')) || { challenges: {} };
-    const link = auth.links?.[sha(String(body.key || ''))];
-    const gone = httpError(410, 'This link was used already or is older than 15 minutes. Ask for a new one.');
-    if (!link || link.exp < Date.now()) throw gone;
-    const { state, rev } = await r.loadState();
-    const user = (state.users || []).find((u) => u.id === link.uid && u.active && !u.deleted);
-    if (!user || STRONG.includes(user.role)) throw gone;
-    if (!body.go) return { name: user.name, username: user.username };
-    link.exp = 0;
-    await r.storage.write('auth', auth);
-    if (user.firstLogin || user.invite) {
-      await r.mutate(user.name, (s) => {
-        const u = s.users.find((x) => x.id === user.id);
-        delete u.firstLogin;
-        delete u.invite;
-      });
-      const now = await r.loadState();
-      return session(now.state.users.find((u) => u.id === user.id), now.state, now.rev, body.stay ? LONG_HOURS : undefined);
-    }
-    return session(user, state, rev, body.stay ? LONG_HOURS : undefined);
   }],
 
   // ---- AI assistants (Claude, Muse): the client ID some of them ask for, and "Disconnect" ----
@@ -738,8 +456,7 @@ const routes = [
   }],
 
   ['GET', '/auth/me', async ({ req }) => {
-    const user = await currentUser(req, await repo());
-    return { user: publicUser(user) };
+    return { user: publicUser(await currentUser(req, await repo())) };
   }],
 
   ['GET', '/data', async ({ req }) => {
@@ -750,15 +467,15 @@ const routes = [
       await r.mutate('System', beginSeries).catch((e) => console.error('[series]', e.message));
       got = await r.loadState();
     }
-    return { state: sanitize(got.state, user), rev: got.rev, updatedAt: got.updatedAt, updatedBy: got.updatedBy };
+    return { state: sanitize(got.state, user), rev: got.rev, updatedAt: got.updatedAt, ...(ownWorkOnly(user) ? {} : { updatedBy: got.updatedBy }) };
   }],
 
   ['GET', '/revision', async ({ req }) => {
     const r = await repo();
-    await currentUser(req, r);
+    const who = await currentUser(req, r, { full: true });
     const meta = await r.meta();
     if (meta?.settings?.priceSheet) later(kickPriceSync(r), '[prices]'); // prices changed in the Google Sheet arrive while the app is open
-    return { rev: meta?.rev || 0, app: DATA_VERSION, build: BUILD, updatedAt: meta?.updatedAt || null, updatedBy: meta?.updatedBy || null };
+    return { ...keepAlive(r, req, who, later), rev: meta?.rev || 0, app: DATA_VERSION, build: BUILD, updatedAt: meta?.updatedAt || null, ...(ownWorkOnly(who.user) ? {} : { updatedBy: meta?.updatedBy || null }) };
   }],
 
   ['POST', '/sync', async ({ req, body }) => {
@@ -774,7 +491,44 @@ const routes = [
     const asked = (body.ops || []).filter((o) => o.op === 'create' && o.collection === 'changes').map((o) => o.record);
     if (asked.length && result.changed) later(mailRequests(r, originOf(req), asked), '[mail]');
     // conflict hint: someone else saved since this browser last loaded
-    return { ...result, behind: Number.isInteger(body.baseRev) && body.baseRev < before };
+    return { ...result, behind: !!result.behind || (Number.isInteger(body.baseRev) && body.baseRev < before) };
+  }],
+  // Purchase form of a login that sees only its own work: is this number in our list, is an ID on file, is a serial number entered already?
+  // Only yes or no comes back, never a name, a bill or who entered it.
+  ['POST', '/known', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!canAdd(user, 'purchases') && !canAdd(user, 'sales')) throw httpError(403, 'Not allowed');
+    const { state } = await r.loadState();
+    const phone = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const k = phone.length === 10 && (state.contacts || []).find((x) => !x.deleted && String(x.phone || '').replace(/\D/g, '').slice(-10) === phone);
+    const typed = (Array.isArray(body.serials) ? body.serials : []).map((x) => String(x).trim().toUpperCase()).filter(Boolean).slice(0, 60);
+    const have = new Set((state.units || []).filter((u) => !['returned', 'sent_back'].includes(u.status)).map((u) => String(u.serial || '').toUpperCase()));
+    return { known: !!k, id: !!k && ((state.docs || []).some((d) => d.contact === k.id && d.status !== 'removed' && isKycType(d.type)) || false), taken: typed.filter((x) => have.has(x)) };
+  }],
+  // A staff member corrects his own purchase bill, with a reason. After “Live” it is a request like everybody else's.
+  ['POST', '/own/change', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    const action = String(body.action || '');
+    if (!ownWorkOnly(user) || !['editPurchase', 'addSerial'].includes(action)) throw httpError(403, 'Not allowed');
+    const args = structuredClone(body.args || {});
+    if (String(args.reason || '').trim().length < 4) throw httpError(400, 'Write the reason for the change (at least 4 letters)');
+    delete args.staff; // “Bought by” stays
+    return r.mutate(user.name, (s) => {
+      if (isLive(s.settings)) throw httpError(409, 'A saved bill is changed only after an approval. Send it as a request');
+      const pb = action === 'editPurchase' ? String(args.id || '') : (s.units || []).find((u) => u.id === args.unit)?.pb;
+      if (!pb || !canSeeBill(s, user, 'purchases', pb)) throw httpError(403, 'This is not one of your own purchases');
+      const was = structuredClone(s);
+      try {
+        REQUESTS[action].run(s, { ...args, approvedBy: user.name });
+      } catch (e) {
+        throw e.status ? e : httpError(400, e.message);
+      }
+      const line = logLine(user, action === 'editPurchase' ? 'Corrected an own purchase bill' : 'Added a serial number', pb, String(args.reason).trim());
+      s.audit.unshift({ ...line, ...changedFields(was, s) });
+      return { ok: true };
+    });
   }],
 
   // ---- REST record API: create / read / update / delete ----
@@ -888,7 +642,7 @@ const routes = [
   ['POST', '/moneysheet', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can read the sheet');
+    if (!isAdmin(user)) throw httpError(403, 'Only the owner or an admin can read the sheet');
     const id = (String(body.link || '').trim().match(/^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]{20,80})(?:[/?#]|$)/) || [])[1];
     if (!id) throw httpError(400, 'This is not a Google Sheets link. Open the sheet, press Share, then Copy link');
     const res = await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`, { signal: AbortSignal.timeout(40000) }).catch(() => null);
@@ -936,14 +690,14 @@ const routes = [
   // ---- automatic WhatsApp messages (server/whatsapp.js). Only the owner connects and changes them ----
   ['GET', '/whatsapp', async ({ req }) => {
     const r = await repo();
-    if ((await currentUser(req, r)).role !== 'owner') throw httpError(403, 'Only Hawas can see the WhatsApp settings');
+    if ((await currentUser(req, r)).role !== 'owner') throw httpError(403, 'Only the owner can see the WhatsApp settings');
     await wa.refresh(r).catch((e) => console.error('[whatsapp]', e.message));
     return wa.status(r, originOf(req));
   }],
   ['POST', '/whatsapp', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can change the WhatsApp settings');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can change the WhatsApp settings');
     if (body.do === 'connect') return wa.connect(r, user, body, originOf(req));
     if (body.do === 'disconnect') await wa.disconnect(r, user);
     else if (body.do === 'save') await wa.saveText(r, user, body);
@@ -1005,12 +759,12 @@ const routes = [
   // ---- delete and cancel, recycle bin, approvals of deletions, reset (src/lib/remove.js) ----
   ['POST', '/codes', async ({ req, body }) => {
     const r = await repo();
-    return sendCode(r, await currentUser(req, r), String(body.purpose || ''));
+    return sendCode(r, await currentUser(req, r), String(body.purpose || ''), later);
   }],
   ['POST', '/remove', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can delete. Use “Ask to delete”');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can delete. Use “Ask to delete”');
     const args = { items: (Array.isArray(body.items) ? body.items : []).map((x) => ({ collection: String(x.collection), id: String(x.id) })), reason: body.reason };
     // Checked first on a copy, so a code is never used up for something that cannot be done.
     const { state } = await r.loadState();
@@ -1035,20 +789,20 @@ const routes = [
   ['GET', '/deleted-sheet', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can open this');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can open this');
     return deletedSheet(r);
   }],
   ['POST', '/deleted-sheet', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can do this');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can do this');
     return makeDeletedSheet(r, (await r.loadState()).state);
   }],
   // Where the e-mails come from and where the owner's codes go (Settings → E-mails).
   ['GET', '/mail-info', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can open this');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can open this');
     const settings = (await r.meta())?.settings;
     return { on: await mailAvailable(), from: await companyMail(), codes: await codeTo(user, 'login', settings), deletes: await codeTo(user, 'remove', settings) };
   }],
@@ -1070,10 +824,32 @@ const routes = [
     if (!(await sendLogged(r, [m]))) throw httpError(502, 'The e-mail could not be sent. The reason is in Settings → E-mails');
     return { sentTo: maskEmail(m.to) };
   }],
+  // The proforma as a PDF to the customer. Whoever may open it may send it.
+  ['POST', '/mail/proforma', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (!canAdd(user, 'sales')) throw httpError(403, 'Your role cannot send this');
+    const to = String(body.to || '').trim();
+    if (!EMAIL_RE.test(to)) throw httpError(400, 'Enter a valid e-mail address');
+    if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Turn it on in Settings, then try again.');
+    const { state } = await r.loadState();
+    if (!mailOn(state.settings, 'proforma')) throw httpError(409, 'This e-mail is switched off in Settings → E-mails');
+    const id = String(body.id || '');
+    const pdf = await makePdf(state, user, 'proforma', id, '', '');
+    const pf = (state.proformas || []).find((x) => x.id === id);
+    const m = proformaMail(state, pf, to, pdf.buffer);
+    if (!(await sendLogged(r, [m]))) throw httpError(502, 'The e-mail could not be sent. The reason is in Settings → E-mails');
+    await r.mutate(user.name, (s) => {
+      const p = s.proformas.find((x) => x.id === id);
+      if (p && !['converted', 'cancelled'].includes(pfState(p))) markSent(s, { id, how: 'E-mail' });
+      s.audit.unshift(logLine(user, 'Sent proforma', id, `E-mail to ${maskEmail(to)}`));
+    });
+    return { sentTo: maskEmail(to) };
+  }],
   ['POST', '/bin/:id/restore', async ({ req, params }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can restore');
+    if (!isAdmin(user)) throw httpError(403, 'Only the owner or an admin can restore');
     return r.mutate(user.name, (s) => {
       let out;
       try {
@@ -1089,12 +865,12 @@ const routes = [
   ['POST', '/changes/decide', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can approve');
+    if (!isAdmin(user)) throw httpError(403, 'Only the owner or an admin can approve');
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 100);
     if (!ids.length) throw httpError(400, 'Choose a request');
     const mail = (await mailAvailable()) && mailOn((await r.meta())?.settings, 'approval');
     const made = [];
-    // Requests to delete: Hawas alone, and the copies are written first.
+    // Requests to delete: the owner alone, and the copies are written first.
     let copies = null;
     let noCopy = '';
     if (body.approve && user.role === 'owner') {
@@ -1116,7 +892,7 @@ const routes = [
         const c = (s.changes || []).find((x) => x.id === id);
         try {
           if (body.approve && isDelete(c?.action)) {
-            if (user.role !== 'owner') throw new Error('Only Hawas can approve a delete');
+            if (user.role !== 'owner') throw new Error('Only the owner can approve a delete');
             if (c.by === user.id) throw new Error('Your own delete request needs the e-mail code: delete the records from their list');
             if (noCopy) throw new Error(noCopy);
           }
@@ -1156,7 +932,7 @@ const routes = [
   ['POST', '/attendance', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!user.staffId) throw httpError(400, 'Your login is not linked to a staff member. Ask Hawas (Users & roles)');
+    if (!user.staffId) throw httpError(400, 'Your login is not linked to a staff member. Ask the owner (Users & roles)');
     if (!['in', 'out'].includes(body.action)) throw httpError(400, 'Check in or check out?');
     return r.mutate(user.name, (s) => {
       try {
@@ -1205,6 +981,7 @@ const routes = [
     if (isLive(state.settings)) throw httpError(409, '“Live” is on already');
     const t = createEngine(state).totalProfit();
     if (Math.abs(t.difference) > 1) throw httpError(409, `The two ways of counting the total profit differ by ₹${t.difference}. Find the wrong entry first (Profit → Total profit till today)`);
+    await checkCode(r, user, body, 'live', { soft: true });
     const backup = await runBackup(r, 'golive', { by: user.name });
     if (!backup.ok) throw httpError(502, `The backup before the start failed, so nothing was switched on: ${backup.error}`);
     return r.mutate(user.name, (s) => {
@@ -1220,13 +997,13 @@ const routes = [
   ['GET', '/prices/sheet', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can use the price sheet');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can use the price sheet');
     return sheetStatus(r);
   }],
   ['POST', '/prices/sheet', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role !== 'owner') throw httpError(403, 'Only Hawas can use the price sheet');
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can use the price sheet');
     if (body.do === 'create') return makePriceSheet(r, user);
     if (body.do === 'unlink') return unlinkPriceSheet(r, user);
     return syncPrices(r, { choose: body.choose || {}, force: true, by: user.name });
@@ -1241,7 +1018,7 @@ const routes = [
   ['POST', '/reports', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can save the monthly report');
+    if (!isAdmin(user)) throw httpError(403, 'Only the owner or an admin can save the monthly report');
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ''))) throw httpError(400, 'Choose the month');
     const entry = await saveMonthReport(r, body.period, { by: user.name, url: `${originOf(req)}/reports?f=saved` });
     if (!entry.ok) throw httpError(502, `Report not saved – try again. ${entry.error}`);
@@ -1256,11 +1033,11 @@ const routes = [
     const when = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || '')) ? body.period : D.test(body.from || '') && D.test(body.to || '') && body.from <= body.to ? { from: body.from, to: body.to } : null;
     if (!when) throw httpError(400, 'Choose the month or the days');
     const { state } = await r.loadState();
-    // the staff profit is for Hawas, and for the partners only when he allows it
+    // the staff profit is for the owner, and for the partners only when he allows it
     const hidden = user.role === 'owner' || (user.role === 'admin' && state.settings.staffProfitPartners) ? [] : ['staff'];
     if (user.role !== 'owner') hidden.push('capital'); // partners and investors
     const wanted = (Array.isArray(body.only) && body.only.length ? body.only.map(String) : chosenReports(state.settings)).filter((id) => !hidden.includes(id));
-    if (!wanted.length) throw httpError(403, 'Only Hawas can open this report');
+    if (!wanted.length) throw httpError(403, 'Only the owner can open this report');
     const rep = await makeReport(user.role === 'owner' ? state : redactFor(state, user), when, wanted);
     const pdf = body.kind === 'pdf';
     return { file: { name: `MARCX ${rep.name.replace(/[^\w .-]+/g, '-')}.${pdf ? 'pdf' : 'xlsx'}`, mime: pdf ? 'application/pdf' : XLSX, buffer: await (pdf ? rep.pdf() : rep.xlsx()) } };
@@ -1350,17 +1127,18 @@ const routes = [
   ['POST', '/backups', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    const kind = body.kind === 'monthly' ? 'monthly' : 'daily';
+    const kind = ['monthly', 'before'].includes(body.kind) ? body.kind : 'daily';
     // Closing a month makes its backup too, and the CA may close a month.
-    if (!can(user, 'settings', 'full') && !(kind === 'monthly' && user.role === 'accountant')) throw httpError(403, 'Only an owner or admin can make a backup');
+    if (!can(user, 'settings', 'full') && !(kind !== 'daily' && user.role === 'accountant')) throw httpError(403, 'Only an owner or admin can make a backup');
     if (kind === 'monthly' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ''))) throw httpError(400, 'Choose the month');
-    const entry = await runBackup(r, kind, { period: body.period, by: user.name });
-    if (!entry.ok) throw httpError(502, `Backup failed: ${entry.error}`);
+    const why = kind === 'before' ? String(body.why || 'a big change').slice(0, 60) : '';
+    const entry = await runBackup(r, kind, { period: body.period, by: user.name, why });
+    if (!entry.ok) throw httpError(502, kind === 'before' ? `The backup before it failed, so nothing was changed. ${entry.error}` : `Backup failed: ${entry.error}`);
     if (kind === 'monthly') {
       const { state } = await r.loadState();
       await writeRegisters(r, state, body.period).catch((e) => console.error('[registers]', e.message));
     }
-    await r.log(user, 'Made a backup', entry.period, `${kind} · ${entry.files.map((f) => f.name).join(', ')}`);
+    await r.log(user, 'Made a backup', entry.period, `${why ? `before “${why}”` : kind} · ${entry.files.map((f) => f.name).join(', ')}`);
     return { entry };
   }],
   ['GET', '/backups/:id/file', async ({ req, params }) => {
@@ -1448,9 +1226,10 @@ const routes = [
 ];
 
 routes.push(
+  ...loginRoutes({ repo, session, siteOf, later }),
   ...mcpRoutes({
     repo,
-    checkLogin,
+    checkLogin: async (r, login, password) => checkLogin(r, login, password, later),
     spendChallenge,
     currentUserFromToken: async (req) => currentUser(req, await repo(), { ai: true }),
     endedBefore,

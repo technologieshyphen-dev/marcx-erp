@@ -9,21 +9,32 @@ import { api } from '../sync/client.js';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, SearchInput, Select, Toggle } from './ui.jsx';
 
 export function MailsCard() {
-  const { S, act, user } = useStore();
+  const { S, act, user, confirm, syncNow, toast, health } = useStore();
   const [info, setInfo] = useState(null);
   const [codes, setCodes] = useState(S.settings.codeMails || '');
   useEffect(() => {
     api.mailInfo().then(setInfo, () => setInfo({ on: false, from: '', codes: [], deletes: [] }));
   }, [S.settings.codeMails]);
   const groups = [...new Set(MAIL_TYPES.map((t) => t[3]))];
-  const flip = (id, label, on) =>
-    act(
-      (s) => {
-        if (id === 'login') s.settings.twoStep = on;
-        else s.settings.mails = { ...(s.settings.mails || {}), [id]: on };
+  /** Security settings go over their own page of the server, with the code from the company mailbox. */
+  const secure = (patch, ask, done) =>
+    confirm({
+      money: false,
+      code: health?.mail ? 'security' : undefined,
+      ...ask,
+      run: async (mail) => {
+        await api.security({ patch, ...mail });
+        await syncNow();
+        toast(done);
       },
+    });
+  const flip = (id, label, on) =>
+    id === 'login'
+      ? secure({ twoStep: on }, { title: `${label}: switch them ${on ? 'on' : 'off'}?`, warn: on ? '' : 'Without the code, a stolen password is enough to open the whole book.', yes: `Yes, switch ${on ? 'on' : 'off'}` }, `${label}: ${on ? 'on' : 'off'}`)
+      : act(
+      (s) => void (s.settings.mails = { ...(s.settings.mails || {}), [id]: on }),
       { action: `${on ? 'Switched on' : 'Switched off'} an e-mail`, ref: label },
-      `${label}: ${on ? 'on' : 'off'}`
+      `${label}: ${on ? 'on' : 'off'}`, { ask: { title: `${label}: switch it ${on ? 'on' : 'off'}?`, text: on ? '' : 'Nobody gets this e-mail any more.', yes: `Yes, switch it ${on ? 'on' : 'off'}` } }
     );
   const words = codes.trim();
   const wrong = words && words.split(/[,;\s]+/).filter(Boolean).some((x) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
@@ -37,19 +48,19 @@ export function MailsCard() {
         )}
         <div className="grid items-start gap-3 md:grid-cols-2">
           <div className="rounded-2xl bg-surface2 px-4 py-3 text-[13.5px]">
-            <b className="block">Codes to delete</b>
+            <b className="block">Codes to delete, for logins and security</b>
             <span className="[overflow-wrap:anywhere]">{info?.deletes?.join(', ') || '—'}</span>
             <span className="mt-0.5 block text-[12px] text-muted">Only to the company mailbox, never to another address</span>
           </div>
           <div className="rounded-2xl bg-surface2 px-4 py-3 text-[13.5px]">
-            <b className="block">All other codes of Hawas</b>
+            <b className="block">Login codes of the owner</b>
             <span className="[overflow-wrap:anywhere]">{info?.codes?.join(', ') || '—'}</span>
-            <span className="mt-0.5 block text-[12px] text-muted">Login and Settings. Other people get their own login code at their own address</span>
+            <span className="mt-0.5 block text-[12px] text-muted">The code after the password. Other people get their own login code at their own address</span>
           </div>
           <Field label="Codes also go to" hint={wrong ? 'An address looks wrong' : `Besides the company mailbox. Empty: ${user.email || 'no address'}. Several with a comma`}>
             <div className="flex gap-2">
               <Input type="text" inputMode="email" autoCapitalize="none" value={codes} onChange={(e) => setCodes(e.target.value)} placeholder={user.email || 'name@gmail.com'} />
-              <Button variant="secondary" disabled={wrong || words === (S.settings.codeMails || '')} onClick={() => act((s) => void (s.settings.codeMails = words), { action: 'Changed where the codes go', detail: words || 'own address' }, 'Saved')}>
+              <Button variant="secondary" disabled={wrong || words === (S.settings.codeMails || '')} onClick={() => secure({ codeMails: words }, { title: 'Send the login codes also to these addresses?', lines: words ? words.split(/[,;\s]+/).filter(Boolean) : [user.email || 'Only the company mailbox'], text: 'Codes for deleting, logins and security go only to the company mailbox, always.', yes: 'Yes, save' }, 'Saved')}>
                 Save
               </Button>
             </div>

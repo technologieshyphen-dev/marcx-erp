@@ -69,11 +69,15 @@ test('9.2: the sheet number shows everywhere, the old number is found too; staff
   assert.equal(c.moves().find((m) => m.type === 'purchase').no, 'MX-442');
   assert.equal(c.weOwe()[0].lines[0].bill, 'MX-442');
   for (const q of ['MX-442', 'mx-442', b]) assert.equal(refPath(s, hawas, q), `/purchases?open=${encodeURIComponent(b)}`, q);
-  s.users.push({ id: 'U9', name: 'Asha', username: 'asha', role: 'staff', staffId: 'S9', active: true });
+  s.users.push({ id: 'U9', name: 'Asha', username: 'asha', role: 'staff', staffId: P(s, b).staff, active: true });
   Object.assign(P(s, b), { enteredBy: 'USR1', enteredAt: '2026-12-01T06:00:00.000Z' });
   const seen = redactFor(s, s.users.at(-1)).purchases[0];
   assert.equal(buyName(seen), 'MX-442');
-  assert.ok(!JSON.stringify(seen).includes('20000'));
+  assert.equal(seen.total, P(s, b).total, 'an own bill comes whole');
+  assert.equal(redactFor(s, { id: 'U8', role: 'staff', staffId: 'S8', active: true }).purchases.length, 0);
+  const office = redactFor(s, { id: 'U7', role: 'ops', active: true }).purchases[0];
+  assert.equal(buyName(office), 'MX-442');
+  assert.ok(!JSON.stringify(office).includes('20000'), 'the office gets the number without the remark it stands in');
 });
 
 test('9.4: temporary serials are TMP-26-…, the old ones are renamed once and found by the old name', () => {
@@ -253,7 +257,7 @@ test('API 10.1: nobody but the owner deletes or cancels, by no way', async () =>
   await save(tok.asha, (x) => requestChange(x, { action: 'deleteMany', args: { items: [{ collection: 'purchases', id: pb.id }], reason: 'Wrong entry' }, ref: pb.id, summary: '1 bill' }, { id: 'USR3', name: 'Asha' }));
   const id = (await data()).changes[0].id;
   const no = await api.call('POST', '/changes/decide', { ids: [id], approve: true }, tok.rifan);
-  assert.match(no.body.results[0].error, /Only Hawas can approve a delete/);
+  assert.match(no.body.results[0].error, /Only the owner can approve a delete/);
   assert.equal((await data()).purchases.length, 1);
   const yes = await api.call('POST', '/changes/decide', { ids: [id], approve: true }, tok.hawas);
   assert.deepEqual(yes.body.results, [{ id, ok: true }]);
@@ -310,12 +314,16 @@ test('API 10: items and logins are hidden with a copy; a person without entries 
   assert.ok(!/pass|scrypt|\$/.test(JSON.stringify(login)), 'no password in the sheet');
 });
 
-test('API 10.4: delete codes go only to the company mailbox, the other codes of the owner also to his own', async () => {
+test('API 10.4 and 16: every code but the one of the sign-in goes only to the company mailbox', async () => {
   await api.call('POST', '/codes', { purpose: 'remove' }, tok.hawas);
   assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com');
   await api.call('POST', '/codes', { purpose: 'live' }, tok.hawas);
-  assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com, owner@example.com');
-  await save(tok.hawas, (s) => void Object.assign(s.settings, { twoStep: true, codeMails: 'second@example.com' }));
+  assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com', 'switching Live on too');
+  assert.equal((await api.call('POST', '/security', { patch: { twoStep: true } }, tok.hawas)).status, 400, 'not without the code');
+  const ask = await api.call('POST', '/codes', { purpose: 'security' }, tok.hawas);
+  assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com');
+  const set = await api.call('POST', '/security', { patch: { twoStep: true, codeMails: 'second@example.com' }, challenge: ask.body.challenge, code: drive.mails.at(-1).code }, tok.hawas);
+  assert.equal(set.status, 200, JSON.stringify(set.body));
   const login = await api.call('POST', '/auth/login', { login: 'hawas', password: PW });
   assert.equal(login.body.twoStep, true);
   assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com, second@example.com');
@@ -330,7 +338,8 @@ test('API 10.4: delete codes go only to the company mailbox, the other codes of 
   assert.ok(log.some((m) => m.kind === 'code' && m.to === 'marcxerp@gmail.com' && m.ok));
   assert.ok(!JSON.stringify(log).includes(code));
   assert.equal((await data(tok.rifan)).mails.length, 0, 'the log is for the owner');
-  await save(tok.hawas, (s) => void (s.settings.twoStep = false));
+  const back = await api.call('POST', '/codes', { purpose: 'security' }, tok.hawas);
+  assert.equal((await api.call('POST', '/security', { patch: { twoStep: false, codeMails: '' }, challenge: back.body.challenge, code: drive.mails.at(-1).code }, tok.hawas)).status, 200);
 });
 
 test('API 11 and 12: the investor gets an e-mail for money in, money out, profit and commission; each kind has a switch', async () => {

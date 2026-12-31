@@ -22,128 +22,23 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
-import { ROLES, can, canAdd, hashPassword, passwordProblem } from '../lib/access.js';
+import { ROLES, can, canAdd } from '../lib/access.js';
 import { inr, inrShort } from '../lib/format.js';
 import { NAV, alertPath, bottomLabel, bottomPages, navFor } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { DriveSyncButton } from './DriveSync.jsx';
+import { MyLogin, useSignOut } from './mylogin.jsx';
 import { pendingChanges } from '../lib/approvals.js';
 import {
   Avatar,
   Button,
-  Field,
-  Input,
   Logo,
   Modal,
   PeriodPicker,
-  Sheet,
   TaxViewBanner,
   TaxViewSelect,
   cx,
 } from './ui.jsx';
-function ChangePasswordDialog({ open, onClose }) {
-  let { user, act } = useStore();
-  let [i, a] = useState({
-    old: '',
-    a: '',
-    b: '',
-  });
-  let [o, s] = useState('');
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="Change password"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={async () => {
-              s('');
-              // a login that uses e-mail links has no password yet
-              if (user.pass && (await hashPassword(i.old)) !== user.pass) {
-                return s('Current password is wrong');
-              }
-              let e = passwordProblem(i.a);
-              if (e) {
-                return s(e);
-              }
-              if (i.a !== i.b) {
-                return s('New passwords do not match');
-              }
-              let o = await hashPassword(i.a);
-              if (
-                act(
-                  (e) => {
-                    e.users.find((e) => e.id === user.id).pass = o;
-                  },
-                  {
-                    action: 'Changed own password',
-                    ref: user.username,
-                  },
-                  'Password changed'
-                )
-              ) {
-                a({
-                  old: '',
-                  a: '',
-                  b: '',
-                });
-                onClose();
-              }
-            }}
-          >
-            Save password
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3">
-        {user.pass && <Field label="Current password">
-          <Input
-            type="password"
-            value={i.old}
-            onChange={(e) =>
-              a({
-                ...i,
-                old: e.target.value,
-              })
-            }
-            autoComplete="current-password"
-          />
-        </Field>}
-        <Field label="New password" hint="At least 8 characters, letters and numbers">
-          <Input
-            type="password"
-            value={i.a}
-            onChange={(e) =>
-              a({
-                ...i,
-                a: e.target.value,
-              })
-            }
-            autoComplete="new-password"
-          />
-        </Field>
-        <Field label="Repeat new password" error={o}>
-          <Input
-            type="password"
-            value={i.b}
-            onChange={(e) =>
-              a({
-                ...i,
-                b: e.target.value,
-              })
-            }
-            autoComplete="new-password"
-          />
-        </Field>
-      </div>
-    </Sheet>
-  );
-}
 function useNavBadges() {
   let { c, S, user, alerts } = useStore();
   return {
@@ -232,30 +127,24 @@ function SideNav({ onPick }) {
   );
 }
 function SideNavFooter({ onPass }) {
-  let { user, logout } = useStore();
+  let { user } = useStore();
+  let signOut = useSignOut();
+  let look = 'flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-white/[0.07] px-2 text-[13px] font-bold text-white ring-1 ring-white/10 hover:bg-nav-hover';
   return (
     <div className="border-t border-white/[0.06] p-3">
-      <div className="flex items-center gap-3 rounded-2xl p-2">
+      <div className="flex items-center gap-3 px-2 pb-2.5">
         <Avatar name={user.name} tone="accent" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-bold text-white">{user.name}</div>
           <div className="truncate text-[11.5px] text-nav-muted">{ROLES[user.role]?.label}</div>
         </div>
-        <button
-          onClick={onPass}
-          className="grid h-8 w-8 place-items-center rounded-lg text-nav-muted hover:bg-nav-hover hover:text-white"
-          title="Change password"
-          aria-label="Change password"
-        >
-          <KeyRoundIcon className="h-4 w-4" />
+      </div>
+      <div className="flex gap-2">
+        <button type="button" onClick={onPass} className={look}>
+          <KeyRoundIcon className="h-4 w-4" /> My login
         </button>
-        <button
-          onClick={logout}
-          className="grid h-8 w-8 place-items-center rounded-lg text-nav-muted hover:bg-nav-hover hover:text-white"
-          title="Sign out"
-          aria-label="Sign out"
-        >
-          <LogOutIcon className="h-4 w-4" />
+        <button type="button" onClick={() => signOut()} className={look}>
+          <LogOutIcon className="h-4 w-4" /> Sign out
         </button>
       </div>
     </div>
@@ -613,7 +502,7 @@ export function AppLayout({ children }) {
       </div>
       <BottomBar onMore={() => n(!t)} moreOpen={t} onAdd={() => i(true)} />
       <QuickAddSheet open={r} onClose={() => i(false)} />
-      <ChangePasswordDialog open={a} onClose={() => o(false)} />
+      <MyLogin open={a} onClose={() => o(false)} />
     </div>
   );
 }

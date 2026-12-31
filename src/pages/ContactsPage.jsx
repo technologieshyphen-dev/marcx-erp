@@ -3,12 +3,13 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { KycBadge } from '../components/documents.jsx';
 import { Badge, Button, Card, DataTable, Field, Hint, Input, Modal, PageHeader, SearchInput, Select, Tabs, cx } from '../components/ui.jsx';
-import { can, seesDues } from '../lib/access.js';
+import { can, ownWorkOnly, seesDues } from '../lib/access.js';
 import { alive, saveContact } from '../lib/actions.js';
 import { MOBILE_RE, STATE_CODES, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+import { ByFilter } from '../components/entry.jsx';
 const CONTACT_TYPES = {
   seller: ['Seller', 'accent'],
   dealer: ['Dealer', 'brand'],
@@ -53,14 +54,14 @@ export function ContactForm({ contact, onClose }) {
             Cancel
           </Button>
           <Button
-            onClick={() =>
-              act(
+            onClick={async () =>
+              await act(
                 (e) => saveContact(e, i),
                 {
                   action: contact ? 'Edited contact' : 'Added contact',
                   ref: i.name,
                 },
-                'Contact saved'
+                'Contact saved', { ask: { title: contact ? `Change ${contact.name}?` : `Add ${i.name.trim()}?`, lines: [i.phone && ['Phone', i.phone], i.place && ['Place', i.place]], effect: false, money: false, yes: 'Yes, save' } }
               ) && onClose()
             }
           >
@@ -182,6 +183,8 @@ export function ContactsPage() {
   let [a, o] = useState('');
   let { isNew, setNew } = useOpenParams();
   let del = useRemove('contacts');
+  let [by, setBy] = useState('');
+  let office = !ownWorkOnly(user);
   let people = alive(S.contacts);
   let gone = S.contacts.filter((e) => e.deleted);
   let p = {
@@ -202,7 +205,7 @@ export function ContactsPage() {
     };
   };
   let h = (p[r] || p.all)
-    .filter((e) => textMatch(a, [e.name, e.phone, e.place, e.gstin]))
+    .filter((e) => (!by || c.enteredBy(e) === by) && textMatch(a, [e.name, e.phone, e.place, e.gstin]))
     .map((e) => ({
       ...e,
       st: m(e),
@@ -211,7 +214,7 @@ export function ContactsPage() {
     <>
       <PageHeader
         title="Contacts"
-        sub="Sellers we buy from, dealers and direct buyers."
+        sub={ownWorkOnly(user) ? 'The sellers of your own purchases.' : 'Sellers we buy from, dealers and direct buyers.'}
         actions={
           can(user, 'contacts', 'full') && (
             <Button icon={PlusIcon} onClick={() => setNew(true)}>
@@ -222,7 +225,10 @@ export function ContactsPage() {
       />
       <Card>
         <div className="flex flex-col gap-3">
-          <SearchInput value={a} onChange={o} placeholder="Name, mobile, place, GST number" />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <SearchInput value={a} onChange={o} placeholder="Name, mobile, place, GST number" className="flex-1" />
+            {office && <ByFilter rows={people} value={by} onChange={setBy} className="sm:w-48" />}
+          </div>
           <Tabs
             value={r}
             onChange={i}
@@ -283,6 +289,7 @@ export function ContactsPage() {
                 label: 'GST number',
                 render: (e) => <span className="font-mono text-[11.5px]">{e.gstin || '—'}</span>,
               },
+              ...(office ? [{ key: 'by', label: 'Entered by', render: (e) => <span className="text-muted">{c.enteredBy(e) || '—'}</span> }] : []),
               {
                 key: 'b',
                 label: 'Bought from',

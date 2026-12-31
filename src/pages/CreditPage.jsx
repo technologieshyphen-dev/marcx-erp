@@ -16,10 +16,10 @@ function CreditForm({ edit, onClose }) {
   const { S, act, user } = useStore();
   const change = useChange();
   const [f, setF] = useState(edit ? { to: edit.to, amount: String(edit.amount), date: edit.date, note: edit.note || '', acct: edit.acct, mode: edit.mode, reason: '' } : { to: '', amount: '', date: TODAY, note: '', ...startVia(S, user, 'out') });
-  const save = () =>
+  const save = async () =>
     edit
-      ? change('editCredit', { id: edit.id, to: f.to, amount: f.amount, date: f.date, note: f.note, acct: f.acct, mode: f.mode, reason: f.reason }, { ref: edit.to, summary: `${inr(edit.amount)} → ${inr(+f.amount)}`, okMessage: 'Credit corrected' }) && onClose()
-      : act((s) => addCredit(s, f), { action: 'Gave credit', ref: f.to, detail: inr(+f.amount) }, 'Credit saved') && onClose();
+      ? await change('editCredit', { id: edit.id, to: f.to, amount: f.amount, date: f.date, note: f.note, acct: f.acct, mode: f.mode, reason: f.reason }, { ref: edit.to, summary: `${inr(edit.amount)} → ${inr(+f.amount)}`, okMessage: 'Credit corrected' }) && onClose()
+      : await act((s) => addCredit(s, f), { action: 'Gave credit', ref: f.to, detail: inr(+f.amount) }, 'Credit saved', { ask: { title: `Give credit to ${f.to}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], yes: `Yes, ${inr(+f.amount || 0)} is given` } }) && onClose();
   return (
     <Sheet
       open
@@ -71,7 +71,7 @@ function ReturnForm({ credit, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => addCreditReturn(s, credit.id, f.amount, f.date, { acct: f.acct, mode: f.mode, note: f.note, by: user.id }), { action: 'Credit came back', ref: credit.to, detail: `${inr(+f.amount)} on ${fmtDate(f.date)}${f.note ? ` · ${f.note}` : ''}` }, 'Saved') && onClose()}>Save</Button>
+          <Button onClick={async () => await act((s) => addCreditReturn(s, credit.id, f.amount, f.date, { acct: f.acct, mode: f.mode, note: f.note, by: user.id }), { action: 'Credit came back', ref: credit.to, detail: `${inr(+f.amount)} on ${fmtDate(f.date)}${f.note ? ` · ${f.note}` : ''}` }, 'Saved', { ask: { title: `Credit back from ${credit.to}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], yes: 'Yes, the money is back' } }) && onClose()}>Save</Button>
         </>
       }
     >

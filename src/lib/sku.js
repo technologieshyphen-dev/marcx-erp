@@ -275,19 +275,46 @@ export function planProblems(S, list) {
   }
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v));
 }
-/** Gives items their new SKU. The old one stays with the item, and its units and its price line follow. → [{ old, sku }] */
+/** "daikin" → Daikin, "VOLTAS" → Voltas, "bluestar" → Blue Star. A brand we do not know stays as it is typed. */
+export function cleanBrand(brand, sku = '', own = {}) {
+  const b = clean(brand).replace(/\s+/g, ' ');
+  const same = [...Object.keys(own || {}), ...Object.keys(BRAND_CODES)].find((k) => key(k) === key(b));
+  if (same && same !== 'Bluestar') return same;
+  return brandOf(sku.split('-')[0], own) || b;
+}
+/** "1TON3STAR", "1.5 ton 3star" → 1.5 ton 3 star. Of the other kinds only double spaces go. */
+export function cleanModel(cat, model) {
+  const m = clean(model).replace(/\s+/g, ' ');
+  if (cat !== 'AC') return m;
+  return m.replace(/(\d+(?:\.\d+)?)\s*-?\s*tons?/gi, (_, v) => `${n(v)} ton `).replace(/(\d)\s*-?\s*stars?/gi, '$1 star ').replace(/\s+/g, ' ').trim();
+}
+/**
+ * Gives items their new SKU and a clean name. The old code stays with the item (hidden, still found), and its units, its price
+ * line and the lists that name the SKU follow. No number, date, amount or serial changes. → [{ old, sku, name?, was? }]
+ */
 export function changeSkus(e, list) {
   if (!list?.length) throw new Error('Choose at least one SKU');
   const [bad] = Object.entries(planProblems(e, list));
   if (bad) throw new Error(`${(e.items.find((i) => i.id === bad[0]) || {}).sku || bad[0]}: ${bad[1]}`);
+  const own = e.settings?.brandCodes;
   return list.map((r) => {
     const item = e.items.find((i) => i.id === r.id);
     const old = item.sku;
+    const was = `${item.brand} ${item.model}`.trim();
     const sku = up(r.sku);
     const cat = kindOfCode(sku.split('-')[1]);
-    Object.assign(item, { sku, cat, codes: [...new Set([...(item.codes || []), old])].filter((c) => key(c) !== key(sku)), legacy: false });
-    for (const u of e.units || []) if (u.item === item.id) Object.assign(u, { sku, cat });
-    for (const p of e.priceList || []) if (p.item === item.id) p.sku = sku;
-    return { old, sku };
+    const [brand, model] = [cleanBrand(item.brand, sku, own), cleanModel(cat, item.model)];
+    Object.assign(item, { sku, cat, brand, model, codes: [...new Set([...(item.codes || []), old])].filter((c) => key(c) !== key(sku)), legacy: false });
+    const mine = new Set();
+    for (const u of e.units || [])
+      if (u.item === item.id) {
+        mine.add(u.id);
+        Object.assign(u, { sku, cat, brand, model });
+      }
+    for (const p of e.priceList || []) if (p.item === item.id) Object.assign(p, { sku, name: `${brand} ${model}` });
+    // "Bought for more" keeps the SKU of the line as it was entered
+    for (const p of e.purchases || []) for (const x of [...(p.range?.over || []), ...(p.range?.below || [])]) if (mine.has(x.unit)) x.sku = sku;
+    const name = `${brand} ${model}`.trim();
+    return { old, sku, ...(name !== was ? { was, name } : {}) };
   });
 }

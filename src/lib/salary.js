@@ -16,6 +16,7 @@ export function salaryPaid(e, { staff, period, date, acct, mode }, user) {
   const line = createEngine(e).payrollLine(st, period);
   assert(!line.inactive, `${st.name} is not on payroll in this month`);
   assert(line.earned > 0, `Enter the salary of ${st.name} first (Payroll → Staff)`);
+  assert(!(line.paid > 0.5 && line.balance < 0.5), `The salary of ${st.name} for this month is paid already`);
   if (line.state !== 'approved') approveSalaries(e, { period, staff: [staff] }, user);
   const now = createEngine(e).payrollLine(st, period);
   if (now.balance > 0.5) paySalary(e, { staff, period, date: date || TODAY, amount: now.balance, acct, mode });

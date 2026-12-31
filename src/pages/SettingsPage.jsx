@@ -88,6 +88,7 @@ export function SettingsPage() {
             <div className="grid grid-cols-2 gap-3">
               {l('minProfit', 'Minimum profit per item ₹', 'A sale with less needs a reason and an approval', 'number')}
               {l('retypeAbove', 'Type the amount again from ₹', 'Receipts read from a screenshot', 'number')}
+              {l('proformaDays', 'Proforma valid for (days)', 'The items stay on hold that long, 7 days if empty', 'number')}
               {l('ewayAbove', 'E-way bill reminder above ₹', 'Goods sent in one lot', 'number')}
               <Field label="GST returns" hint="How often the CA files them">
                 <Select value={i.gstCycle || 'monthly'} onChange={(e) => c({ gstCycle: e.target.value })} options={[['monthly', 'Every calendar month'], ['quarterly', 'Every 3 months']]} />
@@ -214,36 +215,19 @@ export function SettingsPage() {
                   button, sign in as {health?.googleAccount || 'the Drive account'} and tick <b>“Send email on your behalf”</b>.
                 </Callout>
               )}
-              <Toggle
-                checked={!!i.twoStep && !mailOff}
-                onChange={(e) => {
-                  if (e && mailOff) return toast('Turn on e-mail codes first (button above)', 'neg');
-                  c({
-                    twoStep: e,
-                  });
-                }}
-                label="Two-step sign-in for owner, admins & CA"
-                hint="A 6-digit code is e-mailed to their login e-mail after the password"
-              />
-              <Toggle
-                checked={i.loginList === true}
-                onChange={(e) =>
-                  c({
-                    loginList: e,
-                  })
-                }
-                label="Show login cards on the sign-in page"
-                hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown."
-              />
+              <SecurityToggles mailOff={mailOff} />
               <Callout tone="info">
-                Issued bills are cancelled with a reason, never deleted. Only Hawas can delete other records, with the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first, and the record waits 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
+                Issued bills are cancelled with a reason, never deleted. Only the owner can delete other records, with the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first, and the record waits 30 days in the recycle bin. Every change goes to the audit log and Google Drive. Use the Drive button in the top bar for backups.
               </Callout>
             </div>
           </Card>,
     ] },
     { id: 'drive', label: 'Google Drive', wide: true, cards: [<StorageCard key="drive" />, !isLive(S.settings) && !S.settings.startedOn && <ResetDemoCard key="reset" Card={Card} />] },
   ].filter((x) => x.show !== false);
-  const save = () => act((e) => saveSettings(e, patch), { action: 'Changed settings', detail: Object.keys(patch).join(', ') }, 'Settings saved') && setPatch({});
+  const save = async () => {
+    const lines = Object.keys(patch).map((k) => [SETTING_WORDS[k] || k, `${short(S.settings[k])} → ${short(patch[k])}`]);
+    if (await act((e) => saveSettings(e, patch), { action: 'Changed settings', detail: Object.keys(patch).join(', ') }, 'Settings saved', { ask: { title: 'Save these settings?', lines, yes: 'Yes, save' } })) setPatch({});
+  };
   const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
   return (
     <>
@@ -279,8 +263,42 @@ export function SettingsPage() {
     </>
   );
 }
+const SETTING_WORDS = {
+  company: 'Legal name', brand: 'Brand', phone: 'Phone', cin: 'CIN', address: 'Address', gstin: 'GST number', state: 'State', pan: 'PAN', email: 'E-mail', bank: 'Bank details', upi: 'UPI', costBasis: 'Cost basis', paidLeave: 'Paid leave days', weeklyOff: 'Day off', payrollFrom: 'Live payroll from', openingDate: 'Books start on',
+  minProfit: 'Minimum profit ₹', retypeAbove: 'Type again from ₹', ewayAbove: 'E-way bill above ₹', gstCycle: 'GST returns', kycAbove: 'Seller ID above ₹', proformaDays: 'Proforma valid (days)', minCash: 'Money now below ₹', stockDays: 'In stock longer than', pendDays: 'Price pending', recvDays: 'Not received', shipDays: 'Not delivered', sellerDays: 'Seller unpaid', expenseLimit: 'Expense approval above ₹', billRequiredAbove: 'Original bill above ₹', locations: 'Stock locations',
+};
+const short = (v) => (v === '' || v == null ? 'nothing' : Array.isArray(v) ? v.join(', ') : String(v)).slice(0, 80);
+
+/** Two-step sign-in and the names on the sign-in page: the owner, with the code from the company mailbox. */
+function SecurityToggles({ mailOff }) {
+  const { S, user, toast, confirm, syncNow, health } = useStore();
+  const owner = user.role === 'owner';
+  const flip = (key, on, label, warn) => {
+    if (key === 'twoStep' && on && mailOff) return toast('Turn on e-mail codes first (button above)', 'neg');
+    confirm({
+      title: `${label}: switch it ${on ? 'on' : 'off'}?`,
+      warn,
+      money: false,
+      code: health?.mail ? 'security' : undefined,
+      yes: `Yes, switch it ${on ? 'on' : 'off'}`,
+      run: async (mail) => {
+        await api.security({ patch: { [key]: on }, ...mail });
+        await syncNow();
+        toast(`${label} is ${on ? 'on' : 'off'}`);
+      },
+    });
+  };
+  return (
+    <>
+      <Toggle checked={!!S.settings.twoStep && !mailOff} disabled={!owner} onChange={(v) => owner && flip('twoStep', v, 'Two-step sign-in', v ? '' : 'Without the code, a stolen password is enough to open the whole book.')} label="Two-step sign-in for owner, admins & CA" hint="A 6-digit code is e-mailed after the password. On a phone they chose to remember it is asked again after 30 days" />
+      <Toggle checked={S.settings.loginList === true} disabled={!owner} onChange={(v) => owner && flip('loginList', v, 'Names on the sign-in page', v ? 'Anyone who opens the site can read the names of your logins.' : '')} label="Show login cards on the sign-in page" hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown." />
+      {!owner && <Hint>Only the owner can change these.</Hint>}
+    </>
+  );
+}
 function PeriodRulesCard() {
-  let { S, c: t, act } = useStore();
+  let { S, c: t, act, user } = useStore();
+  let owner = user.role === 'owner';
   let r = S.settings.periodRules || [];
   let [i, a] = useState({
     from: '',
@@ -360,7 +378,7 @@ function PeriodRulesCard() {
                 label: '',
                 render: (e) =>
                   !e.base &&
-                  e.from > TODAY && (
+                  e.from > TODAY && owner && (
                     <Button
                       size="icon-sm"
                       variant="ghost"
@@ -373,7 +391,8 @@ function PeriodRulesCard() {
                             action: 'Removed a future month start day',
                             detail: e.from,
                           },
-                          'Rule removed'
+                          'Rule removed',
+                          { ask: { title: 'Remove this month rule?', lines: [['From', fmtDate(e.from)]], word: 'CHANGE', yes: 'Yes, remove it' } }
                         )
                       }
                     />
@@ -415,15 +434,17 @@ function PeriodRulesCard() {
               </Field>
               <Button
                 icon={PlusIcon}
-                onClick={() =>
-                  act(
+                disabled={!owner}
+                onClick={async () =>
+                  (await act(
                     (e) => addPeriodRule(e, i),
                     {
                       action: 'Changed the month start day',
                       detail: `${i.from} start day ${i.startDay}`,
                     },
-                    'Saved'
-                  ) &&
+                    'Saved',
+                    { ask: { title: 'Change the month rule?', lines: [['From', fmtDate(i.from)], ['Month starts on the', `${i.startDay}.`]], text: 'Profit, salaries and reports from that day on follow the new month. Months that are over stay as they are.', word: 'CHANGE', yes: 'Yes, change the month' } }
+                  )) &&
                   a({
                     from: '',
                     startDay: 6,
@@ -435,7 +456,7 @@ function PeriodRulesCard() {
               </Button>
             </div>
             <Hint className="mt-2">
-              Only from today on. Months that are over never change.
+              {owner ? 'Only from today on. Months that are over never change.' : 'Only the owner can change the month rule.'}
             </Hint>
           </div>
         </div>

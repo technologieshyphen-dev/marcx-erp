@@ -341,13 +341,13 @@ export function DealerReceiptForm({ dealer, onClose, edit, first }) {
     if (plan.error) return toast(plan.error, 'neg');
     if (!checked) return toast(big && +o.amountAgain !== amount ? 'Type the amount again to confirm it' : 'Look at the screenshot and tick “Amount checked”', 'neg');
     if (edit) {
-      if (change('editReceipt', { id: edit.id, contact: o.contact, date: o.date, time: o.time, acct: o.acct, mode: o.mode, utr: o.utr, payer: o.payer, app: o.app, note: o.note, remark: o.remark, remarkPrint: o.remarkPrint, alloc: o.alloc, amount, manual: o.alloc === 'manual' ? manual : undefined, units: o.alloc === 'units' ? o.units : undefined, reason }, { ref: edit.id, summary: `${inr(edit.amount)} → ${inr(amount)}`, okMessage: 'Receipt corrected' })) onClose();
+      if (await change('editReceipt', { id: edit.id, contact: o.contact, date: o.date, time: o.time, acct: o.acct, mode: o.mode, utr: o.utr, payer: o.payer, app: o.app, note: o.note, remark: o.remark, remarkPrint: o.remarkPrint, alloc: o.alloc, amount, manual: o.alloc === 'manual' ? manual : undefined, units: o.alloc === 'units' ? o.units : undefined, reason }, { ref: edit.id, summary: `${inr(edit.amount)} → ${inr(amount)}`, okMessage: 'Receipt corrected' })) onClose();
       return;
     }
     setBusy('Saving…');
     try {
       const saved = await keepShot(shot, o.date);
-      const ok = act((s) => recordDealerReceipt(s, { ...o, paidOn: o.paidOn && o.paidOn !== o.date ? o.paidOn : '', manual, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [] }), { action: 'Dealer receipt', detail: [`${c.C(o.contact).name} · ${inr(amount)}`, `for ${Object.keys(manual).map((k) => lines.find((l) => l.key === k)?.bill).join(', ') || (o.alloc === 'units' ? 'chosen items' : 'advance')}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') }, `Received ${inr(amount)} · balance updated`);
+      const ok = await act((s) => recordDealerReceipt(s, { ...o, paidOn: o.paidOn && o.paidOn !== o.date ? o.paidOn : '', manual, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [] }), { action: 'Dealer receipt', detail: [`${c.C(o.contact).name} · ${inr(amount)}`, `for ${Object.keys(manual).map((k) => lines.find((l) => l.key === k)?.bill).join(', ') || (o.alloc === 'units' ? 'chosen items' : 'advance')}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') }, `Received ${inr(amount)} · balance updated`, { ask: { title: `Save ${inr(amount)} from ${c.C(o.contact).name}?`, lines: [['Amount', inr(amount), true], ['Received by', o.mode], o.utr && ['UPI / bank number', o.utr], ['Date', fmtDate(o.date)]], yes: 'Yes, the money is received' } });
       if (ok) onClose();
     } catch (e) {
       toast(e.message, 'neg');
@@ -574,7 +574,7 @@ export function ManyScreenshots({ onClose, dealer }) {
         const shot = await keepShot(r.file, r.date);
         const lines = c.dealerLines(r.contact);
         const { manual } = sharesOut(lines, r.picks?.length ? r.picks : r.advance ? [] : lines.map((l) => l.key), r.own || {}, +r.amount);
-        const ok = act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: canBackdate(S.settings, user) ? r.date : TODAY, paidOn: r.date !== TODAY ? r.date : '', time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'manual', manual }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') });
+        const ok = await act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: canBackdate(S.settings, user) ? r.date : TODAY, paidOn: r.date !== TODAY ? r.date : '', time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'manual', manual }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') }, undefined, { ask: { title: `Save ${inr(+r.amount || 0)} from ${c.C(r.contact).name}?`, lines: [['Amount', inr(+r.amount || 0), true], ['Received by', r.mode], r.utr && ['UPI / bank number', r.utr]], yes: 'Yes, the money is received' } });
         if (ok) patch(r.key, { state: 'done', on: false }), n++;
       } catch (e) {
         patch(r.key, { state: 'error', error: e.message, on: false });

@@ -53,9 +53,9 @@ test('staff see only their team: no partners, no other team prices or costs', as
   assert.deepEqual(s.priceList.map((r) => r.id), ['PL1']);
   assert.equal(s.units.find((u) => u.id === 'U1'), undefined); // sold by somebody else: not sent at all
   assert.equal(s.sales.length, 0); // other people's sales are not sent
-  assert.equal(s.units.find((u) => u.id === 'U2').price, null); // his own purchase, but entered by somebody else: no price
-  assert.deepEqual(s.purchases.map((p) => [p.id, p.total, p.contact]), [['PB1', null, ''], ['PB2', null, 'K1']]);
-  assert.ok(!s.users.find((u) => u.id === 'RIFAN').pass && !('email' in s.users.find((u) => u.id === 'RIFAN')));
+  assert.equal(s.units.find((u) => u.id === 'U2').price, 20000); // his own purchase, on any day
+  assert.deepEqual(s.purchases.map((p) => p.id), ['PB2'], 'only his own purchases');
+  assert.deepEqual(s.users.map((u) => u.id), ['RAVI'], 'not even the names of the others');
   // cannot write sales or price lists
   assert.equal((await sync(tok.RAVI, [{ op: 'update', collection: 'sales', id: 'INV1', record: { id: 'INV1', status: 'cancelled' } }])).status, 403);
   assert.equal((await sync(tok.RAVI, [{ op: 'update', collection: 'priceList', id: 'PL1', record: { id: 'PL1', team: 'retail', min: 0, max: 99 } }])).status, 403);
@@ -89,7 +89,7 @@ test('office cannot cancel or change money records; only a change request', asyn
 
 test('admin (Rifan) cannot create or change owner / admin logins; office sees no partner data', async () => {
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'X', record: user('X', 'owner') }])).status, 403);
-  assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'Y', record: user('Y', 'staff', { team: 'retail' }) }])).status, 200);
+  assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'Y', record: user('Y', 'staff', { team: 'retail' }) }])).status, 403, 'logins are for the owner alone');
   const s = (await api.call('GET', '/data', undefined, tok.OFFICE)).body.state;
   assert.deepEqual(s.capital, []);
   assert.equal((await sync(tok.RIFAN, [{ op: 'create', collection: 'users', id: 'CA', record: user('CA', 'accountant') }])).status, 403, 'a login that sees the whole book is for Hawas to give');

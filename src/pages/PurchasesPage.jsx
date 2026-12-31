@@ -12,7 +12,7 @@ import {
   TrashIcon,
   Undo2Icon,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { startVia } from '../components/money.jsx';
 import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
@@ -42,7 +42,7 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
 import { billName, buyName, nextBuyName, oldBuyNo } from '../lib/series.js';
-import { can, canAdd, canAsk, isOwnOnly, seesCost, seesDues, seesRange, seesInvestors } from '../lib/access.js';
+import { can, canAdd, canAsk, isOwnOnly, ownWorkOnly, seesCost, seesDues, seesInvestors } from '../lib/access.js';
 import { createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
 import { MOBILE_RE } from '../lib/format.js';
@@ -54,7 +54,7 @@ import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx
 import { useRemove } from '../components/remove.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { renameText } from '../sync/renumber.js';
-import { downloadPdf } from '../sync/client.js';
+import { api, downloadPdf } from '../sync/client.js';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { teamsOf } from '../lib/access.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
@@ -254,6 +254,27 @@ const sellerChanges = (k, v) => {
     ...(typed && !same(typed, k.idno) && !same(typed, k.pan) && !/•/.test(typed) ? [['ID number', maskId(k.idno || k.pan) || 'none', maskId(typed)]] : []),
   ].filter(([what, a, b]) => what === 'ID number' || (!same(a, b) && String(b || '').trim()));
 };
+/**
+ * A login that sees only its own work asks the server two things while it types: do we know this number, and is a serial number in use.
+ * Only yes or no comes back. → { known, id, taken: Set }
+ */
+function useKnown(on, phone, serials) {
+  let [got, setGot] = useState({ known: false, id: false, taken: new Set() });
+  let key = on ? JSON.stringify([MOBILE_RE.test(phone || '') ? phone : '', serials.filter(Boolean)]) : '';
+  useEffect(() => {
+    if (!key || key === '["",[]]') return setGot({ known: false, id: false, taken: new Set() });
+    let gone = false;
+    let t = setTimeout(() => {
+      let [p, list] = JSON.parse(key);
+      api.known({ phone: p, serials: list }).then((r) => !gone && setGot({ known: r.known, id: r.id, taken: new Set(r.taken) }), () => {});
+    }, 450);
+    return () => {
+      gone = true;
+      clearTimeout(t);
+    };
+  }, [key]);
+  return got;
+}
 function PurchaseForm({ open, onClose, onSaved }) {
   let { S, c: i, act, user, saveNow, toast, mode } = useStore();
   let [files, setFiles] = useState([]);
@@ -300,12 +321,14 @@ function PurchaseForm({ open, onClose, onSaved }) {
     }));
   let f = useMemo(() => c.lines.reduce((e, t) => e + (+t.price || 0), 0), [c.lines]);
   let team = teamForStaff(S, c.staff) || (user.team ?? '');
-  let rangeOf = (ln) => (ln.item ? rangeFor(S, { item: ln.item, cond: ln.cond, team, staffId: c.staff }) : null);
+  let rangeOf = (ln) => (ln.item ? rangeFor(S, { item: ln.item, cond: ln.cond, team }) : null);
   let overAny = c.lines.some((ln) => {
     let rg = rangeOf(ln);
     return rg && +ln.price > rg.max;
   });
-  let p = (e) => e && S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase() && !['returned', 'sent_back'].includes(t.status));
+  let ownOnly = ownWorkOnly(user) && mode === 'server';
+  let met = useKnown(ownOnly, c.seller.phone, c.lines.map((x) => String(x.serial || '').trim().toUpperCase()));
+  let p = (e) => e && (met.taken.has(e.trim().toUpperCase()) || S.units.some((t) => t.serial.toUpperCase() === e.trim().toUpperCase() && !['returned', 'sent_back'].includes(t.status)));
   let known = MOBILE_RE.test(c.seller.phone || '') ? S.contacts.find((k) => k.phone === c.seller.phone) : c.seller.use ? S.contacts.find((k) => k.id === c.seller.use) : null;
   let changes = sellerChanges(known, c.seller);
   /** An empty line, or a new one: { cat, brand, model, … } goes there. */
@@ -361,7 +384,8 @@ function PurchaseForm({ open, onClose, onSaved }) {
       toast(e.message, 'neg');
     }
   };
-  let kyc = kycNeed(S, known?.id, f, files);
+  let idHere = !known && met.id; // known to the company, not from an own bill
+  let kyc = idHere ? { need: false, above: 0 } : kycNeed(S, known?.id, f, files);
   let send = useSendFiles();
   /** Files are sent after the bill is safely saved (and has its final number). */
   let sendFiles = async (pb, list) => {
@@ -378,14 +402,19 @@ function PurchaseForm({ open, onClose, onSaved }) {
   let save = async (update) => {
     let wrong = filesProblem(files);
     if (wrong) return toast(wrong, 'neg');
+    if (ownOnly) {
+      // the serials of the others are not on this phone: ask once more before the form closes
+      let r = await api.known({ phone: '', serials: c.lines.map((x) => x.serial || '') }).catch(() => null);
+      if (r?.taken?.length) return toast(`Serial / IMEI ${r.taken.join(', ')} is already in the system. Check the number on the item`, 'neg');
+    }
     if (changes.length && typeof update !== 'boolean') return setAskSeller(changes);
     setAskSeller(null);
     let seller = changes.length && !update ? { use: known.id } : c.seller;
     let sellerAs = changes.length && !update ? { name: c.seller.name, place: c.seller.place || '', ...(changes.some(([w]) => w === 'ID number') ? { idno: c.seller.idno } : {}) } : null;
     let e = '';
-    let ok = act(
+    let ok = await act(
       (t) => {
-        e = createPurchase(t, { ...c, seller, sellerAs, noPhone: !!c.seller.noPhone && !seller.use, kycReason, kycFiles: files.map((x) => ({ type: x.type })), byAdmin: isApprover(user) }, user.id);
+        e = createPurchase(t, { ...c, seller, sellerAs, noPhone: !!c.seller.noPhone && !seller.use, kycReason, kycFiles: files.map((x) => ({ type: x.type })), kycOnFile: idHere, byAdmin: isApprover(user) }, user.id);
         let pb = t.purchases.find((x) => x.id === e);
         if (pb.range?.status === 'pending') {
           requestChange(
@@ -401,7 +430,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
         }
       },
       { action: 'Created purchase bill', detail: `${c.lines.length} item(s) · ${inr(f)}` },
-      'Purchase bill saved'
+      'Purchase bill saved', { ask: { title: `Save this bill for ${inr(f)}?`, lines: [['Seller', c.seller.name || known?.name || ''], ...c.lines.slice(0, 6).map((l) => [[l.brand, l.model].filter(Boolean).join(' ') || l.sku || 'Item', inr(+l.price || 0)]), c.lines.length > 6 && `and ${c.lines.length - 6} more`, ['Paid now', inr(+c.payNow || 0), true]], yes: 'Yes, save the bill' } }
     );
     if (!ok) return;
     if (files.length) {
@@ -469,6 +498,11 @@ function PurchaseForm({ open, onClose, onSaved }) {
             }
           >
             {known && <KnownSeller key={known.id} id={known.id} onRepeat={repeat} />}
+            {!known && met.known && (
+              <div className="rounded-2xl border border-ok/30 bg-ok-soft/50 p-3 text-[13px]">
+                This number is in our list already. {met.id ? <Badge tone="ok">ID already on file ✓</Badge> : 'There is no ID photo yet, please add it.'}
+              </div>
+            )}
           </ContactPicker>
         </section>
         <section>
@@ -601,7 +635,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                     <Field label="Colour, if it matters" className="col-span-2 md:col-span-2">
                       <Input value={e.color || ''} onChange={(ev) => d(t, { color: ev.target.value })} placeholder="Black" />
                     </Field>
-                    {e.item && seesRange(user, S.settings) && (
+                    {e.item && (
                       <div className="col-span-2 md:col-span-6">
                         <BuyRate range={rangeOf(e)} price={+e.price} />
                       </div>
@@ -684,7 +718,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
             {f > 0 && seesInvestors(user) && <FundField value={c.fund} onChange={(fund) => u({ fund })} total={f} />}
             <RemarksField remark={c.remark} remarkPrint={c.remarkPrint} onChange={u} />
             {overAny && (
-              <Field label="Why more than the buying rate?" required className="sm:col-span-2" hint="Hawas or Rifan approves it. It is listed under Prices, Bought for more">
+              <Field label="Why more than the purchase price?" required className="sm:col-span-2" hint="The owner or an admin approves it. It is listed under Prices, Bought for more">
                 <Input value={c.rangeReason} onChange={(e) => u({ rangeReason: e.target.value })} placeholder="Customer would not sell lower; box + bill included" />
               </Field>
             )}
@@ -692,7 +726,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
         </section>
         <section>
           <StepRow n={5}>Documents</StepRow>
-          <StagedFiles value={files} onChange={setFiles} kycOnFile={!!known && i.kycOf(known.id).length > 0} onRead={aiOn(S.settings, mode) ? readStaged : undefined} />
+          <StagedFiles value={files} onChange={setFiles} kycOnFile={idHere || (!!known && i.kycOf(known.id).length > 0)} onRead={aiOn(S.settings, mode) ? readStaged : undefined} />
           {kyc.need && f > 0 && (
             <div className="mt-3 rounded-2xl border border-warn/40 bg-warn-soft p-3">
               <Field label="Seller ID (Aadhaar / PAN photo) is missing. Write why, e.g. customer will send it by WhatsApp." required={!isApprover(user)} hint={isApprover(user) ? 'An admin may leave it empty. The purchase goes to the list “Purchases without seller ID”.' : `Needed${kyc.above > 0 ? ` above ${inr(kyc.above)}` : ''}, or add the photo above. The purchase goes to the list “Purchases without seller ID”.`}>
@@ -791,7 +825,7 @@ function PurchaseDetail({ id, onClose }) {
             </Button>}
             </MoreActions>
             {canSend && <SharePdfButton kind="purchase" id={d.id} phone={m.phone} label="Voucher on WhatsApp" text={`${S.settings.brand || S.settings.company}: purchase voucher ${buyName(d)} · ${inr(d.total)}. Thank you.`} />}
-            {p > 0 && (
+            {p > 0 && (!ownWorkOnly(user) || canAdd(user, 'payments')) && (
               <Button variant="secondary" icon={IndianRupeeIcon} onClick={() => c(true)}>
                 Record payment
               </Button>
@@ -806,7 +840,7 @@ function PurchaseDetail({ id, onClose }) {
                       action: 'Marked goods received',
                       ref: d.id,
                     },
-                    'Goods received — items are in the Stock room'
+                    'Goods received — items are in the Stock room', { ask: { title: `Are the goods of ${S.purchases.find((x) => x.id === d.id)?.sheet || d.id} here?`, text: 'Then they are in stock.', yes: 'Yes, received' } }
                   )
                 }
               >
@@ -875,7 +909,7 @@ function PurchaseDetail({ id, onClose }) {
             dense
             hide={open ? [] : ['p']}
             rows={d.lines.map(n.U).filter(Boolean)}
-            onRow={(u) => openRef(u.id)}
+            onRow={can(user, 'stock') ? (u) => openRef(u.id) : undefined}
             columns={[
               {
                 key: 'id',
@@ -971,8 +1005,8 @@ function PurchaseDetail({ id, onClose }) {
         onClose={() => c(false)}
         title={`Pay seller · ${buyName(d)}`}
         max={p}
-        onSave={(e) =>
-          act(
+        onSave={async (e) =>
+          await act(
             (t) =>
               recordPayment(t, {
                 kind: 'out',
@@ -984,7 +1018,7 @@ function PurchaseDetail({ id, onClose }) {
               ref: d.id,
               detail: inr(e.amount),
             },
-            'Payment saved'
+            'Payment saved', { ask: { title: `Pay ${inr(+e.amount || 0)}?`, lines: [['Bill', d.id], ['Date', fmtDate(e.date)]], yes: `Yes, ${inr(+e.amount || 0)} is paid` } }
           ) && c(false)
         }
       />
@@ -1013,7 +1047,7 @@ function FundSheet({ pb, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={reason.trim().length < 4} onClick={() => change('setFund', { id: pb.id, fund, reason }, { ref: pb.id, summary: `${words(pb.fund)} → ${words(fund)}`, okMessage: 'Saved' }) && onClose()}>
+          <Button disabled={reason.trim().length < 4} onClick={async () => await change('setFund', { id: pb.id, fund, reason }, { ref: pb.id, summary: `${words(pb.fund)} → ${words(fund)}`, okMessage: 'Saved' }) && onClose()}>
             Save
           </Button>
         </>
@@ -1049,7 +1083,7 @@ function EditPurchase({ pb, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated' }) && onClose()}>Save change</Button>
+          <Button onClick={async () => await change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated' }) && onClose()}>Save change</Button>
         </>
       }
     >
@@ -1058,7 +1092,7 @@ function EditPurchase({ pb, onClose }) {
           <Field label="Date">
             <Input type="date" max={TODAY} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
           </Field>
-          <Field label="Bought by" hint={user.role === 'owner' ? '' : 'Only Hawas can change it'}>
+          <Field label="Bought by" hint={user.role === 'owner' ? '' : 'Only the owner can change it'}>
             <Select disabled={user.role !== 'owner'} value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} options={S.staff.map((x) => [x.id, x.name])} />
           </Field>
         </div>
@@ -1098,11 +1132,11 @@ export function PurchasesPage() {
   let [by, setBy] = useState('');
   let { isNew, setNew, openId, setOpenId } = useOpenParams();
   let del = useRemove('purchases');
-  let g = isOwnOnly(user, 'purchases') ? user.staffId : '';
+  let g = isOwnOnly(user, 'purchases') ? user.staffId || 'own' : '';
   let _ = e
     .purchases()
     .concat(t.purchases.filter((e) => e.status === 'cancelled'))
-    .filter((t) => (!g || t.staff === g) && (!c || t.staff === c) && (!by || e.enteredBy(t) === by) && periodMatch(e, month, u, t))
+    .filter((t) => (!c || t.staff === c) && (!by || e.enteredBy(t) === by) && periodMatch(e, month, u, t))
     .sort((e, t) => t.date.localeCompare(e.date));
   let y = _.filter((e) => e.status !== 'cancelled');
   let b = {
@@ -1130,7 +1164,7 @@ export function PurchasesPage() {
     <>
       <PageHeader
         title="Purchases"
-        sub={`What we bought. Items go into the Stock room when they are received.${nextBuyName(t) ? ` The next bill is ${nextBuyName(t)}.` : ''}`}
+        sub={`${g ? 'Your own purchases.' : 'What we bought. Items go into the Stock room when they are received.'}${nextBuyName(t) ? ` The next bill is ${nextBuyName(t)}.` : ''}`}
         actions={
           <>
             {seesCost(user) && <Button
@@ -1241,7 +1275,7 @@ export function PurchasesPage() {
             <SearchInput
               value={o}
               onChange={s}
-              placeholder="Search bill, seller, phone, model, IMEI, staff…"
+              placeholder={g ? 'Search bill, seller, phone, model, IMEI…' : 'Search bill, seller, phone, model, IMEI, staff…'}
               className="flex-1"
             />
             <PeriodFilter value={u} onChange={d} className="sm:w-60" />
@@ -1262,13 +1296,13 @@ export function PurchasesPage() {
               ['all', 'All', b.all.length],
               ['incoming', 'Not received yet', b.incoming.length],
               ['received', 'Received', b.received.length],
-              ...(seesDues(user) ? [['due', 'Payment due', b.due.length, 'neg']] : []),
+              ...(seesDues(user) || g ? [['due', 'Payment due', b.due.length, 'neg']] : []),
               ['cancelled', 'Cancelled', b.cancelled.length],
             ]}
           />
           <DataTable
             exportName="purchases"
-            hide={seesDues(user) ? [] : ['total', 'paid', 'bal', 'pay']}
+            hide={g ? ['staff'] : seesDues(user) ? [] : ['total', 'paid', 'bal', 'pay']}
             rows={x}
             pick={del.pick}
             onRow={(e) => setOpenId(e.id)}

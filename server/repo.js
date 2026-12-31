@@ -7,20 +7,22 @@
 // loads the newer data and applies their change again, so nothing is overwritten and no bill number is
 // given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
 import crypto from 'node:crypto';
-import { isAdmin, priceShown, seesRange } from '../src/lib/access.js';
+import { isAdmin, ownWorkOnly, priceShown, seesPast } from '../src/lib/access.js';
+import { holdProblem } from '../src/lib/holds.js';
+import { skuPriceProblem } from '../src/lib/proforma.js';
 import { rangeFor, teamForStaff } from '../src/lib/actions.js';
-import { ENTRIES } from '../src/lib/live.js';
+import { STAMPED } from '../src/lib/live.js';
 import { offList, rangeText } from '../src/lib/prices.js';
 import { findBySku, skuProblem } from '../src/lib/sku.js';
 import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { diffState } from '../src/sync/diff.js';
 import { hasShifts, renameDeep, renameText, shiftsFor } from '../src/sync/renumber.js';
-import { authorizeOp, authorizeSettings, mergeHidden, redactFor } from './policy.js';
+import { authorizeOp, authorizeSettings, mergeHidden, ownScope, redactFor } from './policy.js';
 import { assertDocName } from './storage.js';
 
 const META = 'meta';
 const META_KEYS = ['version', 'settings', 'n', 'ack'];
-const RESERVED = new Set([META, 'auth', 'system', 'deletedlog']);
+const RESERVED = new Set([META, 'auth', 'seen', 'system', 'deletedlog']);
 const WAIT_MS = 45_000; // a save that has not finished after this long is taken over
 const BUDGET_MS = 24_000; // give up (the browser tries again) before the server's own time limit
 const KEEP_BATCHES = 80;
@@ -317,10 +319,14 @@ export class Repo {
       const names = [...byCollection.keys()];
       const docs = await this.storage.readMany(names);
       if (byCollection.has('items')) sameItems(byCollection, docs.items || []);
+      // A staff login does not see the people of the others: a number we know already becomes that person, without a word about him.
+      const met = ownWorkOnly(user) && byCollection.has('contacts') && samePeople(byCollection, docs.contacts || []);
+      const own = ownWorkOnly(user) ? ownScope(await this.storage.readMany(['purchases', 'sales', 'proformas', 'contacts']), user, [...byCollection.values()].flat()) : null;
       const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
       if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
       if (!isAdmin(user)) await this.#checkListPrice(user, [...newSales, ...(byCollection.get('proformas') || []).filter((o) => o.op !== 'delete' && o.record?.status !== 'converted')], docs);
-      if (byCollection.has('purchases') && !seesRange(user, meta.settings || {})) await this.#checkRange(byCollection, docs);
+      if (newSales.length || byCollection.has('proformas')) await this.#checkHold(newSales, byCollection.get('proformas') || []);
+      if (byCollection.has('purchases') && !isAdmin(user)) await this.#checkRange(byCollection, docs);
       const writes = {};
       const applied = [];
       for (const name of names) {
@@ -335,18 +341,14 @@ export class Repo {
           }
           if (op.op === 'update' && !existing && op.was) throw conflict(`${op.id} is no longer there. The latest copy is loaded.`);
           if (op.op === 'update' && existing) op.record = mergeRecord(name, existing, op);
-          authorizeOp(user, op, existing, { settings: meta.settings || {}, batch: ops });
+          if (!OURS.has(op)) authorizeOp(user, op, existing, { settings: meta.settings || {}, batch: [...byCollection.values()].flat(), own });
           // Who entered it and when comes from the login, not from what the browser says.
-          if (op.op === 'create' && ENTRIES[name]) Object.assign(op.record, { enteredBy: user.id, enteredAt: near(op.record.enteredAt) });
-          if (op.op === 'update' && existing) op.record = mergeHidden(name, existing, op.record, user);
-          // Password hashes are never sent to other users' browsers, so keep the stored one when absent.
-          if (name === 'users' && op.op !== 'delete' && existing?.pass && !('pass' in op.record)) op.record.pass = existing.pass;
-          // a password that somebody else resets ends the old sign-ins
-          if (name === 'users' && op.op === 'update' && existing && op.id !== user.id && op.record.pass !== existing.pass) op.record.since = new Date().toISOString();
-          if (name === 'users' && op.op !== 'delete') existing?.invite ? (op.record.invite = existing.invite) : delete op.record.invite; // first-login links are made and used on the server only
-          if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows);
+          if (op.op === 'create' && STAMPED[name]) Object.assign(op.record, { enteredBy: user.id, enteredAt: near(op.record.enteredAt) });
+          if (op.op === 'update' && existing && !OURS.has(op)) op.record = mergeHidden(name, existing, op.record, user);
+          if (op.op === 'create' || (op.op === 'update' && name === 'units' && existing?.serial !== op.record.serial)) checkUnique(name, op.record, rows, user);
           if (name === 'items' && op.op !== 'delete' && op.record.sku !== existing?.sku) checkSku(user, op.record, existing, rows, meta.settings);
-          const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index };
+          // a trimmed copy has fewer rows: its places mean nothing here, new entries go to the end
+          const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index && !seesPast(user) ? undefined : op.index };
           putRow(rows, row);
           if (op.op === 'delete') at.delete(op.id);
           else at.set(op.id, op.record);
@@ -370,7 +372,7 @@ export class Repo {
       next.collections = [...new Set([...(meta.collections || []), ...names])];
       const renamed = hasShifts(shifts) ? shifts : undefined;
       if (batch) next.batches = [...(meta.batches || []), { id: batch, renamed }].slice(-KEEP_BATCHES);
-      return { writes, next, ops: applied, result: (n) => ({ rev: n.rev, changed: applied.length + (metaChanges ? 1 : 0), ...(renamed ? { renamed } : {}) }) };
+      return { writes, next, ops: applied, result: (n) => ({ rev: n.rev, changed: applied.length + (metaChanges ? 1 : 0), ...(renamed ? { renamed } : {}), ...(met ? { behind: true } : {}) }) };
     });
   }
 
@@ -387,12 +389,25 @@ export class Repo {
         const u = stock.get(l.unit);
         if (!u) continue;
         const price = op.record.tax === 'full' ? (l.base ?? l.price / 1.18) : +l.price;
-        if (price < (+u.price || 0) + (repair[u.id] || 0) + min - 0.5) throw httpError(403, `${u.serial}: the price is below the minimum — use “Send for approval” (Hawas or Rifan)`);
+        if (price < (+u.price || 0) + (repair[u.id] || 0) + min - 0.5) throw httpError(403, `${u.serial}: the price is below the minimum — use “Send for approval” (the owner or an admin)`);
       }
     }
   }
 
-  /** A purchase by a login that does not see the buying rate: more than the rate is marked here, so it is listed for Hawas under “Bought for more”. */
+  /** What is on hold on a proforma is not sold on another bill, and not promised twice: also when two people save at the same moment. */
+  async #checkHold(sales, proformas) {
+    const book = await this.storage.readMany(['units', 'proformas', 'contacts', 'purchases']);
+    for (const o of sales) {
+      const wrong = holdProblem(book, (o.record.lines || []).map((l) => l.unit), o.record.pf || '');
+      if (wrong) throw conflict(wrong);
+    }
+    for (const o of proformas.filter((x) => x.op === 'create' && x.record)) {
+      const wrong = holdProblem(book, (o.record.lines || []).map((l) => l.unit).filter(Boolean), o.id);
+      if (wrong) throw conflict(wrong);
+    }
+  }
+
+  /** A purchase for more than the purchase price of the list is marked here too, so that it is always under “Bought for more”. */
   async #checkRange(byCollection, docs) {
     const more = await this.storage.readMany(['priceList', 'staff', 'users']);
     if (!(more.priceList || []).length) return;
@@ -400,25 +415,29 @@ export class Repo {
     for (const { op, record: pb } of byCollection.get('purchases')) {
       if (op !== 'create' || !pb) continue;
       const team = teamForStaff(more, pb.staff);
-      const seen = (pb.lines || []).map((id) => units.get(id)).filter(Boolean).map((u) => ({ u, rg: rangeFor(more, { item: u.item, cond: u.cond, team, staffId: pb.staff }) })).filter((x) => x.rg);
+      const seen = (pb.lines || []).map((id) => units.get(id)).filter(Boolean).map((u) => ({ u, rg: rangeFor(more, { item: u.item, cond: u.cond, team }) })).filter((x) => x.rg);
       const lines = (list) => list.map(({ u, rg }) => ({ unit: u.id, sku: u.sku, serial: u.serial, price: +u.price, min: rg.min, max: rg.max, range: rg.id }));
       const over = lines(seen.filter((x) => +x.u.price > +x.rg.max));
-      if (seen.length) pb.range = { status: over.length ? 'pending' : 'ok', reason: over.length ? 'This login does not see the buying rate' : '', over, below: lines(seen.filter((x) => +x.u.price < +x.rg.min)) };
+      if (seen.length) pb.range = { status: over.length ? 'pending' : 'ok', reason: over.length ? String(pb.range?.reason || '').slice(0, 300) || 'No reason written' : '', over, below: lines(seen.filter((x) => +x.u.price < +x.rg.min)) };
     }
   }
 
   /** Logins that are not admins sell at their own price of the list. A quotation keeps the price it was made with. */
   async #checkListPrice(user, docsToCheck, docs) {
-    const units = docsToCheck.flatMap((o) => (o.record?.lines || []).map((l) => l.unit));
-    if (!units.length) return;
-    const more = await this.storage.readMany(['priceList', 'proformas', ...(docs.units ? [] : ['units'])]);
+    if (!docsToCheck.some((o) => o.record?.lines?.length)) return;
+    const more = await this.storage.readMany(['priceList', 'proformas', ...(docs.units ? [] : ['units']), 'items']);
     if (!(more.priceList || []).length) return;
-    const book = { priceList: more.priceList, units: docs.units || more.units || [] };
-    const quoted = new Set((more.proformas || []).filter((p) => p.status !== 'cancelled').flatMap((p) => (p.lines || []).map((l) => `${l.unit}|${+(l.base ?? l.price)}`)));
+    const book = { priceList: more.priceList, items: more.items || [], units: docs.units || more.units || [] };
+    const itemOf = new Map(book.units.map((u) => [u.id, u.item]));
+    const at = (l) => +(l.base ?? l.price);
+    const offered = new Map((more.proformas || []).filter((p) => p.status !== 'cancelled').map((p) => [p.id, new Set((p.lines || []).map((l) => `${l.unit || l.item}|${at(l)}`))]));
     for (const o of docsToCheck) {
-      const lines = (o.record.lines || []).filter((l) => !quoted.has(`${l.unit}|${+(l.base ?? l.price)}`));
+      const quoted = offered.get(o.record.pf || o.id) || new Set();
+      const lines = (o.record.lines || []).filter((l) => !quoted.has(`${l.unit || l.item}|${at(l)}`) && !quoted.has(`${itemOf.get(l.unit)}|${at(l)}`));
+      const sku = skuPriceProblem(book, lines, user);
+      if (sku) throw httpError(403, sku);
       const [bad] = offList(book, lines, { team: user.team, shown: priceShown(user) });
-      if (bad) throw httpError(403, `${bad.serial}: the price of the list is ${rangeText(bad.low, bad.list)}. For another price use “Ask for a lower price” (Hawas or Rifan approves)`);
+      if (bad) throw httpError(403, `${bad.serial}: the price of the list is ${rangeText(bad.low, bad.list)}. For another price use “Ask for a lower price”`);
     }
   }
 
@@ -435,7 +454,8 @@ export class Repo {
     if (out.settings) {
       const base = patch.settingsWas || meta.settings || {};
       for (const k of ['live', 'openingFinal']) if (!same(base[k], out.settings[k]) && !(k === 'openingFinal' && !base[k] && user.role === 'owner')) throw httpError(403, '“Live” and the final opening position are changed on their own page only');
-      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'purchaseNo', 'mails', 'codeMails', 'priceSheet', 'whatsapp']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only Hawas can change this setting');
+      for (const k of ['twoStep', 'loginList', 'codeMails']) if (!same(base[k], out.settings[k])) throw httpError(403, 'Security settings are changed by the owner, with the code from the company mailbox');
+      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'purchaseNo', 'periodRules', 'mails', 'priceSheet', 'whatsapp', 'staffSales']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only the owner can change this setting');
       authorizeSettings(user, meta.settings || {}, out.settings);
       const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.
@@ -480,20 +500,43 @@ function sameItems(byCollection, rows) {
 }
 /** A new or changed SKU: the one format, never twice. The Money Master sheet may bring a code of its own (admins). */
 function checkSku(user, item, existing, rows, settings) {
-  if (existing && !isAdmin(user)) throw httpError(403, 'Only Hawas or Rifan can change a SKU');
+  if (existing && !isAdmin(user)) throw httpError(403, 'Only the owner or an admin can change a SKU');
   const bad = skuProblem(item.sku, item, settings?.brandCodes);
   if (bad && !(isAdmin(user) && item.legacy)) throw httpError(400, `SKU ${item.sku || ''}: ${bad}`);
   const twin = findBySku(rows.filter((r) => r.id !== item.id && !r.deleted), item.sku);
   if (twin && twin.sku.toLowerCase() === String(item.sku).toLowerCase()) throw conflict(`SKU ${item.sku} is already used by ${twin.brand} ${twin.model}`);
 }
-function checkUnique(name, record, rows) {
+/** Operations the server added by itself: they need no permission of the login. */
+const OURS = new WeakSet();
+/** The same for people, when the login may not see who is in the list already. */
+function samePeople(byCollection, rows) {
+  const twins = new Map();
+  const phone = (k) => String(k?.phone || '').replace(/\D/g, '').slice(-10);
+  const list = byCollection.get('contacts');
+  for (const o of list) {
+    const twin = o.op === 'create' && phone(o.record).length === 10 && rows.find((k) => !k.deleted && k.id !== o.id && phone(k) === phone(o.record));
+    if (twin) twins.set(o.id, { twin, typed: o.record });
+  }
+  if (!twins.size) return false;
+  const add = [...twins.values()].flatMap(({ twin, typed }) => {
+    const rec = { types: [...new Set([...(twin.types || []), ...(typed.types || [])])] };
+    for (const k of ['idno', 'pan', 'place']) if (!twin[k] && typed[k]) rec[k] = typed[k];
+    const was = Object.fromEntries(Object.keys(rec).map((k) => [k, twin[k] ?? null]));
+    return same(rec, was) ? [] : [{ op: 'update', collection: 'contacts', id: twin.id, was, record: { id: twin.id, ...rec } }];
+  });
+  add.forEach((o) => OURS.add(o));
+  byCollection.set('contacts', [...list.filter((o) => !twins.has(o.id)), ...add]);
+  for (const ops of byCollection.values()) for (const o of ops) if (twins.has(o.record?.contact)) o.record = { ...o.record, contact: twins.get(o.record.contact).twin.id };
+  return true;
+}
+function checkUnique(name, record, rows, user) {
   if (name === 'units' && record.serial) {
     // A unit that went back to its seller may be bought again.
     const twin = rows.find((r) => r.id !== record.id && !['returned', 'sent_back'].includes(r.status) && String(r.serial).toUpperCase() === String(record.serial).toUpperCase());
-    if (twin) throw conflict(`Serial / IMEI ${record.serial} is already in the system (${twin.pb})`);
+    if (twin) throw conflict(`Serial / IMEI ${record.serial} is already in the system${ownWorkOnly(user) ? '. Check the number on the item' : ` (${twin.pb})`}`);
   }
   if (name === 'receipts' && refKey(record.utr).length >= 6) {
     const twin = rows.find((r) => r.id !== record.id && r.status !== 'cancelled' && refKey(r.utr) === refKey(record.utr));
-    if (twin) throw conflict(`This payment is already entered on ${twin.id}`);
+    if (twin) throw conflict(`This payment is already entered${ownWorkOnly(user) ? '' : ` on ${twin.id}`}`);
   }
 }

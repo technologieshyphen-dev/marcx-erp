@@ -5,6 +5,17 @@ import { config } from './config.js';
 /** Same hash the browser uses (src/lib/access.js → hashPassword). */
 export const hashPassword = (password) => crypto.createHash('sha256').update(`marcx::${password}`).digest('hex');
 
+/** How a password is kept now: with its own salt and a slow hash. Older ones are changed over at the next sign-in. */
+export function keepPassword(password) {
+  const salt = crypto.randomBytes(16).toString('base64url');
+  return `scrypt$${salt}$${crypto.scryptSync(String(password), salt, 32).toString('base64url')}`;
+}
+export function passwordOk(password, stored) {
+  const [kind, salt, hash] = String(stored || '').split('$');
+  if (kind !== 'scrypt') return !!stored && safeEqual(hashPassword(String(password)), stored);
+  return safeEqual(crypto.scryptSync(String(password), salt, 32).toString('base64url'), hash);
+}
+
 const secret = () => {
   if (!config.sessionSecret) throw Object.assign(new Error('SESSION_SECRET is not set on the server.'), { status: 503 });
   return config.sessionSecret;
@@ -12,9 +23,10 @@ const secret = () => {
 
 const sign = (payload) => crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
 
-export function issueToken(user, hours = config.sessionHours) {
+/** more: { sid } — the number of the session, so that one phone can be signed out. */
+export function issueToken(user, hours = config.sessionHours, more = {}) {
   const payload = Buffer.from(
-    JSON.stringify({ uid: user.id, role: user.role, iat: Date.now(), exp: Date.now() + hours * 3600_000 })
+    JSON.stringify({ uid: user.id, role: user.role, ...more, iat: Date.now(), exp: Date.now() + hours * 3600_000 })
   ).toString('base64url');
   return `${payload}.${sign(payload)}`;
 }

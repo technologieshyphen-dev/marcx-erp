@@ -4,8 +4,8 @@
 // already moved on, the numbers this browser gave are shifted up by the difference — in the record ids and
 // everywhere they are mentioned — so both bills are kept, each with its own number.
 
-// PM/26-27/0001, the temporary stock numbers TMP-26-0001 and the running numbers MRC-440 (sales) and MX-444 (purchases)
-const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})|\b((?:MX|TMP)-\d{2})-(\d{4,})|\b([A-Z]{2,5})-(\d{1,6})\b/g;
+// PM/26-27/0001, the temporary stock numbers TMP-26-0001, proformas PF-26-0001 and the running numbers MRC-440 (sales) and MX-444 (purchases)
+const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})|\b((?:MX|TMP|PF)-\d{2})-(\d{4,})|\b([A-Z]{2,5})-(\d{1,6})\b/g;
 
 /** { 'PB/26-27': { after: 4, by: 1 } } : numbers above 4 that this browser gave become +1. */
 export function shiftsFor(clientBase = {}, clientNow = {}, server = {}) {

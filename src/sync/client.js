@@ -25,12 +25,24 @@ export const tokenStore = {
   },
 };
 
+/** A number of this phone or computer, made once. It tells the server whether the login was used here before. */
+const DEVICE_KEY = 'marcx-device';
+export const deviceId = () => {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) localStorage.setItem(DEVICE_KEY, (id = [...crypto.getRandomValues(new Uint8Array(18))].map((x) => x.toString(16).padStart(2, '0')).join('')));
+    return id;
+  } catch {
+    return '';
+  }
+};
+
 /** Set by the store: saves a change that is still waiting for “Undo” before the server is asked for anything else. */
 let settle = null;
 export const setSettle = (fn) => (settle = fn);
 const QUIET = /^\/(sync|revision|data|health|auth|system|ocr|ai|files|storage)/;
 
-async function request(method, path, { body, token = tokenStore.get(), timeout = 45000 } = {}) {
+async function request(method, path, { body, token = tokenStore.get(), timeout = 45000, headers } = {}) {
   if (!QUIET.test(path)) await settle?.();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
@@ -42,6 +54,7 @@ async function request(method, path, { body, token = tokenStore.get(), timeout =
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...headers,
       },
       body: text,
       // the app is being closed or left: let a small save finish by itself
@@ -90,21 +103,47 @@ export async function fetchMoneySheet(link) {
 }
 
 export const api = {
-  health: () => request('GET', '/health', { token: '', timeout: 20000 }),
-  login: (login, password) => request('POST', '/auth/login', { body: { login, password }, token: '' }),
-  /** email: the link goes there; without it the link comes back, for a QR code. */
-  invite: (id, email) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: email === undefined ? {} : { email }, timeout: 60000 }),
-  welcome: (token, more = {}) => request('POST', '/auth/invite', { body: { token, ...more }, token: '', timeout: 60000 }),
+  health: () => request('GET', '/health', { timeout: 20000 }),
+  /** more: { stay } — remember this phone for 30 days */
+  login: (login, password, more = {}) => request('POST', '/auth/login', { body: { login, password, ...more, device: deviceId() }, token: '', timeout: 60000 }),
+  newPass: (ticket, password, more = {}) => request('POST', '/auth/newpass', { body: { ticket, password, ...more, device: deviceId() }, token: '', timeout: 60000 }),
+  logout: (more = {}) => request('POST', '/auth/logout', { body: { ...more, device: deviceId() }, timeout: 60000 }),
+  changePassword: (payload) => request('POST', '/auth/password', { body: { ...payload, device: deviceId() }, timeout: 60000 }),
+  /** Fingerprint or face: the phone keeps the key, the server only its other half. */
+  passkeyLogin: async (more = {}) => {
+    const { options, ticket } = await request('POST', '/auth/passkey/start', { body: {}, token: '' });
+    const { startAuthentication } = await import('@simplewebauthn/browser');
+    const response = await startAuthentication({ optionsJSON: options });
+    return request('POST', '/auth/passkey', { body: { ticket, response, ...more, device: deviceId() }, token: '', timeout: 60000 });
+  },
+  passkeyAdd: async () => {
+    const { options, ticket } = await request('POST', '/passkeys/start', { body: {} });
+    const { startRegistration } = await import('@simplewebauthn/browser');
+    const response = await startRegistration({ optionsJSON: options });
+    return request('POST', '/passkeys', { body: { ticket, response, device: deviceId() }, timeout: 60000 });
+  },
+  passkeyRemove: (id) => request('POST', '/passkeys/remove', { body: { id }, timeout: 60000 }),
+  sessions: (id) => request('GET', `/users/${encodeURIComponent(id)}/sessions`, { timeout: 30000 }),
+  /** Users & roles (the owner): { user, password?, challenge, code } | { staff: [ids] } | { restore: id } */
+  saveUser: (payload) => request('POST', '/users/save', { body: { ...payload, device: deviceId() }, timeout: 90000 }),
+  userOff: (id) => request('POST', `/users/${encodeURIComponent(id)}/off`, { body: {}, timeout: 60000 }),
+  userOn: (id, mail) => request('POST', `/users/${encodeURIComponent(id)}/on`, { body: mail, timeout: 60000 }),
+  userSignOut: (id) => request('POST', `/users/${encodeURIComponent(id)}/signout`, { body: {}, timeout: 60000 }),
+  security: (payload) => request('POST', '/security', { body: payload, timeout: 60000 }),
+  /** { mail: true }: the link goes to the saved address. Without it the link comes back, for WhatsApp or a QR code. */
+  invite: (id, more = {}) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: more, timeout: 60000 }),
+  welcome: (token, more = {}) => request('POST', '/auth/invite', { body: { token, ...more, device: deviceId() }, token: '', timeout: 60000 }),
   mailLink: (login) => request('POST', '/auth/link', { body: { login }, token: '', timeout: 60000 }),
-  useLink: (key, more = {}) => request('POST', '/auth/link/use', { body: { key, ...more }, token: '', timeout: 60000 }),
+  useLink: (key, more = {}) => request('POST', '/auth/link/use', { body: { key, ...more, device: deviceId() }, token: '', timeout: 60000 }),
   museClient: () => request('POST', '/ai-apps/client', { body: {} }),
   stopAi: () => request('POST', '/ai-apps/stop', { body: {}, timeout: 60000 }),
   people: () => request('GET', '/auth/people', { token: '', timeout: 20000 }),
   recover: (payload) => request('POST', '/auth/recover', { body: payload, token: '' }),
-  verify: (challenge, code) => request('POST', '/auth/verify', { body: { challenge, code }, token: '' }),
+  verify: (challenge, code, more = {}) => request('POST', '/auth/verify', { body: { challenge, code, ...more, device: deviceId() }, token: '', timeout: 60000 }),
   setup: (payload) => request('POST', '/setup', { body: payload, token: '', timeout: 90000 }),
   data: () => request('GET', '/data'),
-  revision: () => request('GET', '/revision', { timeout: 20000 }),
+  /** idle: seconds since somebody last touched the app here */
+  revision: (idle = 0) => request('GET', '/revision', { timeout: 20000, headers: { 'X-Idle': String(Math.round(idle)) } }),
   sync: (payload) => request('POST', '/sync', { body: payload }),
   exportAll: () => request('GET', '/admin/export'),
   importAll: (backup) => request('POST', '/admin/import', { body: backup }),
@@ -142,6 +181,9 @@ export const api = {
   priceSheet: () => request('GET', '/prices/sheet', { timeout: 30000 }),
   priceSheetDo: (payload) => request('POST', '/prices/sheet', { body: payload, timeout: 90000 }),
   sharePdf: (payload) => request('POST', '/pdf/share', { body: payload }),
+  known: (body) => request('POST', '/known', { body, timeout: 15000 }),
+  ownChange: (body) => request('POST', '/own/change', { body, timeout: 45000 }),
+  mailProforma: (id, to) => request('POST', '/mail/proforma', { body: { id, to }, timeout: 45000 }),
   shareDocs: (payload) => request('POST', '/documents/share', { body: payload }),
   saveExport: (name, content, mime) => request('POST', '/exports', { body: { name, content, mime } }),
 };

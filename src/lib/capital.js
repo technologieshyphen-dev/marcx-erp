@@ -23,7 +23,7 @@ const POSTED = new Set(['profit_credit', 'loss_debit']);
 /** The four kinds of capital account. Only partners share the final profit; only outside investors get a share of their own. */
 export const GROUPS = {
   partner: { label: 'Partners', one: 'Partner', hint: 'They share the final profit by %' },
-  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get profit or commission as Hawas decides. He types the amount on their page' },
+  investor: { label: 'Outside investors', one: 'Outside investor', hint: 'They get profit or commission as the owner decides. He types the amount on their page' },
   separate: { label: 'Separate accounts', one: 'Separate account', hint: 'Can be taken back any time. No profit share' },
   company: { label: 'Company money', one: 'Company money', hint: 'Belongs to the company. No profit share' },
 };

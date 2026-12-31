@@ -33,11 +33,11 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
           </Button>
           <Button
             disabled={!f.units.length}
-            onClick={() =>
-              act(
+            onClick={async () =>
+              await act(
                 (s) => createPurchaseReturn(s, { pb: pb.id, units: f.units, reason: f.reason, date: f.date, refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || over } }),
                 { action: 'Purchase return', ref: pb.id, detail: f.reason },
-                'Purchase return saved · units left stock'
+                'Purchase return saved · units left stock', { ask: { title: `Return ${f.units.length} item${f.units.length === 1 ? '' : 's'} to the seller?`, lines: [['Bill', pb.id], ['Reason', f.reason], f.refundMode !== 'adjust' && ['Money back', inr(+f.refund || over)]], text: 'The items leave the stock.', yes: 'Yes, return them' } }
               ) && onClose()
             }
           >

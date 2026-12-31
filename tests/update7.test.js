@@ -116,7 +116,7 @@ test('4.4: the template, the preview with every mistake, and nothing is saved be
   const done = applyImport(s, plan, 'Hawas');
   assert.deepEqual([done.updated, done.added, done.errors.length, s.items.length], [1, 1, 6, 2]);
   const p = dayPrice(s, ac);
-  assert.deepEqual([p.retailMin, p.retail, p.wholesaleMin, p.wholesale, p.min, p.max], [30500, 32000, 33000, 33000, 24000, 26000], 'empty cells do not wipe a price, the buying rate stays');
+  assert.deepEqual([p.retailMin, p.retail, p.wholesaleMin, p.wholesale], [30500, 32000, 33000, 33000], 'empty cells do not wipe a price');
   // "Download Excel": the same columns, stock in hand and updated on
   const list = priceTable(s);
   assert.deepEqual(list[0], [...PRICE_COLUMNS, 'Stock in hand', 'Updated on']);
@@ -183,17 +183,19 @@ test('4.9: a sale begins with the upper price; staff may go down to the lower on
 test('4.8: each login gets only the price the owner chose, on the server too', () => {
   const s = book();
   const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
-  setPrice(s, { item: ac, min: 1000, max: 24111, wholesaleMin: 28123, wholesale: 28123, retailMin: 31456, retail: 31456 }, 'Hawas', '2026-12-27T08:00:00Z');
+  setPrice(s, { item: ac, wholesaleMin: 28123, wholesale: 28123, retailMin: 31456, retail: 31456 }, 'Hawas', '2026-12-27T08:00:00Z');
   setPrice(s, { item: ac, wholesaleMin: 28123, wholesale: 28124, retailMin: 31456, retail: 31457 }, 'Hawas', '2026-12-28T08:00:00Z');
   s.staff.push({ id: 'ST1', name: 'Asha', history: [], joined: TODAY });
-  const u = (shown) => ({ id: 'U1', name: 'Asha', role: 'staff', staffId: 'ST1', active: true, ...(shown ? { priceShown: shown } : {}) });
+  const u = (shown, role = 'ops') => ({ id: 'U1', name: 'Asha', role, staffId: 'ST1', active: true, ...(shown ? { priceShown: shown } : {}) });
   assert.deepEqual([priceShown(u()), priceShown(u('wholesale')), priceShown(u('both'))], ['retail', 'wholesale', 'both']);
   const has = (who) => ((t) => [/2812[34]/.test(t), /3145[67]/.test(t)])(JSON.stringify(redactFor(s, who)));
   assert.deepEqual([has(u()), has(u('retail')), has(u('wholesale')), has(u('both'))], [[false, true], [false, true], [true, false], [true, true]]);
+  // staff buy at the retail price, so they always have it; wholesale only when they sell as well
+  assert.deepEqual([has(u('wholesale', 'staff')), has({ ...u('both', 'staff'), adds: ['purchases', 'sales'] })], [[false, true], [true, true]]);
   // the sale of a "wholesale only" login is at the wholesale price, "both" starts from retail
   for (const shown of ['wholesale', 'both']) {
     const x = structuredClone(s);
-    x.users.push({ ...u(shown), username: 'asha' });
+    x.users.push({ ...u(shown, 'staff'), adds: ['purchases', 'sales'], username: 'asha' });
     buy(x, [{ item: ac, serial: 'W1', cond: 'Used', price: 24000 }]);
     const sale = (price) => A.createSale(x, { date: TODAY, tax: 'bos', buyer: { name: 'Buyer', phone: '9847022222', type: 'dealer' }, lines: [{ unit: x.units[0].id, price }], useAdvance: false }, 'U1');
     assert.throws(() => sale(shown === 'both' ? 28123 : 28000), /price of the list/);
@@ -224,7 +226,8 @@ test('15: Home · Purchases · Stock · (+) · Sales · Money · More; for every
   assert.deepEqual(labels({ role: 'owner' }, { bottomNav: ['/', '/stock', '/sales', '/banking'] }), ['Home', 'Purchases', 'Stock', 'Sales', 'Money'], 'four pages saved before the change');
   assert.deepEqual(labels({ role: 'owner' }, { bottomNav: ['/', '/today', '/stock', '/sales', '/dues'] }), ['Home', 'Today', 'Stock', 'Sales', 'Dues']);
   for (const role of Object.keys(ROLES).filter((r) => r !== 'investor')) assert.equal(bottomPages({ role, staffId: 'ST1' }).length % 2, 1, `${role}: the + is in the centre`);
-  assert.deepEqual(labels({ role: 'staff', staffId: 'ST1' }), ['Home', 'Purchases', 'Stock', 'Sales', 'Check in'], 'no Money for the staff');
+  assert.deepEqual(labels({ role: 'staff', staffId: 'ST1' }), ['Home', 'Purchases', 'Check in', 'Prices', 'Contacts'], 'no stock, sales or money for the staff');
+  assert.ok(labels({ role: 'staff', staffId: 'ST1', adds: ['purchases', 'sales'] }).includes('Sales'), 'only when it is ticked');
   assert.equal(BOTTOM_DEFAULT.length, 5);
 });
 
@@ -284,7 +287,7 @@ test('API 13: a wrong SKU is refused, staff cannot change one, two people adding
 
 test('API 4 and 14: only the owner changes “Price shown” and prices; the money book as PDF for all, cash, bank or UPI', async () => {
   const put = (t, priceShownTo) => api.call('PATCH', '/records/users/U0', { record: { priceShown: priceShownTo } }, t);
-  assert.deepEqual([(await put(tok.asha, 'both')).status, (await put(tok.partner, 'both')).status, (await put(tok.hawas, 'both')).status], [403, 403, 200]);
+  assert.deepEqual([(await put(tok.asha, 'both')).status, (await put(tok.partner, 'both')).status, (await put(tok.hawas, 'both')).status], [403, 403, 403], 'only on the page Users & roles, with the code');
   assert.equal((await send(tok.partner, (x) => setPrice(x, { item: x.items[0].id, retail: 9 }, 'Partner'))).status, 403);
   assert.equal((await send(tok.hawas, (x) => setPrice(x, { item: x.items[0].id, wholesale: 8, retail: 9 }, 'Hawas'))).status, 200);
   for (const id of ['all', 'Cash', 'UPI']) {

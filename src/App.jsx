@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CircleCheckIcon, LockIcon, TriangleAlertIcon } from 'lucide-react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { ConfirmHost } from './components/confirm.jsx';
 import { AppLayout } from './components/layout.jsx';
 import { Empty, cx } from './components/ui.jsx';
 import { can } from './lib/access.js';
@@ -31,6 +32,7 @@ import { HrPage } from './pages/HrPage.jsx';
 import { InvestorsPage } from './pages/InvestorsPage.jsx';
 import { ItemsPage } from './pages/ItemsPage.jsx';
 import { LoginPage, WelcomePage, isWelcome } from './pages/LoginPage.jsx';
+import { MyMoneyPage } from './pages/MyMoneyPage.jsx';
 import { PaymentsPage } from './pages/PaymentsPage.jsx';
 import { PayrollPage } from './pages/PayrollPage.jsx';
 import { PurchasesPage } from './pages/PurchasesPage.jsx';
@@ -117,6 +119,7 @@ const ROUTES = [
   ['/returns', 'returns', ReturnsPage],
   ['/profit', 'partners', ProfitPage],
   ['/partners', 'partners', () => <Navigate to="/profit" replace />],
+  ['/my-transactions', 'mymoney', MyMoneyPage],
   ['/today', 'today', TodayPage],
   ['/dues', 'dues', DuesPage],
   ['/staff-profit', 'staffprofit', StaffProfitPage],
@@ -170,11 +173,13 @@ function AppRoutes() {
         <Route path="/search" element={<SearchPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <ConfirmHost />
       <Toasts />
     </AppLayout>
   ) : (
     <>
       <LoginPage name={name} />
+      <ConfirmHost />
       <Toasts />
     </>
   );

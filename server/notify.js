@@ -12,6 +12,7 @@ import { TODAY, addDays, fmtDate, fmtDateTime, inr } from '../src/lib/format.js'
 import { approvalMails } from '../src/lib/live.js';
 import { PAID_TO_INVESTOR, capitalMail, mailOn } from '../src/lib/mails.js';
 import { periodName } from '../src/lib/periods.js';
+import { pfAdvance, pfTotal } from '../src/lib/proforma.js';
 import { planRemoval } from '../src/lib/remove.js';
 import { readData, signData } from './auth.js';
 import { companyMail, mailAvailable, maskEmail, sendMail } from './mail.js';
@@ -133,6 +134,25 @@ export function paidMail(state, x, { cancelled = false } = {}) {
   const text = `Dear ${p.name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please reply or call us today.\n\n${company}`;
   const html = shell(`<p>Dear ${esc(p.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please reply or call us today.</p>`, company);
   return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind, ref: x.id, subject, text, html };
+}
+
+/** The proforma to the customer, with the PDF. */
+export function proformaMail(state, p, to, buffer) {
+  const c = createEngine(state);
+  const k = c.C(p.contact);
+  const company = state.settings.company;
+  const adv = pfAdvance(state, p).all;
+  const rows = [
+    ['Proforma', p.id],
+    ['Date', fmtDate(p.date)],
+    ...(p.validUntil ? [['Valid until', fmtDate(p.validUntil)]] : []),
+    ['Total', inr(pfTotal(p)), true],
+    ...(adv > 0 ? [['Advance received', inr(adv)], ['Balance', inr(Math.max(0, pfTotal(p) - adv))]] : []),
+  ];
+  const intro = 'Here is our proforma invoice. The items are kept for you until the date below. It is a price offer and not a tax invoice.';
+  const text = `Dear ${k.name},\n\n${intro}\n\n${rows.map(([a, b]) => `${a}: ${b}`).join('\n')}\n\nReply to this e-mail or call us to confirm.\n\n${company}`;
+  const html = shell(`<p>Dear ${esc(k.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>Reply to this e-mail or call us to confirm.</p>`, company);
+  return { to, name: k.name, kind: 'proforma', ref: p.id, subject: `Proforma invoice ${p.id} · ${inr(pfTotal(p))}`, text, html, files: [{ name: `${p.id}.pdf`, mime: 'application/pdf', content: buffer }] };
 }
 
 // ---- salary and advance slips for the staff ---------------------------------------------------------------------------

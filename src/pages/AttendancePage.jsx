@@ -17,7 +17,7 @@ function CorrectSheet({ st, day, onClose }) {
   const [f, setF] = useState({ in: day.in, out: day.auto ? '' : day.out, mark: '', reason: '' });
   const args = { staff: st.id, date: day.date, ...f };
   const words = { action: 'Corrected attendance', ref: `${st.name} · ${fmtDate(day.date)}`, detail: `${f.in || 'no time'}–${f.out || 'no time'}${f.mark ? ` · ${MARK[f.mark][0]}` : ''} · ${f.reason}` };
-  const save = () => (isLive(S.settings) && (S.attendance || []).some((a) => a.staff === st.id && a.date === day.date) ? change('correctAttendance', args, { ref: words.ref, summary: words.detail }) : act((s) => correctAttendance(s, args, user), words, 'Corrected')) && onClose();
+  const save = async () => (isLive(S.settings) && (S.attendance || []).some((a) => a.staff === st.id && a.date === day.date) ? await change('correctAttendance', args, { ref: words.ref, summary: words.detail }) : await act((s) => correctAttendance(s, args, user), words, 'Corrected', { ask: { title: 'Correct this day?', lines: [words.ref, words.detail], yes: 'Yes, correct it' } })) && onClose();
   return (
     <Sheet
       open
@@ -66,7 +66,7 @@ export function LeaveRequests() {
     }, {})
   );
   if (!groups.length || !isAdmin(user)) return null;
-  const decide = (g, approve, comment = '') => act((s) => decideLeave(s, { group: g.group, approve, comment }, user), { action: approve ? 'Approved leave' : 'Rejected leave', ref: c.staffName(g.staff), detail: `${fmtDate(g.date)} · ${g.days} day(s) · ${g.type}${comment ? ` · ${comment}` : ''}` }, approve ? 'Leave approved' : 'Rejected');
+  const decide = (g, approve, comment = '') => act((s) => decideLeave(s, { group: g.group, approve, comment }, user), { action: approve ? 'Approved leave' : 'Rejected leave', ref: c.staffName(g.staff), detail: `${fmtDate(g.date)} · ${g.days} day(s) · ${g.type}${comment ? ` · ${comment}` : ''}` }, approve ? 'Leave approved' : 'Rejected', { ask: { title: `${approve ? 'Approve' : 'Reject'} the leave of ${c.staffName(g.staff)}?`, lines: [['From', fmtDate(g.date)], ['Days', String(g.days)], ['Kind', g.type], comment && ['Remark', comment]], yes: approve ? 'Yes, approve' : 'Yes, reject' } });
   return (
     <Card title="Leave requests" sub="Approve or reject">
       <ul className="divide-y divide-line rounded-xl border border-line">
@@ -104,7 +104,7 @@ export function AttendancePage() {
   const o = officeTimes(S.settings);
   if (user.role === 'staff') {
     const me = c.byId(S.staff, user.staffId);
-    if (!me) return <Empty text="Your login is not linked to a staff member yet. Ask Hawas." />;
+    if (!me) return <Empty text="Your login is not linked to a staff member yet. Ask the owner." />;
     const sheet = attendanceOf(S, me, month);
     return (
       <>

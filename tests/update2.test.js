@@ -527,28 +527,32 @@ test('API: bill numbers go on from the sheet by themselves, once; every entry ca
   assert.ok(Math.abs(Date.parse(e.enteredAt) - Date.now()) < 60_000);
 });
 
-test('API: staff see their own work only, and no profit unless Hawas allows it', async () => {
-  const s = await data(tok.asha);
+test('API: staff see their own work only; selling is ticked by the owner for one login', async () => {
+  let s = await data(tok.asha);
   const me = s.users.find((u) => u.id === 'Asha').staffId;
-  assert.equal(s.sales.length, 0);
-  assert.ok(s.purchases.every((p) => p.total === null && (!p.staff || p.staff === me)));
-  assert.ok(s.units.every((u) => u.price === null));
-  for (const c of ['investors', 'capital', 'credits', 'expenses', 'shares', 'mails', 'receipts']) assert.deepEqual(s[c] || [], [], c);
+  assert.deepEqual(s.users.map((u) => u.id), ['Asha']);
+  assert.deepEqual(s.staff.map((x) => x.id), [me]);
+  assert.equal(s.purchases.length, 4);
+  assert.ok(s.purchases.every((p) => p.staff === me && p.total > 0), 'her own bills, with what she paid');
+  assert.equal(s.units.filter((u) => u.status === 'sold').length, 3, 'sold, but not to whom or for how much');
+  for (const c of ['sales', 'notes', 'investors', 'capital', 'credits', 'expenses', 'shares', 'mails', 'receipts', 'audit', 'closings', 'jobs']) assert.deepEqual(s[c] || [], [], c);
   assert.ok(s.contacts.every((k) => !('opening' in k) && !('openingLines' in k)));
-  assert.equal(s.mine.months['2026-12'].bought, 4);
-  assert.equal(s.mine.months['2026-12'].sold, 3);
-  assert.equal(s.mine.months['2026-12'].profit, undefined);
-  assert.equal(s.mine.toSell.length, 1);
+  assert.ok(!('months' in s.mine), 'no report about profit');
   assert.ok(!JSON.stringify(s).includes('Outside Person'));
-  await save(tok.hawas, (x) => (x.settings.staffSeesProfit = true));
-  assert.equal((await data(tok.asha)).mine.months['2026-12'].profit, 21000);
-  // adds a sale in her own name, but not in another one's
-  const unit = s.units.find((u) => u.status === 'in_stock');
+  // a sale: only when the owner has ticked it, and only in her own name
+  const all = await data();
+  const unit = all.units.find((u) => u.status === 'in_stock');
   const sale = (staff) => (x) => A.createSale(x, { date: TODAY, tax: 'bos', staff, buyer: { name: 'Walk in', phone: '9847055555', type: 'customer' }, lines: [{ unit: unit.id, price: 99000 }] }, 'Asha');
+  const no = await api.call('POST', '/sync', { v: DATA_VERSION, ops: [{ op: 'create', collection: 'sales', id: 'MRC-500', record: { id: 'MRC-500', date: TODAY, tax: 'bos', staff: me, contact: s.contacts[0].id, lines: [{ unit: unit.id, price: 99000 }], status: 'confirmed' } }] }, tok.asha);
+  assert.equal(no.status, 403, JSON.stringify(no.body));
+  await api.seedUsers([{ id: 'Asha', record: { adds: ['purchases', 'sales'] } }]);
   assert.equal((await send(tok.asha, await data(tok.asha), sale('S1'))).status, 403);
-  const after = await save(tok.asha, sale(me));
-  assert.equal(after.sales.length, 1);
-  assert.equal(after.sales[0].id, 'MRC-387');
+  s = await save(tok.asha, sale(me));
+  assert.equal(s.sales.length, 1);
+  assert.equal(s.sales[0].id, 'MRC-387');
+  assert.deepEqual(s.contacts.filter((k) => k.phone === '9847055555').length, 1, 'her own customer');
+  await api.seedUsers([{ id: 'Asha', record: { adds: ['purchases'] } }]);
+  assert.equal((await data(tok.asha)).sales.length, 0);
 });
 
 test('API: “Bought by” is the signed-in person; a login without the permission cannot add', async () => {
@@ -603,7 +607,10 @@ test('API: proof by e-mail to the investor, with the entry number; his login sho
 
 test('API: Live — backup first, today only, edits wait for “Approve” in the mail, opening final, no reset', async () => {
   assert.equal((await api.call('POST', '/live', { on: true }, tok.rifan)).status, 403);
-  const on = await api.call('POST', '/live', { on: true }, tok.hawas);
+  const asked = await api.call('POST', '/codes', { purpose: 'live' }, tok.hawas);
+  assert.equal((await api.call('POST', '/live', { on: true, challenge: asked.body.challenge, code: '000000' }, tok.hawas)).status, 401, 'a wrong code');
+  assert.equal(drive.mails.at(-1).to, 'marcxerp@gmail.com', 'only to the company mailbox');
+  const on = await api.call('POST', '/live', { on: true, challenge: asked.body.challenge, code: code() }, tok.hawas);
   assert.equal(on.status, 200, JSON.stringify(on.body));
   let s = await data();
   assert.ok(s.settings.live.on && s.settings.openingFinal);

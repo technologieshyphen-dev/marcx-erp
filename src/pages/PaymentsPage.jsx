@@ -10,6 +10,7 @@ import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { periodName } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+import { ByFilter } from '../components/entry.jsx';
 export function PaymentsPage() {
   let { c: e, S, month, user } = useStore();
   let r = useNavigate();
@@ -19,13 +20,14 @@ export function PaymentsPage() {
   let TYPE = { refund: 'Refund to buyer', sellerRefund: 'Refund from seller', realloc: 'Moved between invoices' };
   let [i, a] = useFilterParam('all');
   let [o, s] = useState('');
+  let [by, setBy] = useState('');
   let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
   let acctName = (x) => e.acctOf(x);
   let paidFor = (x) => e.paidFor(x);
   let billOf = (id) => e.billNo(id);
   let l = (t) => e.C(t.contact || (e.SL(t.doc) || e.P(t.doc))?.contact);
   let u = c.filter(
-    (e) => (i === 'all' || e.kind === i) && textMatch(o, [e.id, e.doc, billOf(e.doc), l(e).name, l(e).phone, e.mode, acctName(e), e.ref, e.utr, String(e.amount)])
+    (x) => (i === 'all' || x.kind === i) && (!by || e.enteredBy(x) === by) && textMatch(o, [x.id, x.doc, billOf(x.doc), l(x).name, l(x).phone, x.mode, acctName(x), x.ref, x.utr, String(x.amount)])
   );
   let d = S.pay.filter((t) => live(t) && t.kind === 'in' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
   let f = S.pay.filter((t) => live(t) && t.kind === 'out' && e.pOf(t) === month).reduce((e, t) => e + t.amount, 0);
@@ -48,7 +50,10 @@ export function PaymentsPage() {
       </div>
       <Card>
         <div className="flex flex-col gap-3">
-          <SearchInput value={o} onChange={s} placeholder="Search number, bill, party, mode, UTR…" />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <SearchInput value={o} onChange={s} placeholder="Search number, bill, party, mode, UTR…" className="flex-1" />
+            <ByFilter rows={c} value={by} onChange={setBy} className="sm:w-48" />
+          </div>
           <Tabs
             value={i}
             onChange={a}
@@ -112,6 +117,7 @@ export function PaymentsPage() {
                   </Badge>
                 ),
               },
+              { key: 'by', label: 'Entered by', render: (x) => <span className="text-muted">{e.enteredBy(x) || '—'}</span> },
               {
                 key: 'in',
                 label: 'In',

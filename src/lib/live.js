@@ -14,6 +14,8 @@ export const ENTRIES = {
   purchases: 'Purchase', sales: 'Sale', pay: 'Payment', receipts: 'Receipt', expenses: 'Expense', income: 'Other income', credits: 'Credit', capital: 'Partner / investor entry',
   advances: 'Salary advance', salPay: 'Salary payment', notes: 'Credit / debit note', purchaseReturns: 'Purchase return', transfers: 'Move between accounts', proformas: 'Proforma', jobs: 'Repair', docs: 'File', leaves: 'Leave', followups: 'Follow-up',
 };
+/** Who entered it is noted on these too, though they are no entry of a day. */
+export const STAMPED = { ...ENTRIES, contacts: 'Contact' };
 const DATED = ['purchases', 'sales', 'pay', 'receipts', 'expenses', 'income', 'credits', 'capital', 'advances', 'salPay', 'notes', 'purchaseReturns', 'transfers'];
 /** Written by the system with the date of the month or bill they belong to, not by hand. */
 const POSTING = ['profit_credit', 'loss_debit'];
@@ -25,7 +27,7 @@ export function dateProblem(settings, user, collection, rec, { today = TODAY, ho
   // a change made just before midnight may arrive just after it
   if (hour < 1 && rec.date === new Date(Date.parse(`${today}T00:00:00Z`) - 864e5).toISOString().slice(0, 10)) return '';
   if (user?.role === 'owner' && importOpen(settings) && rec.date < today) return '';
-  return rec.date > today ? 'The date is in the future' : `New entries are always dated today (${fmtDate(today)}). Only Hawas can enter an older date, after “Allow older dates” in Settings`;
+  return rec.date > today ? 'The date is in the future' : `New entries are always dated today (${fmtDate(today)}). Only the owner can enter an older date, after “Allow older dates” in Settings`;
 }
 
 /** Can this login choose another date than today? */
@@ -34,7 +36,7 @@ export const canBackdate = (settings, user) => !isLive(settings) || (user?.role 
 /** Notes on every new entry who made it and when. `before` / `after`: the whole book. */
 export function stampNew(before, after, user, now = new Date().toISOString()) {
   if (!user) return after;
-  for (const c of Object.keys(ENTRIES)) {
+  for (const c of Object.keys(STAMPED)) {
     const list = after[c];
     if (!Array.isArray(list) || !list.length) continue;
     const old = new Set((before?.[c] || []).map((r) => r.id));

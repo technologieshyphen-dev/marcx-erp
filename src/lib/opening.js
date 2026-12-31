@@ -99,8 +99,8 @@ export function checkOpening(rows) {
 
 /** Saves the whole list. Entries that are no longer in it are taken out. */
 export function applyOpening(e, { date, rows, approved = false }, user) {
-  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can enter the opening position');
-  assert(!e.settings.openingFinal || approved, 'The opening position is final. Hawas changes it with the code from the e-mail');
+  assert(['owner', 'admin'].includes(user?.role), 'Only the owner or an admin can enter the opening position');
+  assert(!e.settings.openingFinal || approved, 'The opening position is final. The owner changes it with the code from the e-mail');
   const start = e.settings.openingDate;
   assert(/^\d{4}-\d{2}-\d{2}$/.test(date || '') && date <= TODAY, 'Choose the date (not in the future)');
   assert(date >= start, `The books begin on ${start.split('-').reverse().join('-')}. Change that date in Settings first`);

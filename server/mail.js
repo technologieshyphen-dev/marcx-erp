@@ -71,18 +71,27 @@ export function codeMail(code, { company, purpose = 'sign in' }) {
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-/** The link somebody signs in with, in English and Malayalam. first: the very first login (7 days), else 15 minutes. */
+/** The link somebody signs in with, in English and Malayalam. first: the very first login (24 hours), else 15 minutes. */
 export function linkMail({ name, url, company, first }) {
   const en = first ? 'Your login for MARCX ERP is ready. Press the button to open it.' : 'Press the button to sign in to MARCX ERP.';
-  const enEnd = first ? 'The link works once, for 7 days. Do not send it to anybody: whoever opens it gets your login.' : 'The link works once, for 15 minutes. If you did not ask for it, you can ignore this e-mail.';
+  const enEnd = first ? 'The link works once, for 24 hours. Do not send it to anybody: whoever opens it gets your login.' : 'The link works once, for 15 minutes. If you did not ask for it, you can ignore this e-mail.';
   const ml = first ? 'നിങ്ങളുടെ MARCX ERP ലോഗിൻ തയ്യാറാണ്. തുറക്കാൻ ബട്ടൺ അമർത്തുക.' : 'MARCX ERP-ൽ കയറാൻ ബട്ടൺ അമർത്തുക.';
-  const mlEnd = first ? 'ഈ ലിങ്ക് 7 ദിവസം വരെ, ഒരു തവണ മാത്രം പ്രവർത്തിക്കും. ഇത് മറ്റാർക്കും അയക്കരുത്.' : 'ഈ ലിങ്ക് 15 മിനിറ്റ്, ഒരു തവണ മാത്രം പ്രവർത്തിക്കും. നിങ്ങൾ ചോദിച്ചതല്ലെങ്കിൽ ഇത് വിട്ടേക്കുക.';
+  const mlEnd = first ? 'ഈ ലിങ്ക് 24 മണിക്കൂർ, ഒരു തവണ മാത്രം പ്രവർത്തിക്കും. ഇത് മറ്റാർക്കും അയക്കരുത്.' : 'ഈ ലിങ്ക് 15 മിനിറ്റ്, ഒരു തവണ മാത്രം പ്രവർത്തിക്കും. നിങ്ങൾ ചോദിച്ചതല്ലെങ്കിൽ ഇത് വിട്ടേക്കുക.';
   const text = `${name},\n\n${en}\n${ml}\n\n${url}\n\n${enEnd}\n${mlEnd}\n\n${company}`;
   const html = `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#12233d;max-width:480px">
   <p><b>${esc(name)}</b></p><p>${en}<br>${ml}</p>
   <p style="margin:24px 0"><a href="${esc(url)}" style="display:inline-block;background:#0a55b8;color:#ffffff;text-decoration:none;font-weight:700;padding:14px 28px;border-radius:12px">${first ? 'Open MARCX ERP' : 'Sign in'}</a></p>
   <p style="color:#536680;font-size:14px">${enEnd}<br>${mlEnd}</p><p style="color:#536680;font-size:14px">${esc(company)}</p></div>`;
   return { subject: first ? 'Your login for MARCX ERP' : 'Sign in to MARCX ERP', text, html };
+}
+
+/** A short note to the company mailbox: a new device, a locked login, a failed backup. */
+export function noticeMail(title, lines, company) {
+  return {
+    subject: `MARCX ERP: ${title}`,
+    text: `${title}\n\n${lines.join('\n\n')}\n\n${company}`,
+    html: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#12233d;max-width:520px"><p style="font-size:18px;font-weight:700">${esc(title)}</p>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}<p style="color:#536680;font-size:14px">${esc(company)}</p></div>`,
+  };
 }
 
 export const maskEmail = (email) => {

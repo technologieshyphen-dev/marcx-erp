@@ -1,7 +1,7 @@
 // Files people attach: seller bills, KYC photos, payment screenshots, expense bills.
 // Every upload names what it belongs to; the server decides the Drive folder and checks the login.
 import crypto from 'node:crypto';
-import { isAdmin } from '../src/lib/access.js';
+import { canAdd, isAdmin } from '../src/lib/access.js';
 import { DOC_TYPES, MAX_DOCS_PER_PURCHASE, docHome, docLabel, docParty } from '../src/lib/actions.js';
 import { TODAY } from '../src/lib/format.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
@@ -34,7 +34,7 @@ function place(state, user, { target = {}, type, typeName, mime, name, masked })
     return { folder: staffFolder(st?.name || 'New staff', target.staff || 'new'), name: `Photo ${clean(st?.name || '')} ${TODAY} ${rand()}.${ext}` };
   }
   if (target.kind === 'receipt') {
-    if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role)) throw httpError(403, 'Your role cannot add payment screenshots');
+    if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role) && !canAdd(user, 'sales')) throw httpError(403, 'Your role cannot add payment screenshots');
     const date = target.date || TODAY;
     return { folder: receiptsInbox(state, date), name: `${date} payment screenshot ${rand()}.${ext}` };
   }

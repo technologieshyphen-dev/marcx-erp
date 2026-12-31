@@ -140,14 +140,14 @@ export function MoneyPoolCard() {
         <b className={cx('num font-display text-[24px]', c.money().below && 'text-neg')}>{inr(c.money().total)}</b>
       </div>
       <div className="mt-4 grid items-start gap-3 sm:grid-cols-[1fr_170px_auto]">
-        <Field label="What was there on the first day ₹" hint={final ? 'The opening position is final. Hawas changes it in Sheet & opening' : 'Cash and bank together, on the morning of that day'}>
+        <Field label="What was there on the first day ₹" hint={final ? 'The opening position is final. The owner changes it in Sheet & opening' : 'Cash and bank together, on the morning of that day'}>
           <Input type="number" inputMode="decimal" value={f.amount} disabled={!admin || final} onChange={(e) => setF({ ...f, amount: e.target.value })} />
         </Field>
         <Field label="On this date">
           <Input type="date" max={TODAY} value={f.date} disabled={!admin || final} onChange={(e) => setF({ ...f, date: e.target.value })} />
         </Field>
         {admin && !final && (
-          <Button className="sm:mt-[26px]" disabled={!changed || f.amount === ''} onClick={() => act((s) => setPoolOpening(s, f), { action: 'Changed the money of the first day', detail: `${o.entered ? `${inr(o.amount)} → ` : ''}${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Saved')}>
+          <Button className="sm:mt-[26px]" disabled={!changed || f.amount === ''} onClick={() => act((s) => setPoolOpening(s, f), { action: 'Changed the money of the first day', detail: `${o.entered ? `${inr(o.amount)} → ` : ''}${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Saved', { ask: { title: 'Change the money of the first day?', lines: [o.entered && ['Now', inr(o.amount)], ['Then', inr(+f.amount || 0), true], ['On', fmtDate(f.date)]], yes: 'Yes, change it' } })}>
             Save
           </Button>
         )}
@@ -213,7 +213,7 @@ export function TransferSheet({ onClose }) {
   const [f, setF] = useState({ way: 'in', amount: '', date: TODAY, ref: '', note: '' });
   const set = (x) => setF((o) => ({ ...o, ...x }));
   const words = f.way === 'in' ? 'Cash put into the bank' : 'Cash taken from the bank';
-  const save = () => act((s) => addTransfer(s, { ...f, from: f.way === 'in' ? cash.id : bank.id, to: f.way === 'in' ? bank.id : cash.id }, user), { action: 'Moved money', detail: `${words} · ${inr(+f.amount || 0)}` }, 'Noted. Money now stays the same', { undo: true }) && onClose();
+  const save = async () => await act((s) => addTransfer(s, { ...f, from: f.way === 'in' ? cash.id : bank.id, to: f.way === 'in' ? bank.id : cash.id }, user), { action: 'Moved money', detail: `${words} · ${inr(+f.amount || 0)}` }, 'Noted. Money now stays the same', { ask: { title: `${words}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], yes: 'Yes, note it' }, undo: true }) && onClose();
   return (
     <Sheet
       open

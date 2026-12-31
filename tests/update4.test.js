@@ -24,7 +24,7 @@ before(async () => {
   api = await startApi({ ...mock.env, SETUP_KEY: 'k' });
   own = (await api.call('POST', '/setup', { skipTwoStep: true, company: { company: 'TEST TRADERS' }, owner: { name: 'Hawas', username: 'hawas', email: 'h@example.com', password: PW } })).body.token;
   const rec = (id, more) => ({ op: 'create', collection: 'users', id, record: { id, active: true, pass: '', firstLogin: 'waiting', phone: '', email: '', ...more } });
-  const r = await api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'staff', id: 'ST1', record: { id: 'ST1', name: 'Asha', history: [] } }, rec('U1', { name: 'Asha', username: 'asha', role: 'staff', staffId: 'ST1' }), rec('U2', { name: 'Bala', username: 'bala', role: 'staff' })] }, own);
+  const r = await api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'staff', id: 'ST1', record: { id: 'ST1', name: 'Asha', history: [] } }, rec('U1', { name: 'Asha', username: 'asha', role: 'staff', staffId: 'ST1', email: 'asha@example.com' }), rec('U2', { name: 'Bala', username: 'bala', role: 'staff' })] }, own);
   assert.equal(r.status, 200, JSON.stringify(r.body));
 });
 after(async () => {
@@ -33,9 +33,8 @@ after(async () => {
 });
 
 test('first login by e-mail: the link goes to the address, one press and the person is in, once', async () => {
-  assert.equal((await api.call('POST', '/users/U1/invite', { email: 'not an address' }, own)).status, 400);
-  assert.match((await api.call('POST', '/users/U1/invite', { email: 'H@example.com' }, own)).body.error, /belongs to the login of Hawas/);
-  const sent = await api.call('POST', '/users/U1/invite', { email: 'asha@example.com' }, own);
+  assert.match((await api.call('POST', '/users/U2/invite', { mail: true }, own)).body.error, /has no e-mail address/);
+  const sent = await api.call('POST', '/users/U1/invite', { mail: true }, own);
   assert.equal(sent.status, 200, JSON.stringify(sent.body));
   assert.equal(sent.body.url, undefined, 'the link itself is not shown to the owner');
   const mail = mock.mails.at(-1);
@@ -45,20 +44,21 @@ test('first login by e-mail: the link goes to the address, one press and the per
   assert.deepEqual([u.email, u.firstLogin, u.invite], ['asha@example.com', 'sent', undefined]);
   const token = linkIn(mail, 'welcome');
   const look = (await api.call('POST', '/auth/invite', { token })).body;
-  assert.deepEqual([look.name, look.direct], ['Asha', true]);
-  const inn = await api.call('POST', '/auth/invite', { token, enter: true, stay: true });
+  assert.equal(look.name, 'Asha');
+  assert.equal((await api.call('POST', '/auth/invite', { token, password: 'short' })).status, 400, 'everybody chooses an own password');
+  const inn = await api.call('POST', '/auth/invite', { token, password: 'Asha-own-77', stay: true });
   assert.equal(inn.status, 200, JSON.stringify(inn.body));
   assert.equal((await data(inn.body.token)).users.find((x) => x.id === 'U1').name, 'Asha');
   const until30 = JSON.parse(Buffer.from(inn.body.token.split('.')[0], 'base64url')).exp - Date.now();
   assert.ok(until30 > 29 * 864e5, 'stays signed in for 30 days');
-  assert.equal((await api.call('POST', '/auth/invite', { token, enter: true })).status, 410);
+  assert.equal((await api.call('POST', '/auth/invite', { token, password: 'Other-own-88' })).status, 410, 'once only');
   u = (await data()).users.find((x) => x.id === 'U1');
   assert.equal(u.firstLogin, undefined);
-  assert.equal((await api.call('POST', '/auth/login', { login: 'asha', password: '' })).status, 403, 'an empty password opens nothing');
+  assert.equal((await api.call('POST', '/auth/login', { login: 'asha', password: '' })).status, 401, 'an empty password opens nothing');
 
   // a QR code or a copied link proves no address: a password is needed there
   const qr = (await api.call('POST', '/users/U2/invite', {}, own)).body.url.split('#welcome=')[1];
-  assert.equal((await api.call('POST', '/auth/invite', { token: qr, enter: true })).status, 400);
+  assert.equal((await api.call('POST', '/auth/invite', { token: qr, password: '' })).status, 400);
   const bala = await api.call('POST', '/auth/invite', { token: qr, password: 'Bala-own-77' });
   assert.ok(bala.body.token, 'in at once after choosing the password');
 });
@@ -86,12 +86,14 @@ test('sign-in link by e-mail: for staff, once, 15 minutes, and nobody learns whi
 
   // lost phone: a new link from the owner ends the old sign-ins
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal((await api.call('POST', '/users/U1/invite', { email: 'asha@example.com' }, own)).status, 200);
+  assert.equal((await api.call('POST', '/users/U1/invite', { mail: true }, own)).status, 200);
   assert.equal((await api.call('GET', '/data', undefined, inn.body.token)).status, 401);
   assert.equal((await api.call('POST', '/users/U1/invite', {}, inn.body.token)).status, 401);
   // switched off: a link does not help
-  assert.equal((await api.call('PATCH', '/records/users/U1', { record: { active: false } }, own)).status, 200);
-  assert.equal((await api.call('POST', '/auth/invite', { token: linkIn(mock.mails.at(-1), 'welcome'), enter: true })).status, 410);
+  assert.equal((await api.call('POST', '/users/U1/off', {}, own)).status, 200);
+  const off = await api.call('POST', '/auth/invite', { token: linkIn(mock.mails.at(-1), 'welcome'), password: 'Asha-own-99' });
+  assert.equal(off.status, 410);
+  assert.match(off.body.error, /switched off/);
 });
 
 test('Muse: registers itself, signs in with the MARCX login, reads, and its entry waits as a draft “via Muse”', async () => {

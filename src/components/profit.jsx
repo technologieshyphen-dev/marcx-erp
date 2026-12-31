@@ -64,7 +64,7 @@ export function behindMonth(c, S, period, id) {
 export function PayProfitSheet({ name, what, open, run, onClose }) {
   const { S, act, user } = useStore();
   const [f, setF] = useState({ amount: String(open), date: TODAY, remark: '', ...startVia(S, user, 'capital') });
-  const save = () => act((s) => run(s, f), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid. The e-mail with the entry number goes out if an address is entered') && onClose();
+  const save = async () => await act((s) => run(s, f), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid. The e-mail with the entry number goes out if an address is entered', { ask: { title: `Pay ${what} to ${name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], text: 'It cannot be edited later, only taken back with a new entry.', yes: `Yes, pay ${inr(+f.amount || 0)}` } }) && onClose();
   return (
     <Sheet
       open

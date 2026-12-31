@@ -6,6 +6,7 @@ import {
   BoxesIcon,
   EyeIcon,
   EyeOffIcon,
+  FingerprintIcon,
   LandmarkIcon,
   LockIcon,
   MailIcon,
@@ -140,8 +141,8 @@ export function AuthShell({ children, wide = false }) {
   );
 }
 
-function TwoStep({ pending, onBack }) {
-  const { verifyCode, startSession } = useStore();
+function TwoStep({ pending, onBack, onNewPassword }) {
+  const { verifyCode } = useStore();
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -151,15 +152,16 @@ function TwoStep({ pending, onBack }) {
     if (code.length !== 6 || busy || sent.current === code) return;
     sent.current = code;
     setBusy(true);
-    verifyCode(pending.challenge, code).then((res) => {
+    verifyCode(pending.challenge, code, pending.stay).then((res) => {
       setBusy(false);
-      if (res.user) startSession(res.user);
-      else {
+      if (res.newPassword) onNewPassword(res.newPassword);
+      else if (res.user) keepName(res.user.username);
+      else if (res.error) {
         setError(res.error);
         if (res.expired) setTimeout(onBack, 1800);
       }
     });
-  }, [code, busy, pending, verifyCode, startSession, onBack]);
+  }, [code, busy, pending, verifyCode, onBack, onNewPassword]);
 
   return (
     <div className="animate-fade-up">
@@ -195,7 +197,7 @@ function TwoStep({ pending, onBack }) {
       )}
       <div className="mt-5 flex items-start gap-3 rounded-xl border border-line bg-surface2 px-3.5 py-3 text-[12.5px] text-muted">
         <MailIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-        <span>The code works once and expires in 10 minutes. Not in your inbox? Check spam, or go back and sign in again for a new code.</span>
+        <span>The code works once, for 10 minutes. Not in your inbox? Look in Spam, or go back and sign in again for a new code (3 times in 15 minutes).{pending.stay ? ' On this phone no code is needed for the next 30 days.' : ''}</span>
       </div>
     </div>
   );
@@ -286,13 +288,65 @@ function Recover({ onBack }) {
   );
 }
 
+/** Two boxes for a new password. onSave(password) → '' or what is wrong. */
+function ChoosePassword({ name, username, text, stay, setStay, onSave, onBack }) {
+  const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="animate-fade-up"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const wrong = passwordProblem(password) || (password !== again ? 'The two passwords are not the same' : '');
+        if (wrong) return setError(wrong);
+        setBusy(true);
+        setError((await onSave(password)) || '');
+        setBusy(false);
+      }}
+    >
+      {onBack && (
+        <button type="button" onClick={onBack} className="mb-6 inline-flex min-h-10 items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+          <ArrowLeftIcon className="h-4 w-4" /> Back
+        </button>
+      )}
+      <h2 className="text-[28px] font-bold">Welcome, {name}</h2>
+      <p className="mt-1 text-[14px] text-muted">
+        Your user name is <b className="text-ink">{username}</b>. {text}
+      </p>
+      <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+      <div className="mt-6 flex flex-col gap-4">
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">New password</span>
+          <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+          <span className="text-[12px] text-muted">At least 8 characters, letters and numbers</span>
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-semibold">The same password again</span>
+          <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+        </label>
+        <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
+          <input type="checkbox" className="h-5 w-5" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the password
+        </label>
+        {setStay && <Stay on={stay} set={setStay} />}
+        <Wrong text={error} />
+        <Button type="submit" size="lg" disabled={busy || !password} className="w-full">
+          {busy ? 'Saving…' : 'Save my password and go in'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** The secret of a link stands behind the # of the address, so it is never sent to a server log. */
 const linkIn = (kind) => (window.location.hash.match(new RegExp(`^#${kind}=([\\w.-]+)$`)) || [])[1] || '';
 export const isWelcome = () => !!(linkIn('welcome') || linkIn('enter'));
 
 const Stay = ({ on, set }) => (
   <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
-    <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => set(e.target.checked)} /> Stay signed in on this phone for 30 days
+    <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => set(e.target.checked)} /> Remember this phone for 30 days
   </label>
 );
 const Wrong = ({ text }) =>
@@ -302,16 +356,13 @@ const Wrong = ({ text }) =>
     </p>
   ) : null;
 
-/** Opened from an e-mail (or a QR code): the first login, or a sign-in link. One press and the person is in. */
+/** Opened from a link (e-mail, WhatsApp or QR code): the first login, or a sign-in link. */
 export function WelcomePage({ onDone }) {
-  const { enterSession } = useStore();
+  const { take } = useStore();
   const [first] = useState(() => linkIn('welcome'));
   const [key] = useState(() => linkIn('enter'));
   const [who, setWho] = useState(null);
-  const [withPass, setWithPass] = useState(false);
-  const [password, setPassword] = useState('');
-  const [again, setAgain] = useState('');
-  const [show, setShow] = useState(false);
+  const [fresh, setFresh] = useState(null); // the owner typed a password: the own one comes first
   const [stay, setStay] = useState(true);
   const [error, setError] = useState('');
   const [bad, setBad] = useState('');
@@ -326,14 +377,12 @@ export function WelcomePage({ onDone }) {
   const go = async (job) => {
     setBusy(true);
     setError('');
-    try {
-      const r = await job();
-      if (r.token) enterSession(r);
-      leave(r.token ? '' : r.username);
-    } catch (err) {
-      setError(err.message);
-      setBusy(false);
-    }
+    const r = await take(job);
+    setBusy(false);
+    if (r.error) return setError(r.error), r.error;
+    if (r.newPassword) return setFresh(r.newPassword), '';
+    leave(r.user ? '' : r.username);
+    return '';
   };
   if (bad)
     return (
@@ -346,68 +395,32 @@ export function WelcomePage({ onDone }) {
       </AuthShell>
     );
   if (!who) return <AuthShell>{<p className="text-[14px] text-muted">Opening…</p>}</AuthShell>;
-  if (key || (who.direct && !withPass))
+  if (fresh || first)
     return (
       <AuthShell>
-        <div className="animate-fade-up">
-          <h2 className="text-[28px] font-bold">{key ? `Hello, ${who.name}` : `Welcome, ${who.name}`}</h2>
-          <p className="mt-1 text-[14px] text-muted">{key ? 'Press the button to go in.' : 'Your login is ready. Press the button to go in; you need no password.'}</p>
-          <div className="mt-6 grid gap-4">
-            <Stay on={stay} set={setStay} />
-            <Wrong text={error} />
-            <Button size="lg" iconRight={ArrowRightIcon} disabled={busy} className="w-full" onClick={() => go(() => (key ? api.useLink(key, { go: true, stay }) : api.welcome(first, { enter: true, stay })))}>
-              {busy ? 'Opening…' : 'Go in'}
-            </Button>
-            {!key && (
-              <>
-                <p className="text-[13px] text-muted">
-                  Next time: type <b className="break-all text-ink">{who.email}</b> on the sign-in page and press “Get a sign-in link by e-mail”.
-                </p>
-                <button type="button" className="min-h-10 text-[13.5px] font-semibold text-brand underline" onClick={() => setWithPass(true)}>
-                  I want to choose a password
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+        <ChoosePassword
+          name={(fresh || who).name}
+          username={(fresh || who).username}
+          text="Choose your own password. Nobody else sees it."
+          stay={stay}
+          setStay={setStay}
+          onSave={(password) => go(() => (fresh ? api.newPass(fresh.ticket, password, { stay }) : api.welcome(first, { password, stay })))}
+        />
       </AuthShell>
     );
   return (
     <AuthShell>
-      <form
-        className="animate-fade-up"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const wrong = passwordProblem(password) || (password !== again ? 'The two passwords are not the same' : '');
-          if (wrong) return setError(wrong);
-          go(() => api.welcome(first, { password, stay }));
-        }}
-      >
-        <h2 className="text-[28px] font-bold">Welcome, {who.name}</h2>
-        <p className="mt-1 text-[14px] text-muted">
-          Your user name is <b className="text-ink">{who.username}</b>. Choose your own password. Nobody else sees it.
-        </p>
-        <input type="text" name="username" autoComplete="username" value={who.username} readOnly hidden />
-        <div className="mt-6 flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12.5px] font-semibold">New password</span>
-            <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
-            <span className="text-[12px] text-muted">At least 8 characters, letters and numbers</span>
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12.5px] font-semibold">The same password again</span>
-            <input className="field h-12" type={show ? 'text' : 'password'} autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
-          </label>
-          <label className="flex min-h-10 items-center gap-2.5 text-[13px] font-semibold">
-            <input type="checkbox" className="h-5 w-5" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show the password
-          </label>
+      <div className="animate-fade-up">
+        <h2 className="text-[28px] font-bold">Hello, {who.name}</h2>
+        <p className="mt-1 text-[14px] text-muted">Press the button to go in.</p>
+        <div className="mt-6 grid gap-4">
           <Stay on={stay} set={setStay} />
           <Wrong text={error} />
-          <Button type="submit" size="lg" disabled={busy || !password} className="w-full">
-            {busy ? 'Saving…' : 'Save my password and go in'}
+          <Button size="lg" iconRight={ArrowRightIcon} disabled={busy} className="w-full" onClick={() => go(() => api.useLink(key, { go: true, stay }))}>
+            {busy ? 'Opening…' : 'Go in'}
           </Button>
         </div>
-      </form>
+      </div>
     </AuthShell>
   );
 }
@@ -433,7 +446,7 @@ function LinkSent({ login, onBack }) {
       <p className="mt-2 text-[14px] text-muted">
         If <b className="break-all text-ink">{login}</b> has an e-mail address with us, a link is on its way. Open it on this phone and press the button. It works for 15 minutes.
       </p>
-      <p className="mt-3 text-[14px] text-muted">Nothing there after two minutes? Look in Spam. If it is not there either, ask Hawas to add your e-mail address. Owner, admin and CA sign in with the password.</p>
+      <p className="mt-3 text-[14px] text-muted">Nothing there after two minutes? Look in Spam. If it is not there either, ask the owner to add your e-mail address. Owner, admin and CA sign in with the password.</p>
       <div className="mt-6 grid gap-3">
         <Wrong text={error} />
         <Button
@@ -454,9 +467,27 @@ function LinkSent({ login, onBack }) {
   );
 }
 
+const NAME_KEY = 'marcx-login';
+/** The user name of the last sign-in on this phone, so that only the password or fingerprint is left. */
+const rememberedName = () => {
+  try {
+    return localStorage.getItem(NAME_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+const keepName = (v) => {
+  try {
+    localStorage.setItem(NAME_KEY, v);
+  } catch {}
+};
+
 export function LoginPage({ name = '' }) {
-  const { login, startSession, S, health } = useStore();
-  const [username, setUsername] = useState(name);
+  const { login, take, S, health } = useStore();
+  const [username, setUsername] = useState(name || rememberedName());
+  const [stay, setStay] = useState(true);
+  const [fresh, setFresh] = useState(null);
+  const [finger, setFinger] = useState(false);
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
@@ -469,10 +500,33 @@ export function LoginPage({ name = '' }) {
   useEffect(() => {
     if (mode === 'server') api.people().then((r) => setPeople(r.people || []), () => setPeople([]));
   }, [mode]);
+  // the button is shown on phones and computers that can do it
+  useEffect(() => {
+    window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().then(setFinger, () => {});
+  }, []);
+  /** What comes after the password or the fingerprint. */
+  const after = (res) => {
+    if (res.twoStep) setPending({ ...res.twoStep, stay });
+    else if (res.newPassword) setFresh(res.newPassword);
+    else if (res.user) keepName(res.user.username);
+    else if (res.error && !res.closed) setError(res.error);
+  };
 
   return (
     <AuthShell>
-      {recovering ? (
+      {fresh ? (
+        <ChoosePassword
+          name={fresh.name}
+          username={fresh.username}
+          text="The owner gave you a password for the first time. Now choose your own; nobody else sees it."
+          onBack={() => setFresh(null)}
+          onSave={async (password) => {
+            const r = await take(() => api.newPass(fresh.ticket, password, { stay }));
+            if (r.user) keepName(r.user.username);
+            return r.error;
+          }}
+        />
+      ) : recovering ? (
         <Recover
           onBack={(name) => {
             setRecovering(false);
@@ -484,7 +538,7 @@ export function LoginPage({ name = '' }) {
       ) : mailed ? (
         <LinkSent login={mailed} onBack={() => setMailed('')} />
       ) : pending ? (
-        <TwoStep pending={pending} onBack={() => setPending(null)} />
+        <TwoStep pending={pending} onBack={() => setPending(null)} onNewPassword={(x) => (setPending(null), setFresh(x))} />
       ) : (
         <form
           onSubmit={async (e) => {
@@ -495,11 +549,9 @@ export function LoginPage({ name = '' }) {
               return;
             }
             setBusy(true);
-            const res = await login(username, password);
+            const res = await login(username, password, stay);
             setBusy(false);
-            if (res.error) setError(res.error);
-            else if (res.twoStep) setPending(res.twoStep);
-            else startSession(res.user);
+            after(res);
           }}
           className="animate-fade-up"
         >
@@ -542,6 +594,7 @@ export function LoginPage({ name = '' }) {
                 </button>
               </span>
             </label>
+            <Stay on={stay} set={setStay} />
             {error && (
               <p className="rounded-xl bg-neg-soft px-3.5 py-2.5 text-[13px] font-semibold text-neg" role="alert">
                 {error}
@@ -550,6 +603,25 @@ export function LoginPage({ name = '' }) {
             <Button type="submit" size="lg" iconRight={ArrowRightIcon} disabled={busy} className="mt-1 w-full">
               {busy ? 'Checking…' : 'Sign in'}
             </Button>
+            {mode === 'server' && finger && (
+              <Button
+                type="button"
+                size="lg"
+                variant="secondary"
+                icon={FingerprintIcon}
+                disabled={busy}
+                className="w-full"
+                onClick={async () => {
+                  setError('');
+                  setBusy(true);
+                  const res = await take(() => api.passkeyLogin({ stay }));
+                  setBusy(false);
+                  after(res);
+                }}
+              >
+                Use fingerprint / face
+              </Button>
+            )}
             {mode === 'server' && health?.mail && (
               <>
                 <div className="flex items-center gap-3 text-[12px] font-semibold text-muted">
@@ -625,7 +697,7 @@ export function LoginPage({ name = '' }) {
             </div>
           )}
           <p className="mt-8 text-center text-[12px] text-muted">
-            Forgot your password? Staff: ask an owner to reset it in Users &amp; roles.
+            Forgot your password? Ask the owner for a new login link.
             {mode === 'server' && (
               <>
                 <br />

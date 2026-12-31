@@ -21,7 +21,7 @@ function PersonForm({ person, onClose }) {
   const { act, c } = useStore();
   const [f, setF] = useState(() => (person ? { ...person, group: c.groupOf(person), of: c.ownerOf(person) } : { name: '', phone: '', email: '', kind: 'investor', group: 'investor', of: '', note: '' }));
   const partner = person?.kind === 'partner';
-  const save = () => act((s) => savePerson(s, { ...f, ...(partner ? {} : { kind: f.group === 'partner' && !f.of ? 'partner' : 'investor', of: f.group === 'partner' ? f.of : '' }) }), { action: person ? 'Edited partner / investor' : 'Added partner / investor', ref: f.name }, 'Saved') && onClose();
+  const save = async () => await act((s) => savePerson(s, { ...f, ...(partner ? {} : { kind: f.group === 'partner' && !f.of ? 'partner' : 'investor', of: f.group === 'partner' ? f.of : '' }) }), { action: person ? 'Edited partner / investor' : 'Added partner / investor', ref: f.name }, 'Saved', { ask: { title: person ? `Change ${person.name}?` : `Add ${f.name}?`, effect: false, money: false, yes: 'Yes, save' } }) && onClose();
   return (
     <Sheet
       open
@@ -115,7 +115,7 @@ function ShareCard({ x, name, own, start }) {
           {admin && (
             <div className="flex flex-wrap gap-2">
               {!x.closed && !x.waiting && x.ended && (x.pct > 0 || x.method === 'hand') && (
-                <Button icon={LockIcon} onClick={() => act((s) => closeShare(s, { who: x.who, key: x.key }, user.name), { action: 'Closed an investor’s share', ref: name, detail: `${shareName(x)} · ${inr(x.share)}` }, 'Closed. The share is written to the account')}>
+                <Button icon={LockIcon} onClick={() => act((s) => closeShare(s, { who: x.who, key: x.key }, user.name), { action: 'Closed an investor’s share', ref: name, detail: `${shareName(x)} · ${inr(x.share)}` }, 'Closed. The share is written to the account', { ask: { title: `Write the share of ${name}?`, lines: [[shareName(x), inr(x.share), true]], text: 'It is written to the account. No money is paid yet.', yes: 'Yes, write it' } })}>
                   Close and write the share
                 </Button>
               )}
@@ -131,7 +131,7 @@ function ShareCard({ x, name, own, start }) {
         </div>
       )}
       {pay && <PayProfitSheet name={name} what={`Profit share, ${shareName(x)}`} open={x.toPay} run={(s, f) => payShare(s, { ...f, id: x.rec.id })} onClose={() => setPay(false)} />}
-      <PromptDialog open={again} onClose={() => setAgain(false)} title={`Open ${shareName(x)} again?`} label="Reason" okText="Open again" tone="danger" onOk={(reason) => change('reopenShare', { id: x.rec.id, reason }, { ref: `${name} · ${shareName(x)}`, okMessage: 'Open again' }) && setAgain(false)} />
+      <PromptDialog open={again} onClose={() => setAgain(false)} title={`Open ${shareName(x)} again?`} label="Reason" okText="Open again" tone="danger" onOk={async (reason) => await change('reopenShare', { id: x.rec.id, reason }, { ref: `${name} · ${shareName(x)}`, okMessage: 'Open again' }) && setAgain(false)} />
     </li>
   );
 }
@@ -331,7 +331,7 @@ function AllPeople() {
                 render: (r) => {
                   if (x.id === 'partner') return `${c.splitAt(c.curPeriod())[r.p.id] ?? 0}% of the final profit`;
                   if (x.id !== 'investor') return 'No share';
-                  return 'Hawas types it';
+                  return 'The owner types it';
                 },
               },
               { key: 'cap', label: 'Money put in now', num: true, mobile: 'amount', render: (r) => <b className={r.putIn < 0 ? 'text-neg' : ''}>{inr(r.putIn)}</b> },

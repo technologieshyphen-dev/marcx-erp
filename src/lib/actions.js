@@ -5,6 +5,7 @@ import { categoryOf } from './catalog.js';
 import { brandList, findBySku, findItem, skuProblem, suggestSku, modelName } from './sku.js';
 import { createEngine } from './engine.js';
 import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
+import { holdProblem, pfState } from './holds.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { accountForMode, payVia } from './money.js';
 import { INVESTOR_CATS, PAID_TO_INVESTOR } from './mails.js';
@@ -26,7 +27,7 @@ const newId = (e) => e + Date.now().toString(36) + Math.random().toString(36).sl
 const rulesOf = (e) => e.settings.periodRules || DEFAULT_PERIOD_RULES;
 const checkPeriodOverride = (e, t) =>
   t ? (assert(PERIOD_RE.test(t), 'Period override must look like 2026-12'), t) : '';
-function upsertContact(e, t, n) {
+export function upsertContact(e, t, n) {
   // A person who is in the list already (perhaps without a mobile number): taken as he is.
   if (t.use) {
     let k = byId(e.contacts, t.use);
@@ -247,7 +248,7 @@ export function createPurchase(e, t, n) {
   let a = t.lines.reduce((e, t) => e + +t.price, 0);
   let o = +t.payNow || 0;
   assert(o >= 0 && o <= a, 'Paid now cannot be more than the bill total');
-  let kyc = kycNeed(e, r, a, t.kycFiles || []);
+  let kyc = t.kycOnFile ? { need: false } : kycNeed(e, r, a, t.kycFiles || []);
   let kycReason = String(t.kycReason || '').trim();
   assert(!kyc.need || t.byAdmin || kycReason.length >= 4, `Seller ID photo is needed${kyc.above ? ` for purchases above ${inr(kyc.above)}` : ''} — add Aadhaar / PAN in step 5, or write why it is missing`);
   let s = buySeries(e) ? takeBuyNo(e) : nextDocNo(e, 'PB', t.date);
@@ -300,10 +301,10 @@ export function createPurchase(e, t, n) {
     .filter(Boolean);
   let over = checks.filter((x) => x.price > x.max);
   let below = checks.filter((x) => x.price < x.min);
-  if (over.length) {
+  if (over.length && !t.byAdmin) {
     assert(
       String(t.rangeReason || '').trim().length >= 4,
-      `${over.map((x) => `${x.sku} ₹${x.price} is above the ${t.hideRange ? 'buying rate' : `range max ₹${x.max}`}`).join('; ')} — write the reason (an admin must approve)`
+      `${over.map((x) => `${x.sku} ${inr(x.price)} is more than the purchase price of the list, ${inr(x.max)}`).join('; ')}. Write why`
     );
   }
   e.purchases.push({
@@ -326,7 +327,7 @@ export function createPurchase(e, t, n) {
       ? {
           range: {
             status: over.length ? (t.byAdmin ? 'approved' : 'pending') : 'ok',
-            reason: over.length ? String(t.rangeReason).trim() : '',
+            reason: over.length ? String(t.rangeReason || '').trim() || 'Bought by an admin' : '',
             over,
             below,
           },
@@ -362,7 +363,7 @@ export function receivePurchase(e, t, n = TODAY) {
 export const openDoc = (contactId) => `OPEN:${contactId}`;
 export const isOpenDoc = (doc) => String(doc || '').startsWith('OPEN:');
 /** A bill number as people read it. */
-export const docName = (doc) => (isOpenDoc(doc) ? 'Old balance' : doc || '');
+export const docName = (doc) => (isOpenDoc(doc) ? 'Old balance' : String(doc || '').startsWith('ADVBACK:') ? 'Advance given back' : doc || '');
 /** Pays an old balance we owed a seller when the books began. */
 export function payOldBalance(e, t) {
   let k = byId(e.contacts, t.contact);
@@ -388,7 +389,7 @@ export function findUtr(e, utr, exceptId = '') {
 /** Same dealer, same amount, same day: probably the same payment entered twice (a warning only). */
 export const twinReceipt = (e, { contact, amount, date }, exceptId = '') =>
   (e.receipts || []).find((x) => x.id !== exceptId && x.status !== 'cancelled' && x.contact === contact && x.date === date && Math.abs(x.amount - amount) < 0.5) || null;
-function assertNewUtr(e, utr, exceptId) {
+export function assertNewUtr(e, utr, exceptId) {
   let twin = findUtr(e, utr, exceptId);
   assert(!twin, `This payment is already entered on ${twin?.rcpt || twin?.id}`);
 }
@@ -457,21 +458,22 @@ export function belowFloor(e, { lines, tax, gstOnTop }) {
     })
     .filter((x) => x && x.price < x.floor - 0.5);
 }
-const checkSaleLines = (e, t, n = []) =>
+const checkSaleLines = (e, t, own = '') => {
   t.forEach((t) => {
     let r = byId(e.units, t.unit);
-    assert(
-      r && (r.status === 'in_stock' || r.status === 'at_dealer' || n.includes(r.id)),
-      `${t.unit} is not available to sell`
-    );
+    assert(r && (r.status === 'in_stock' || r.status === 'at_dealer'), `${r?.serial || t.unit} is not available to sell`);
     assert(+t.price > 0, `${r.brand} ${r.model}: enter the sell price`);
   });
+  // what is promised on a proforma cannot be sold on another bill
+  let held = holdProblem(e, t.map((x) => x.unit), own);
+  assert(!held, held);
+};
 /** A login that is not an admin sells at its own price of the list (retail or wholesale). Another price needs an approval. */
-const checkListPrice = (e, t, lines, by) => {
+export const checkListPrice = (e, t, lines, by) => {
   if (t.byAdmin || t.quote) return;
   let who = byId(e.users, by);
   let off = offList(e, lines, { team: who?.team, shown: priceShown(who) || 'retail' });
-  assert(!off.length, `${off.map((x) => `${x.serial}: the price of the list is ${rangeText(x.low, x.list)}`).join('; ')}. For another price press “Ask for a lower price” (Hawas or Rifan approves)`);
+  assert(!off.length, `${off.map((x) => `${x.serial}: the price of the list is ${rangeText(x.low, x.list)}`).join('; ')}. For another price press “Ask for a lower price” (the owner or an admin approves)`);
 };
 /** What was changed against the price list goes to the audit log, for the owner's sales too. */
 function logPrices(e, t, lines, ref, by) {
@@ -489,61 +491,6 @@ function logPrices(e, t, lines, ref, by) {
     })
   );
 }
-export function createProforma(e, t, by) {
-  assert(t.date, 'Date is required');
-  assert(t.lines?.length, 'Pick at least one unit');
-  let n = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
-  checkSaleLines(e, t.lines);
-  checkListPrice(e, t, saleLines(t), by);
-  let r = {
-    date: t.date,
-    contact: n,
-    tax: t.tax,
-    lines: saleLines(t),
-    note: t.note || t.remark || '',
-  };
-  if (t.id) {
-    let n = byId(e.proformas, t.id);
-    assert(n.status === 'draft', 'Converted proformas cannot be edited');
-    Object.assign(n, r);
-    return n.id;
-  }
-  let i = nextDocNo(e, 'PF', t.date);
-  (e.proformas ||= []).push({
-    id: i,
-    status: 'draft',
-    ...r,
-  });
-  return i;
-}
-export function convertProforma(e, t, n, r = TODAY, opts = {}) {
-  let i = byId(e.proformas, t);
-  assert(i && i.status === 'draft', 'This proforma is already converted or cancelled');
-  let a = createSale(
-    e,
-    {
-      date: r,
-      buyer: {
-        ...byId(e.contacts, i.contact),
-      },
-      lines: i.lines.map((l) => ({ unit: l.unit, price: l.base ?? l.price })),
-      tax: i.tax,
-      gstOnTop: i.lines.some((l) => l.base != null),
-      exp: 0,
-      comm: 0,
-      notes: `From ${i.id}`,
-      remark: i.note || '',
-      quote: i.id, // the price was checked when the quotation was made
-      byAdmin: opts.byAdmin,
-      floorReason: opts.floorReason,
-      billOverride: opts.billOverride,
-    },
-    n
-  );
-  i.status = 'converted';
-  i.invoice = a;
-  return a;
-}
 /** Delivery, packing and commission written on an invoice are paid out of one account. */
 function saleExpVia(e, t) {
   let v = payVia(e, { acct: t.expAcct, mode: t.expMode || 'Cash' });
@@ -560,7 +507,7 @@ export function createSale(e, t, n) {
   assert(['margin', 'full', 'bos'].includes(t.tax), 'Choose GST bill or Normal bill');
   assert(t.tax === 'bos' || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
   let r = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
-  checkSaleLines(e, t.lines);
+  checkSaleLines(e, t.lines, t.pf);
   checkListPrice(e, t, saleLines(t), n);
   // Below cost + minimum profit: a reason, and an admin's approval (staff send it as a request).
   let low = belowFloor(e, t);
@@ -568,7 +515,7 @@ export function createSale(e, t, n) {
   if (low.length) {
     let what = low.map((x) => `${x.serial}: ${inr(x.price)} is below the minimum ${inr(x.floor)}`).join('; ');
     assert(floorReason.length >= 4, `${what} — write the reason`);
-    assert(t.byAdmin, `${what} — send it for approval (Hawas or Rifan)`);
+    assert(t.byAdmin, `${what} — send it for approval (the owner or an admin)`);
   }
   assert(!t.no || !byId(e.sales, t.no), `${t.no} is already in the system`);
   let i = t.no || newSaleNo(e, t.tax, t.date);
@@ -622,7 +569,7 @@ export function createSale(e, t, n) {
     (e.receipts ||= []).push({ id: n, date: t.date, contact: r, amount: +t.recvNow, ...via, alloc: 'invoice', payers: [], utr: t.mode !== 'Cash' ? t.ref || '' : '', note: '', status: 'ok' });
   }
   if (t.useAdvance !== false) {
-    applyAdvance(e, i);
+    applyAdvance(e, i, { pf: t.pf });
   }
   // Settings: "bill required before the unit can be sold" above a value — an admin may override.
   let needBill = +e.settings.billRequiredAbove || 0;
@@ -878,6 +825,8 @@ export function editReceipt(e, t) {
 
 export function sendToDealer(e, t, n, r = TODAY) {
   let i = byId(e.units, t);
+  let held = holdProblem(e, [t]);
+  assert(!held, held);
   assert(i.status === 'in_stock', 'Only in-stock items can be sent');
   assert(n, 'Choose a dealer');
   i.status = 'at_dealer';
@@ -1104,7 +1053,7 @@ export function saveSalarySheet(e, t, user) {
 
 /** Approves salaries: from now on a new purchase, leave or advance no longer changes them. */
 export function approveSalaries(e, { period, staff }, user) {
-  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can approve salaries');
+  assert(['owner', 'admin'].includes(user?.role), 'Only the owner or an admin can approve salaries');
   assert(staff?.length, 'Choose the staff');
   for (let id of staff) {
     let st = byId(e.staff, id);
@@ -1138,12 +1087,13 @@ export function approveSalaries(e, { period, staff }, user) {
   return period;
 }
 /** Back to draft, to correct something. Only while nothing is paid. */
-export function reopenSalary(e, { period, staff }, user) {
-  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can open an approved salary');
+export function reopenSalary(e, { period, staff, reason }, user) {
+  assert(user?.role === 'owner', 'Only the owner can undo an approval');
+  reasonOk(reason);
   let s = sheetFor(e, period, staff);
   assert(s?.status === 'approved', 'This salary is not approved');
   assert(!(e.salPay || []).some((p) => p.staff === staff && p.period === period), 'It is already paid. Delete the salary payment first (Payroll → payslip → payments)');
-  Object.assign(s, { status: 'draft', approvedBy: '', approvedAt: '', reopenedBy: user.name });
+  Object.assign(s, { status: 'draft', approvedBy: '', approvedAt: '', reopenedBy: user.name, reopenReason: String(reason).trim() });
   // back to the automatic figures, but what was typed by hand stays
   for (let k of ['basic', 'allow', 'other', 'workDays', 'present', 'leave', 'leaveDed', 'advDed']) s[k] = null;
   return s.id;
@@ -1226,7 +1176,7 @@ export function matchAccount(e, text) {
  * 'post' = given in this period and not entered yet (the money leaves the same account).
  */
 export function importSalaries(e, { period, rows, advances = 'opening' }, user) {
-  assert(['owner', 'admin'].includes(user?.role), 'Only Hawas or Rifan can add salaries from Excel');
+  assert(['owner', 'admin'].includes(user?.role), 'Only the owner or an admin can add salaries from Excel');
   assert(PERIOD_RE.test(period || ''), 'Choose the period');
   let list = checkSalaryRows(e, period, rows);
   assert(list.length, 'The file has no rows');
@@ -1368,7 +1318,7 @@ export function saveUser(e, t, n, r) {
     assert(t.id === actor.id && (!t.role || t.role === actor.role), 'Only an admin can create or change logins');
   }
   if (t.role === 'staff') {
-    assert(t.team, 'Choose the team (it decides which price list this staff member sees)');
+    assert(t.team, 'Choose the team');
   }
   if (e.settings.twoStep && ['owner', 'admin', 'accountant'].includes(t.role)) {
     assert(String(t.email || '').trim(), 'Owners and accountants need an e-mail — their sign-in code is sent there');
@@ -1664,7 +1614,8 @@ export function voidPayment(e, t) {
  * Uses the party's advance (money received earlier and not yet allocated) on an invoice.
  * The cash date stays the original one; only the allocation moves.
  */
-export function applyAdvance(e, invoiceId) {
+/** `pf`: the proforma this bill comes from; its advance is used first. The advance of another open proforma stays where it is. */
+export function applyAdvance(e, invoiceId, { pf = '' } = {}) {
   let s = byId(e.sales, invoiceId);
   if (!s || s.status === 'cancelled') return 0;
   let eng = createEngine(e);
@@ -1672,7 +1623,8 @@ export function applyAdvance(e, invoiceId) {
   let used = 0;
   let adv = e.pay
     .filter((p) => p.kind === 'in' && !p.doc && p.contact === s.contact && p.status !== 'cancelled' && !p.type)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .filter((p) => !p.pf || p.pf === pf || ['converted', 'cancelled'].includes(pfState(byId(e.proformas, p.pf) || { status: 'cancelled' })))
+    .sort((a, b) => (b.pf === pf) - (a.pf === pf) || a.date.localeCompare(b.date));
   for (let p of adv) {
     if (due <= 0.5) break;
     let take = Math.min(p.amount, due);
@@ -1727,6 +1679,12 @@ export function reissueSale(e, t) {
     if (u && u.sale === s.id) u.sale = nid;
   });
   e.pay.filter((p) => p.doc === s.id).forEach((p) => Object.assign(p, { doc: nid, movedFrom: s.id }));
+  let pf = s.pf && byId(e.proformas, s.pf);
+  if (pf) {
+    pf.invoices = (pf.invoices || []).map((x) => (x === s.id ? nid : x));
+    if (pf.invoice === s.id) pf.invoice = nid;
+    pf.lines.forEach((l) => (l.used || []).forEach((u) => u.sale === s.id && (u.sale = nid)));
+  }
   Object.assign(s, { status: 'cancelled', cancelReason: `${String(t.reason).trim()} · re-issued as ${nid}`, replacedBy: nid });
   return nid;
 }
@@ -1771,6 +1729,8 @@ export function editExpense(e, t) {
   let x = byId(e.expenses, t.id);
   assert(x && x.status !== 'cancelled', 'Expense not found');
   reasonOk(t.reason);
+  // paid to an investor or partner, he has the e-mail: it is taken back and entered again, never changed
+  assert(!x.who, 'Money paid to an investor or partner is not edited. Delete the entry with its reason and enter the right one');
   assert(+t.amount > 0, 'Enter the amount');
   x.history = [...(x.history || []), { at: new Date().toISOString(), date: x.date, cat: x.cat, desc: x.desc, amount: x.amount, mode: x.mode, acct: x.acct || '' }];
   Object.assign(x, {
@@ -1878,96 +1838,10 @@ export function teamForStaff(e, staffId) {
   return st?.office ? 'wholesale' : '';
 }
 
-/** The buying rate that applies today: the daily list, or an older line made for this person or team. */
-export function rangeFor(e, { item, cond, team, staffId }) {
-  return pricesFor(e, { item, cond, team, staffId }).buy;
-}
-
-export function savePriceRange(e, t, by) {
-  let item = byId(e.items, t.item);
-  assert(item, 'Pick the item (SKU) first');
-  assert(teamsIn(e).some((x) => x.id === t.team), 'Choose the team');
-  let min = +t.min;
-  let max = +t.max;
-  assert(min > 0 && max > 0, 'Enter both the minimum and maximum buy price');
-  assert(min <= max, 'Minimum cannot be more than maximum');
-  let retail = +t.retail || 0;
-  assert(retail >= 0, 'The retail price looks wrong');
-  let dup = (e.priceList ||= []).find(
-    (r) => r.id !== t.id && r.item === item.id && r.team === t.team && (r.cond || '') === (t.cond || '') && (r.staff || '') === (t.staff || '') && r.status !== 'cancelled'
-  );
-  assert(!dup, `This team already has a ${t.cond || 'any condition'} range for ${item.sku} — edit that one`);
-  let rec = {
-    item: item.id,
-    sku: item.sku,
-    name: `${item.brand} ${item.model}`,
-    team: t.team,
-    staff: t.staff || '',
-    cond: t.cond || '',
-    min,
-    max,
-    ...(retail || t.id ? { retail } : {}), // the price staff may tell a buyer
-    notes: String(t.notes || '').trim(),
-    from: t.from || TODAY,
-    by: by || '',
-    updatedAt: new Date().toISOString(),
-    hidden: !!t.hidden,
-  };
-  if (t.id) {
-    let r = byId(e.priceList, t.id);
-    assert(r, 'Range not found');
-    r.history = [...(r.history || []), { min: r.min, max: r.max, ...(r.retail ? { retail: r.retail } : {}), from: r.from, by: r.by, at: r.updatedAt }];
-    Object.assign(r, rec);
-    return r.id;
-  }
-  let id = newId('PL');
-  e.priceList.push({ id, ...rec });
-  return id;
-}
-
-export function setRangeHidden(e, id, hidden) {
-  let r = byId(e.priceList, id);
-  assert(r, 'Range not found');
-  r.hidden = !!hidden;
-}
-
-/** Copy one team's list to another, adjusting prices by a percentage. Existing rows are updated or skipped. */
-export function copyPriceList(e, { from, to, pct = 0, overwrite = false }, by) {
-  assert(from && to && from !== to, 'Choose two different teams');
-  let f = 1 + (+pct || 0) / 100;
-  let round = (v) => Math.round((v * f) / 100) * 100;
-  let added = 0;
-  let updated = 0;
-  let skipped = 0;
-  (e.priceList || [])
-    .filter((r) => r.team === from && !r.staff && r.status !== 'cancelled')
-    .forEach((r) => {
-      let ex = e.priceList.find((x) => x.team === to && !x.staff && x.item === r.item && (x.cond || '') === (r.cond || '') && x.status !== 'cancelled');
-      if (ex && !overwrite) return skipped++;
-      savePriceRange(e, { ...r, id: ex?.id, team: to, min: round(r.min), max: round(r.max), from: TODAY, staff: '' }, by);
-      ex ? updated++ : added++;
-    });
-  return { added, updated, skipped };
-}
-
-/** Bulk import rows { sku, condition, min, max, notes, team? } into a team. */
-export function importPriceList(e, rows, team, by) {
-  let added = 0;
-  let errors = [];
-  rows.forEach((r, i) => {
-    try {
-      let item = findBySku(e.items, String(r.sku || '').trim());
-      assert(item, `SKU ${r.sku} not in the item master`);
-      let t = r.team ? teamsIn(e).find((x) => x.id === r.team || x.name.toLowerCase() === String(r.team).toLowerCase())?.id : team;
-      let cond = String(r.condition || r.cond || '').trim();
-      let ex = (e.priceList || []).find((x) => x.team === t && !x.staff && x.item === item.id && (x.cond || '') === cond && x.status !== 'cancelled');
-      savePriceRange(e, { id: ex?.id, item: item.id, team: t, cond, min: r.min, max: r.max, retail: r.retail ?? ex?.retail, notes: r.notes || '', from: r.from || TODAY }, by);
-      added++;
-    } catch (err) {
-      errors.push(`Row ${i + 2}: ${err.message}`);
-    }
-  });
-  return { added, errors };
+/** The purchase price of today: the retail price of the list, from – up to. → { id, min, max } or null */
+export function rangeFor(e, { item, cond, team }) {
+  const p = pricesFor(e, { item, cond, team });
+  return p.retail > 0 ? { id: p.rec?.id || '', min: p.retailMin || p.retail, max: p.retail } : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2653,7 +2527,10 @@ export function deleteRecord(e, { collection, id, reason }, user) {
   let r = byId(e[collection], id);
   assert(r && !r.deleted, 'Not found or already deleted');
   reasonOk(reason);
-  if (collection === 'proformas') assert(r.status === 'draft', 'Only a draft proforma can be deleted');
+  if (collection === 'proformas') {
+    assert(!r.invoices?.length && r.status !== 'converted', 'A bill was made from this proforma. It stays in the list');
+    assert(!(e.pay || []).some((p) => p.pf === r.id && p.kind === 'in' && !p.type && !p.doc && p.status !== 'cancelled'), 'An advance was received on it. Give the advance back or use it first');
+  }
   if (collection === 'contacts') assert(!IN_USE.contacts(e, id), `${r.name} has bills or payments in the book — it cannot be deleted`);
   if (collection === 'items') assert(!IN_USE.items(e, id), `${r.sku} has units in stock — sell or return them first`);
   if (collection === 'users') {
@@ -2675,7 +2552,7 @@ export function restoreRecord(e, { collection, id }) {
     r.active = true;
   }
   Object.assign(r, { deleted: false, deletedReason: '', deletedAt: '', deletedBy: '' });
-  if (collection === 'proformas') r.status = 'draft';
+  if (collection === 'proformas') r.status = r.sentAt ? 'sent' : 'draft';
   return r.name || r.sku || r.id;
 }
 /** Records people can still pick: not deleted. */

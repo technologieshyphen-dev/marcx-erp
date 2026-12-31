@@ -77,14 +77,14 @@ const approved = (e, staff, date) => {
 /** Runs on the server only: the time is the server's, not the phone's. */
 export function markAttendance(e, { staff, action }, now = new Date()) {
   const st = (e.staff || []).find((s) => s.id === staff && !s.office);
-  assert(st, 'This login is not linked to a staff member. Ask Hawas');
+  assert(st, 'This login is not linked to a staff member. Ask the owner');
   assert(!st.left || st.left >= TODAY, 'This staff member has left');
   const t = indiaTime(now);
   const o = officeTimes(e.settings);
   let a = recOf(e, staff, TODAY);
   if (action === 'in') {
     assert(!a?.in, `You checked in at ${a?.in} already`);
-    assert(t < o.close, `The office closed at ${o.close}. Ask Hawas to enter this day`);
+    assert(t < o.close, `The office closed at ${o.close}. Ask the owner to enter this day`);
     if (!a) (e.attendance ||= []).push((a = { id: attendanceId(staff, TODAY), staff, date: TODAY }));
     Object.assign(a, { in: t, inAt: now.toISOString(), out: '', auto: false });
   } else {
@@ -101,7 +101,7 @@ export function closeAttendance(e) {
   for (const a of e.attendance || []) if (a.in && !a.out && a.date < TODAY) (Object.assign(a, { out: a.in > o.close ? a.in : o.close, auto: true }), n++);
   return n;
 }
-/** Hawas or Rifan corrects a day. mark: '' (from the times), present, half, absent. */
+/** The owner or an admin corrects a day. mark: '' (from the times), present, half, absent. */
 export function correctAttendance(e, { staff, date, in: inT = '', out = '', mark = '', reason }, user) {
   const st = (e.staff || []).find((s) => s.id === staff);
   assert(st, 'Choose the staff member');

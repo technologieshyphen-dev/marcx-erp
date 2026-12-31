@@ -8,8 +8,8 @@ import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
 import { PayStatus, SaleStatus } from '../components/status.jsx';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Sheet, Stat, Tabs } from '../components/ui.jsx';
-import { can, canAdd, isAdmin, seesCost, seesDues } from '../lib/access.js';
-import { EntryDate } from '../components/entry.jsx';
+import { can, canAdd, isAdmin, ownWorkOnly, seesCost, seesDues } from '../lib/access.js';
+import { EnteredBy, EntryDate } from '../components/entry.jsx';
 import { OldBalanceSheet, PendingLines } from '../components/dues.jsx';
 import { payOldBalance, restoreRecord } from '../lib/actions.js';
 import { AccountField, startVia } from '../components/money.jsx';
@@ -38,7 +38,7 @@ function OldBalanceForm({ contact, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => payOldBalance(s, { ...f, contact: contact.id }), { action: 'Payment of an old balance', ref: contact.name, detail: inr(+f.amount || 0) }, 'Payment saved') && onClose()}>Save</Button>
+          <Button onClick={async () => await act((s) => payOldBalance(s, { ...f, contact: contact.id }), { action: 'Payment of an old balance', ref: contact.name, detail: inr(+f.amount || 0) }, 'Payment saved', { ask: { title: `Pay ${contact.name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['For', 'Old balance'], ['Date', fmtDate(f.date)]], yes: `Yes, ${inr(+f.amount || 0)} is paid` } }) && onClose()}>Save</Button>
         </>
       }
     >
@@ -132,13 +132,14 @@ export function PartyPage() {
           </>
         }
       />
+      {!ownWorkOnly(user) && <EnteredBy rec={k} />}
       {k.deleted && (
         <Callout
           tone="warn"
           title="This contact is deleted"
           action={
             isAdmin(user) && (
-              <Button size="sm" icon={Undo2Icon} onClick={() => act((s) => restoreRecord(s, { collection: 'contacts', id }), { action: 'Restored contact', ref: k.name }, 'Contact restored')}>
+              <Button size="sm" icon={Undo2Icon} onClick={() => act((s) => restoreRecord(s, { collection: 'contacts', id }), { action: 'Restored contact', ref: k.name }, 'Contact restored', { ask: { title: `Bring back ${k.name}?`, yes: 'Yes, bring it back' } })}>
                 Restore
               </Button>
             )

@@ -63,7 +63,7 @@ export function CheckCard() {
   );
 }
 
-/** Every day of one month for one person. onDay: Hawas or Rifan correct a day. */
+/** Every day of one month for one person. onDay: the owner or an admin correct a day. */
 export function DayList({ sheet, onDay }) {
   const list = sheet.days.filter((d) => d.date <= TODAY || ['leave', 'holiday'].includes(d.mark)).reverse(); // the newest day first
   return (
@@ -107,7 +107,7 @@ export function AskLeaveSheet({ onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!days} onClick={() => act((s) => askLeave(s, { ...f, staff: user.staffId }), { action: 'Asked for leave', ref: c.staffName(user.staffId), detail: `${fmtDate(f.from)}${last !== f.from ? ` to ${fmtDate(last)}` : ''} · ${f.type}` }, 'Sent. Hawas decides') && onClose()}>
+          <Button disabled={!days} onClick={() => act((s) => askLeave(s, { ...f, staff: user.staffId }), { action: 'Asked for leave', ref: c.staffName(user.staffId), detail: `${fmtDate(f.from)}${last !== f.from ? ` to ${fmtDate(last)}` : ''} · ${f.type}` }, 'Sent. The owner decides') && onClose()}>
             Send
           </Button>
         </>

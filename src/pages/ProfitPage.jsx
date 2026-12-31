@@ -33,7 +33,7 @@ function SplitForm({ onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={bad} onClick={() => act((s) => setProfitSplit(s, { from, shares }, user.name), { action: 'Changed profit split', detail: `${from}: ${c.partners().map((p) => `${p.name} ${shares[p.id]}%`).join(' · ')}` }, 'Shares saved') && onClose()}>
+          <Button disabled={bad} onClick={async () => await act((s) => setProfitSplit(s, { from, shares }, user.name), { action: 'Changed profit split', detail: `${from}: ${c.partners().map((p) => `${p.name} ${shares[p.id]}%`).join(' · ')}` }, 'Shares saved', { ask: { title: 'Change the profit split?', lines: [['From', periodName(from)], ...c.partners().map((p) => [p.name, `${shares[p.id]}%`])], yes: 'Yes, change it' } }) && onClose()}>
             Save
           </Button>
         </>
@@ -79,7 +79,7 @@ function ThisMonth() {
   const { c, S, act, user, month, setMonth, mode, saveNow, toast } = useStore();
   const nav = useNavigate();
   const change = useChange();
-  // sharing the profit, closing the month and the names of partners and investors: only Hawas
+  // sharing the profit, closing the month and the names of partners and investors: only the owner
   const owner = seesInvestors(user);
   const m = c.monthProfit(month);
   const pl = m.pl;
@@ -94,7 +94,7 @@ function ThisMonth() {
   const after = m.gross - m.expenses;
   const years = c.months().map((p) => ({ p, m: c.monthProfit(p) })).reverse();
   const close = async () => {
-    if (!act((s) => closeMonth(s, { period: month, allowGaps: true }, user.name), { action: 'Closed month', ref: month, detail: `Profit ${inr(m.net)}` }, 'Month closed. The shares are written to the accounts')) return;
+    if (!(await act((s) => closeMonth(s, { period: month, allowGaps: true }, user.name), { action: 'Closed month', ref: month, detail: `Profit ${inr(m.net)}` }, 'Month closed. The shares are written to the accounts', { ask: { title: `Close ${periodName(month)}?`, lines: [['Profit', inr(m.net), true]], text: 'The shares are written to the partners’ accounts. A closed month is opened again only by the owner, with a reason.', backup: `Close ${periodName(month)}`, yes: 'Yes, close the month' } }))) return;
     if (mode !== 'server') return;
     setClosing(true);
     try {
@@ -145,7 +145,7 @@ function ThisMonth() {
         <div className="flex flex-col gap-4">
           <Card
             title={m.closed ? 'This month is closed' : ended ? 'Close this month' : 'This month is running'}
-            sub={m.closed ? `By ${m.closed.by}` : ended ? (owner ? 'Closing writes each share to its account. The numbers above are right also without it.' : 'Hawas closes the month. The numbers above are right also without it.') : `It ends on ${fmtDate(c.pRange(month).end)}, the salary day`}
+            sub={m.closed ? `By ${m.closed.by}` : ended ? (owner ? 'Closing writes each share to its account. The numbers above are right also without it.' : 'The owner closes the month. The numbers above are right also without it.') : `It ends on ${fmtDate(c.pRange(month).end)}, the salary day`}
             icon={m.closed ? LockIcon : LockOpenIcon}
           >
             <div className="flex flex-wrap gap-2">
@@ -219,7 +219,7 @@ function ThisMonth() {
         okText="Open again"
         tone="danger"
         hint="The shares of this month are taken out of the accounts. Close it again after the correction."
-        onOk={(reason) => change('reopenMonth', { period: month, reason }, { ref: month, okMessage: 'Month is open again' }) && setReopen(false)}
+        onOk={async (reason) => await change('reopenMonth', { period: month, reason }, { ask: { backup: `Open ${periodName(month)} again` }, ref: month, okMessage: 'Month is open again' }) && setReopen(false)}
       />
     </div>
   );
@@ -284,7 +284,7 @@ function TillToday() {
         <Card title="The same number, month by month" sub="Opening + the profit of every month">
           <MoneyLines
             rows={[
-              { label: `Profit till ${fmtDate(dayBefore(start))} (opening)`, sub: S.settings.openingFinal ? 'Final. Only Hawas can change it, with the code from the e-mail' : '“Left after all this” in Sheet & opening', amount: t.opening, onClick: () => nav('/sheet?t=opening'), tone: t.opening < 0 ? 'neg' : '' },
+              { label: `Profit till ${fmtDate(dayBefore(start))} (opening)`, sub: S.settings.openingFinal ? 'Final. Only the owner can change it, with the code from the e-mail' : '“Left after all this” in Sheet & opening', amount: t.opening, onClick: () => nav('/sheet?t=opening'), tone: t.opening < 0 ? 'neg' : '' },
               ...past.map((x) => ({ key: x.m, label: `+ ${periodName(x.m)}`, sub: x.closed ? 'Closed' : 'Not closed yet', amount: x.final, onClick: seeMonth(x.m), tone: x.final < 0 ? 'neg' : '' })),
               past.length > 0 && { label: 'Profit before this month', amount: t.before, strong: true, tone: t.before < 0 ? 'neg' : '' },
               { label: `+ ${periodName(cur)} so far`, sub: 'This month', amount: t.thisMonth, onClick: seeMonth(cur), tone: t.thisMonth < 0 ? 'neg' : '' },

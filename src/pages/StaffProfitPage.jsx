@@ -10,7 +10,7 @@ import { periodName, periodShort, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { downloadReport } from '../components/reportFiles.jsx';
 
-/** Hawas always; the partners when he allows it in Settings. */
+/** The owner always; the partners when he allows it in Settings. */
 export const seesStaffProfit = (user, S) => user?.role === 'owner' || (user?.role === 'admin' && !!S.settings.staffProfitPartners);
 
 export function TargetBar({ r }) {
@@ -37,10 +37,10 @@ function TargetSheet({ onClose }) {
   const months = [...new Set([...c.months(), c.curPeriod()])].sort();
   const [from, setFrom] = useState(c.curPeriod());
   const [v, setV] = useState(() => Object.fromEntries(staff.map((s) => [s.id, String(c.targetOf(s, c.curPeriod()) || '')])));
-  const save = () => {
+  const save = async () => {
     const changed = staff.filter((s) => (+v[s.id] || 0) !== c.targetOf(s, from));
     if (!changed.length) return onClose();
-    const ok = act((s) => changed.forEach((x) => { const st = s.staff.find((y) => y.id === x.id); saveStaff(s, { ...st, idno: undefined, ...c.salaryAt(st, from), target: +v[x.id] || 0, effectiveFrom: from }); }), { action: 'Changed purchase targets', ref: periodName(from), detail: changed.map((s) => `${s.name} ${c.targetOf(s, from)} → ${+v[s.id] || 0}`).join(' · ') }, 'Targets saved');
+    const ok = await act((s) => changed.forEach((x) => { const st = s.staff.find((y) => y.id === x.id); saveStaff(s, { ...st, idno: undefined, ...c.salaryAt(st, from), target: +v[x.id] || 0, effectiveFrom: from }); }), { action: 'Changed purchase targets', ref: periodName(from), detail: changed.map((s) => `${s.name} ${c.targetOf(s, from)} → ${+v[s.id] || 0}`).join(' · ') }, 'Targets saved', { ask: { title: 'Change the purchase targets?', lines: changed.map((s) => [s.name, `${c.targetOf(s, from)} → ${+v[s.id] || 0}`]), effect: false, money: false, yes: 'Yes, change them' } });
     if (ok) onClose();
   };
   return (
@@ -162,8 +162,8 @@ function IncentiveSheet({ onClose }) {
   const p = S.settings.incentive || {};
   const [f, setF] = useState({ from: p.from || '2027-01-06', to: p.to || '2027-07-05', levels: p.levels?.length ? p.levels.map((l) => ({ ...l })) : [{ amount: 180000, reward: '' }, { amount: 240000, reward: '' }, { amount: 300000, reward: '' }] });
   const set = (i, patch) => setF({ ...f, levels: f.levels.map((l, n) => (n === i ? { ...l, ...patch } : l)) });
-  const save = () =>
-    act(
+  const save = async () =>
+    await act(
       (s) => {
         const levels = f.levels.filter((l) => +l.amount > 0).map((l) => ({ amount: +l.amount, reward: String(l.reward || '').trim() })).sort((a, b) => a.amount - b.amount);
         if (!(f.from && f.to && f.from < f.to)) throw new Error('Choose the first and the last day');
@@ -171,7 +171,7 @@ function IncentiveSheet({ onClose }) {
         s.settings.incentive = { from: f.from, to: f.to, levels };
       },
       { action: 'Changed the incentive plan', ref: `${f.from} to ${f.to}`, detail: f.levels.map((l) => `${inr(+l.amount)} ${l.reward}`).join(' · ') },
-      'Incentive plan saved'
+      'Incentive plan saved', { ask: { title: 'Save the incentive plan?', effect: false, money: false, yes: 'Yes, save' } }
     ) && onClose();
   return (
     <Sheet
@@ -363,56 +363,12 @@ function OwnerReport() {
       {shown && <OnePerson r={shown} words={words} filter={filter} onClose={() => setOpen('')} />}
       {targets && <TargetSheet onClose={() => setTargets(false)} />}
       {plan && <IncentiveSheet onClose={() => setPlan(false)} />}
-      {isAdmin(user) && user.role !== 'owner' && <Hint>Hawas lets the partners see this page (Settings).</Hint>}
-    </>
-  );
-}
-
-/** A staff login: only their own report. The figures come from the server. */
-function MyReport() {
-  const { S, c, month, setMonth } = useStore();
-  const mine = S.mine;
-  if (mine?.kind !== 'staff') return <Empty text="Your login is not linked to a staff member yet. Ask Hawas." />;
-  const r = mine.months[month] || { units: [], rows: [], bought: 0, sold: 0, target: 0 };
-  return (
-    <>
-      <PageHeader title="My report" ml="Ente joli" sub={`${periodName(month)}, ${periodSpan(month, c.RULES)}`} />
-      <Field label="Month" className="max-w-xs">
-        <Select value={month} onChange={(e) => setMonth(e.target.value)} options={c.months().slice().reverse().map((p) => [p, periodName(p)])} />
-      </Field>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Purchased" value={r.bought} />
-        <Stat label="Sold" value={r.sold} tone="ok" />
-        <Stat label="To sell" value={mine.toSell.length} tone="warn" />
-        {mine.showProfit && <Stat label="My profit" value={inr(r.profit)} valueTone={r.profit < 0 ? 'text-neg' : 'text-pos'} />}
-      </div>
-      <Card title="Target of this month" icon={TargetIcon}>
-        <TargetBar r={r} />
-      </Card>
-      {mine.incentive && (
-        <Card title="Incentive" icon={MedalIcon} sub={`Profit from ${fmtDate(mine.incentive.from)} to ${fmtDate(mine.incentive.to)}`}>
-          <IncentiveList plan={mine.incentive} one="My profit" />
-        </Card>
-      )}
-      <Card title="To sell" sub="What I bought and is not sold yet">
-        <DataTable rows={mine.toSell} rowKey={(x) => x.unit} empty="Everything is sold" columns={[
-          { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{x.name}</b><span className="block text-[12px] text-muted">{x.serial}</span></span> },
-          { key: 'd', label: 'Bought on', mobile: 'sub', render: (x) => fmtDate(x.date) },
-          { key: 'a', label: 'Days', num: true, mobile: 'badge', render: (x) => <Badge tone={x.days > 15 ? 'warn' : 'muted'}>{x.days} days</Badge> },
-        ]} />
-      </Card>
-      <Card title="Sold this month">
-        <DataTable rows={r.rows.map((x, i) => ({ ...x, id: i }))} empty="Nothing sold in this month" columns={[
-          { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{x.name}</b>{x.type === 'return' && <Badge tone="neg" className="ml-1.5">came back</Badge>}<span className="block text-[12px] text-muted">{x.serial}</span></span> },
-          { key: 'd', label: 'Sold on', mobile: 'sub', render: (x) => fmtDate(x.date) },
-        ]} />
-      </Card>
+      {isAdmin(user) && user.role !== 'owner' && <Hint>The owner lets the partners see this page (Settings).</Hint>}
     </>
   );
 }
 
 export function StaffProfitPage() {
   const { user, S } = useStore();
-  if (user.role === 'staff') return <MyReport />;
-  return seesStaffProfit(user, S) ? <OwnerReport /> : <Empty text="Only Hawas sees this report. He can open it for the partners in Settings." />;
+  return seesStaffProfit(user, S) ? <OwnerReport /> : <Empty text="Only the owner sees this report. He can open it for the partners in Settings." />;
 }

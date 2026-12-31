@@ -99,7 +99,7 @@ export function buyName(p) {
 /** Is this the number of a purchase bill (and not of a sale)? */
 export const isBuyNo = (v) => /^PB\//.test(v || '') || BUY_ID.test(v || '');
 /** A number of the book, not a free text: PM/26-27/0001, MRC-440, MX-444. */
-export const isDocNo = (v) => /\/|^[A-Z]{2,5}-\d+$/.test(v || '');
+export const isDocNo = (v) => /\/|^[A-Z]{2,5}-\d+$|^PF-\d\d-\d+$/.test(v || '');
 /** The old number of a bill that is shown with its sheet number, else ''. */
 export const oldBuyNo = (p) => (p && buyName(p) !== p.id ? p.id : '');
 /** Purchases that keep the PB number, because nobody wrote a sheet number on them. */

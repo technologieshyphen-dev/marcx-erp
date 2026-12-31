@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import { amountInWords, companyPhone, finYear, fmtDate, stateCode } from '../src/lib/format.js';
 import { QC_ITEMS, docLabel } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
+import { pfAdvance, pfTotal } from '../src/lib/proforma.js';
 import { PAYSLIP_WORDS, payslipLines } from '../src/lib/payslip.js';
 import { isKycType, maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
@@ -209,18 +210,21 @@ export async function invoicePdf(S, s) {
   const item = (u) => `${c.uname(u)}\n${sn(u)} · ${u.cond}`;
   const units = s.lines.map((l) => ({ l, u: c.U(l.unit) || {} }));
   const total = c.saleTotal(s);
+  const adv = S.pay.filter((x) => x.doc === s.id && x.pf && x.status !== 'cancelled').reduce((a, x) => a + x.amount, 0);
+  const paid = c.docPaid(s.id);
+  const got = [...(adv > 0 ? [['Advance received', money(adv)]] : []), ...(paid - adv > 0.5 || !adv ? [['Received', money(paid - adv)]] : [])];
   if (s.tax === 'full') {
     const base = (l) => l.base ?? l.price / 1.18;
     table(doc, [{ label: '#', w: 4 }, { label: 'Description / serial', w: 40 }, { label: 'HSN', w: 10 }, { label: 'Taxable value', w: 16, right: true }, { label: 'GST 18%', w: 14, right: true }, { label: 'Amount', w: 16, right: true }],
       units.map(({ l, u }, i) => [i + 1, item(u), u.hsn, money(base(l)), money(l.price - base(l)), money(l.price)]),
       ['', 'Total', '', money(units.reduce((a, x) => a + base(x.l), 0)), money(units.reduce((a, x) => a + x.l.price - base(x.l), 0)), money(total)]);
     const tax = units.reduce((a, x) => a + x.l.price - base(x.l), 0);
-    totals(doc, [...(inter ? [['IGST 18%', money(tax)]] : [['CGST 9%', money(tax / 2)], ['SGST 9%', money(tax / 2)]]), ['Invoice total', money(total), true], ['Received', money(c.docPaid(s.id))], ['Balance due', money(c.saleDue(s))]]);
+    totals(doc, [...(inter ? [['IGST 18%', money(tax)]] : [['CGST 9%', money(tax / 2)], ['SGST 9%', money(tax / 2)]]), ['Invoice total', money(total), true], ...got, ['Balance due', money(c.saleDue(s))]]);
   } else {
     table(doc, [{ label: '#', w: 4 }, { label: 'Description / serial', w: 52 }, ...(normal ? [] : [{ label: 'HSN', w: 12 }]), { label: 'Qty', w: 8, right: true }, { label: 'Price', w: 20, right: true }],
       units.map(({ l, u }, i) => [i + 1, item(u), ...(normal ? [] : [u.hsn]), 1, money(l.price)]),
       ['', 'Total', ...(normal ? [] : ['']), units.length, money(total)]);
-    totals(doc, [[normal ? 'Bill total' : 'Invoice total', money(total), true], ['Received', money(c.docPaid(s.id))], ['Balance due', money(c.saleDue(s))]]);
+    totals(doc, [[normal ? 'Bill total' : 'Invoice total', money(total), true], ...got, ['Balance due', money(c.saleDue(s))]]);
   }
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y + 4, { continued: true }).font('r').text(text(amountInWords(total)));
   if (s.tax === 'margin') doc.fontSize(8.4).fillColor(MUTED).text('Second-hand goods sold under the margin scheme, Rule 32(5) CGST Rules. Tax is included in the price. Input tax credit is not available on this invoice.', M, doc.y + 4, { width: W }).fillColor(INK);
@@ -334,21 +338,39 @@ export async function purchaseReturnPdf(S, n) {
   return finish();
 }
 
+/** A price offer that keeps the items on hold. The GST on it is only an estimate: the real one stands on the invoice. */
 export async function proformaPdf(S, p) {
   const c = createEngine(S);
   const k = c.C(p.contact);
   const full = p.tax === 'full';
-  const gst = k.state && k.state !== S.settings.state ? 'IGST 18%' : 'CGST 9% + SGST 9%';
-  const base = (l) => (full ? l.base ?? l.price / 1.18 : l.price);
-  const total = p.lines.reduce((a, l) => a + l.price, 0);
+  const inter = k.state && k.state !== S.settings.state;
+  const n = (l) => (l.unit ? 1 : +l.qty || 1) - (+l.off || 0);
+  const lines = p.lines.filter((l) => n(l) > 0);
+  const each = (l) => (full ? l.base ?? l.price / 1.18 : l.price);
+  const net = lines.reduce((a, l) => a + each(l) * n(l), 0);
+  const total = pfTotal(p);
+  const adv = pfAdvance(S, p).all;
   const { doc, finish } = open(p.id);
-  header(doc, S, { title: 'PROFORMA INVOICE', sub: 'Quotation – not a tax invoice', no: p.id, date: p.date });
+  header(doc, S, { title: 'PROFORMA INVOICE', sub: 'This is not a tax invoice', no: p.id, date: p.date, extra: [p.validUntil && `Valid until: ${fmtDate(p.validUntil)}`, p.delivery && `Delivery: ${fmtDate(p.delivery)}`].filter(Boolean) });
   boxes(doc, [partyBox('To', k)]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 25 }, { label: 'Price', w: 34, right: true }],
-    p.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), sn(u), full ? `${money(base(l))} + ${gst}` : money(l.price)]; }), ['', full ? `Total ${money(p.lines.reduce((a, l) => a + base(l), 0))} + ${gst}` : 'Total', '', money(total)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 45 }, { label: 'Qty', w: 8, right: true }, { label: full ? 'Price before GST' : 'Price', w: 21, right: true }, { label: 'Amount', w: 21, right: true }],
+    lines.map((l, i) => {
+      const u = c.U(l.unit);
+      const it = c.item(l.item || u?.item) || u || {};
+      return [i + 1, [it.sku || u?.sku, `${it.brand || ''} ${it.model || ''}`.trim(), u && sn(u), +l.disc > 0 && `Discount ${money(l.disc)} each`].filter(Boolean).join('\n'), n(l), money(each(l)), money(each(l) * n(l))];
+    }),
+    ['', 'Total', lines.reduce((a, l) => a + n(l), 0), '', money(net)]);
+  const gst = total - net;
+  totals(doc, [
+    ...(full ? (inter ? [['IGST 18% (estimate)', money(gst)]] : [['CGST 9% (estimate)', money(gst / 2)], ['SGST 9% (estimate)', money(gst / 2)]]) : []),
+    ['Total', money(total), true],
+    ...(adv > 0 ? [['Advance received', money(adv)], ['Balance', money(Math.max(0, total - adv))]] : []),
+  ]);
   words(doc, total);
-  if (p.note) doc.text(text(`Note: ${p.note}`));
-  footer(doc, S, 'Prices valid subject to stock. A numbered bill is issued on confirmation.');
+  if (p.tax === 'margin') doc.font('r').fontSize(8.4).fillColor(MUTED).text('GST is included in the price (margin scheme).', M, doc.y + 2, { width: W }).fillColor(INK);
+  if (p.status === 'cancelled') doc.font('b').fontSize(10).text('CANCELLED', M, doc.y + 6);
+  remarksBox(doc, p.note, true);
+  footer(doc, S, ['This is a price offer and not a tax invoice. The items are kept for you until the date above. The bill with its own number is made when you confirm.', S.settings.terms].filter(Boolean).join('\n'));
   return finish();
 }
 

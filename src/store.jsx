@@ -7,7 +7,7 @@
 //   Data is never kept only in the browser (the browser holds just a cache of the Drive data).
 // A new install starts empty: the first visit shows the company + owner setup (no demo data).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { hashPassword, mayOpen, passwordProblem, seesPast } from './lib/access.js';
+import { STRONG_ROLES, hashPassword, mayOpen, passwordProblem, seesPast } from './lib/access.js';
 import { createEngine } from './lib/engine.js';
 import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
@@ -15,6 +15,8 @@ import { createEmptyData } from './lib/setup.js';
 import { ApiError, api, setServerMode, setSettle, tokenStore } from './sync/client.js';
 import { dateProblem, isLive, needsApproval, olderEntries, stampNew } from './lib/live.js';
 import { diffState } from './sync/diff.js';
+import { effects } from './lib/effects.js';
+import { changedFields } from './lib/changes.js';
 import { hasShifts, renameState } from './sync/renumber.js';
 import { BUILD } from './lib/build.js';
 import { DATA_VERSION } from './lib/migrate.js';
@@ -32,6 +34,26 @@ const forgetUnsent = () => {
 };
 const THEME_KEY = 'marcx-theme';
 const POLL_MS = 25000;
+/** Owner, admin and CA are signed out after this time without a touch (the server has the same rule). */
+const IDLE_MS = 30 * 60_000;
+const TOUCH_KEY = 'marcx-touch'; // shared by all tabs
+const lastTouch = () => {
+  try {
+    return +localStorage.getItem(TOUCH_KEY) || Date.now();
+  } catch {
+    return Date.now();
+  }
+};
+const touch = () => {
+  try {
+    localStorage.setItem(TOUCH_KEY, String(Date.now()));
+  } catch {}
+};
+const dropCache = () => {
+  try {
+    localStorage.removeItem(SERVER_CACHE_KEY);
+  } catch {}
+};
 const SAVE_DELAY_MS = 500;
 /** After a save there is time to take it back; the change goes to Google Drive when this time is over. */
 const UNDO_MS = 10000;
@@ -156,14 +178,36 @@ export function StoreProvider({ children }) {
     setSync((s) => ({ ...s, status: 'saved', rev, message: '', pending: 0 }));
   }, []);
 
+  // ---------- "Are you sure?" ----------
+  const [asking, setAsking] = useState(null);
+  const askRef = useRef(null);
+  const answer = useCallback((ok) => {
+    askRef.current?.(ok);
+    askRef.current = null;
+    setAsking(null);
+  }, []);
+  /** Opens the popup (components/confirm.jsx). → true when it was confirmed and, with `run`, done. */
+  const confirm = useCallback(
+    (question) =>
+      new Promise((ok) => {
+        askRef.current?.(false); // one question at a time
+        askRef.current = ok;
+        setAsking({ ...question, key: uid('q') });
+      }),
+    []
+  );
+
   const endSession = useCallback((message) => {
+    // nothing of the book stays on a phone that is signed out; a change that was not sent yet waits in its own place
+    dropCache();
     writeSession('');
     tokenStore.set('');
     setSessionId('');
     syncedRef.current = null;
     pendingRef.current = null;
+    answer(false); // no question stays open over the sign-in page
     if (message) toast(message, 'neg');
-  }, [toast]);
+  }, [toast, answer]);
 
   // ---------- start-up: is the Drive backend available? ----------
   useEffect(() => {
@@ -230,7 +274,7 @@ export function StoreProvider({ children }) {
           if (cancelled) return;
           adoptServerState(serverState, rev);
         } catch (e) {
-          if (e.status === 401) endSession('Please sign in again.');
+          if (e.status === 401) endSession(e.message);
           else setSync((s) => ({ ...s, status: 'offline', message: e.message }));
         }
       } else {
@@ -293,7 +337,7 @@ export function StoreProvider({ children }) {
       } catch (e) {
         flushing.current = null;
         if (e instanceof ApiError && e.status === 401) {
-          endSession('Your session ended — sign in again. Unsaved changes are kept on this device.');
+          endSession(`${e.message} Your last change was not saved.`);
           return { error: e.message };
         }
         if (e instanceof ApiError && [400, 403, 409].includes(e.status)) {
@@ -343,7 +387,8 @@ export function StoreProvider({ children }) {
       if (!force && (pendingRef.current || (syncedRef.current && stateRef.current !== syncedRef.current))) return; // local edits waiting
       try {
         if (!force) {
-          const { rev, app, build } = await api.revision();
+          const { rev, app, build, token } = await api.revision((Date.now() - lastTouch()) / 1000);
+          if (token && tokenStore.get()) tokenStore.set(token); // somebody works here: the session goes on
           if (app > DATA_VERSION || build > BUILD) {
             // The site was updated while this page was open. Nothing is waiting to be saved here: load the new version,
             // but never while a form is open.
@@ -357,7 +402,7 @@ export function StoreProvider({ children }) {
         if (!force && syncedRef.current && stateRef.current !== syncedRef.current) return;
         adoptServerState(serverState, rev);
       } catch (e) {
-        if (e.status === 401) endSession('Please sign in again.');
+        if (e.status === 401) endSession(e.message);
       }
     },
     [adoptServerState, endSession]
@@ -461,6 +506,7 @@ export function StoreProvider({ children }) {
             action: audit.action,
             ref: audit.ref || (typeof result == 'string' ? result : ''),
             detail: audit.detail || '',
+            ...changedFields(was, next),
             ...(audit.prices ? { prices: true } : {}), // names retail and wholesale prices: only for logins that see both
           });
         }
@@ -475,49 +521,42 @@ export function StoreProvider({ children }) {
     [sessionId, releaseHold]
   );
 
-  /** Password check. Returns { user } | { twoStep: { challenge, sentTo } } | { error }. */
-  const login = useCallback(
-    async (login, password) => {
-      if (modeRef.current === 'server') {
-        try {
-          const res = await api.login(login, password);
-          if (res.twoStep) return { twoStep: { challenge: res.challenge, sentTo: res.sentTo, role: res.role } };
-          tokenStore.set(res.token);
-          adoptServerState(res.state, res.rev);
-          return { user: res.user };
-        } catch (e) {
-          return { error: e.message };
-        }
-      }
-      const needle = login.trim().toLowerCase();
-      const found = stateRef.current.users.find((u) =>
-        [u.username, u.email, u.phone]
-          .filter(Boolean)
-          .map((v) => v.toLowerCase())
-          .includes(needle)
-      );
-      if (!found) return { error: 'No user with that username, email or mobile' };
-      if (!found.active) return { error: 'This user is switched off. Ask an owner to activate it.' };
-      if ((await hashPassword(password)) === found.pass) return { user: found };
-      return { error: 'Wrong password' };
-    },
-    [adoptServerState]
-  );
-
-  /** Second step: the 6-digit code e-mailed to owners and accountants. */
-  const verifyCode = useCallback(
-    async (challenge, code) => {
+  /**
+   * What the server answers to a password, a code, a fingerprint or a link:
+   *   { user } — in · { twoStep } — the e-mailed code comes next · { newPassword } — the own password comes first · { error }
+   */
+  const take = useCallback(
+    async (job) => {
       try {
-        const res = await api.verify(challenge, code);
+        const res = await job();
+        if (res.twoStep) return { twoStep: { challenge: res.challenge, sentTo: res.sentTo, role: res.role } };
+        if (res.newPassword) return { newPassword: { ticket: res.newPassword, name: res.name, username: res.username } };
+        if (!res.token) return res;
+        touch();
         tokenStore.set(res.token);
         adoptServerState(res.state, res.rev);
+        writeSession(res.user.id);
+        setSessionId(res.user.id);
+        // the folder and the Google account are told only to somebody who is signed in
+        api.health().then((h) => (setHealth(h), setSync((s) => ({ ...s, folder: h.folder || null }))), () => {});
         return { user: res.user };
       } catch (e) {
-        return { error: e.message, expired: e.status === 400 || e.status === 429 };
+        return { error: e.message, expired: [400, 410, 429].includes(e.status), closed: e.name === 'NotAllowedError' || e.name === 'AbortError' };
       }
     },
     [adoptServerState]
   );
+  const login = useCallback(
+    async (login, password, stay) => {
+      if (modeRef.current === 'server') return take(() => api.login(login, password, { stay }));
+      const needle = login.trim().toLowerCase();
+      const found = stateRef.current.users.find((u) => [u.username, u.email, u.phone].filter(Boolean).some((v) => v.toLowerCase() === needle));
+      if (!found || (await hashPassword(password)) !== found.pass) return { error: 'Wrong username or password' };
+      return found.active ? { user: found } : { error: 'This login is switched off' };
+    },
+    [take]
+  );
+  const verifyCode = useCallback((challenge, code, stay) => take(() => api.verify(challenge, code, { stay })), [take]);
 
   /**
    * First-run setup: company details + owner login.
@@ -552,41 +591,52 @@ export function StoreProvider({ children }) {
   );
 
 
+  /** Only for the first set-up: every other sign-in is noted by the server. */
   const startSession = useCallback((who) => {
+    touch();
     writeSession(who.id);
     setSessionId(who.id);
-    const next = structuredClone(stateRef.current);
-    const me = next.users.find((u) => u.id === who.id);
-    me.lastLogin = new Date().toISOString();
-    next.audit.unshift({ id: uid('L'), at: me.lastLogin, user: who.name, action: 'Signed in', ref: who.username, detail: '' });
-    stateRef.current = next;
-    setState(next);
   }, []);
 
-  /** Signs in with the answer of the server to a link from an e-mail. */
-  const enterSession = useCallback(
-    (res) => {
-      tokenStore.set(res.token);
-      adoptServerState(res.state, res.rev);
-      startSession(res.user);
-    },
-    [adoptServerState, startSession]
-  );
-
-  const logout = useCallback(() => {
-    if (modeRef.current === 'server') flush();
+  /** `everywhere`: all phones and computers of this login. `idle`: after 30 minutes without use. */
+  const logout = useCallback(async ({ everywhere = false, idle = false } = {}) => {
+    if (modeRef.current === 'server') {
+      await Promise.race([flush(), new Promise((ok) => setTimeout(ok, 8000))]);
+      const bye = api.logout({ everywhere });
+      if (everywhere) await bye;
+      else bye.catch(() => {});
+    }
+    answer(false);
+    dropCache(); // the next person on this phone starts without this book
     writeSession('');
     setSessionId('');
-    try {
-      localStorage.removeItem(SERVER_CACHE_KEY); // the next person on this phone starts without this book
-    } catch {}
     if (modeRef.current === 'server') {
       tokenStore.set('');
       syncedRef.current = null;
     }
-  }, [flush]);
+    if (idle) toast('Signed out after 30 minutes without use', 'neg');
+  }, [answer, flush, toast]);
 
-  const act = useCallback(
+  // Owner, admin and CA: signed out after 30 minutes without a touch, in every open tab.
+  const strong = !!user && STRONG_ROLES.includes(user.role) && mode === 'server';
+  useEffect(() => {
+    if (mode !== 'server' || !user) return;
+    let last = 0;
+    const seen = () => {
+      if (Date.now() - last < 5000) return;
+      last = Date.now();
+      touch();
+    };
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchmove'];
+    events.forEach((e) => window.addEventListener(e, seen, { passive: true }));
+    const id = strong && setInterval(() => Date.now() - lastTouch() > IDLE_MS && logout({ idle: true }), 20_000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, seen));
+      clearInterval(id);
+    };
+  }, [mode, user, strong, logout]);
+
+  const actNow = useCallback(
     (mutate, audit, okMessage, { undo: canUndo } = {}) => {
       const before = stateRef.current;
       const error = update(mutate, audit);
@@ -608,6 +658,35 @@ export function StoreProvider({ children }) {
       return true;
     },
     [update, toast, sessionId]
+  );
+  /**
+   * Saves a change. Without `ask` at once → true / false.
+   * `ask: { title, text, lines, yes, word, backup, … }`: tried on a copy first (a mistake is said before any popup), then the
+   * popup says what will happen to the money, and only "Yes" saves → a promise of true / false.
+   */
+  const act = useCallback(
+    (mutate, audit, okMessage, { ask, ...more } = {}) => {
+      if (!ask) return actNow(mutate, audit, okMessage, more);
+      const now = stateRef.current;
+      const trial = structuredClone(now);
+      try {
+        mutate(trial);
+      } catch (e) {
+        toast(e.message || 'Could not save', 'neg');
+        return Promise.resolve(false);
+      }
+      const me = now.users.find((u) => u.id === sessionId);
+      let effect;
+      if (seesPast(me) && ask.effect !== false)
+        try {
+          effect = effects(now, trial, engine);
+        } catch {
+          // the popup works without the figures
+        }
+      const a = typeof audit === 'function' ? audit() : audit;
+      return confirm({ title: `${a?.action || 'Save'}?`, lines: [a?.ref, a?.detail].filter(Boolean), ...ask, effect, run: () => actNow(mutate, audit, okMessage, more) });
+    },
+    [actNow, confirm, engine, sessionId, toast]
   );
 
   /** Replaces all data from a backup file (owner only). */
@@ -661,6 +740,9 @@ export function StoreProvider({ children }) {
     user,
     update,
     act,
+    confirm,
+    asking,
+    answer,
     month,
     setMonth,
     taxView,
@@ -668,7 +750,7 @@ export function StoreProvider({ children }) {
     taxOk: useCallback((rec) => taxView === 'all' || (taxView === 'tax' ? rec.tax !== 'bos' : rec.tax === 'bos'), [taxView]),
     login,
     startSession,
-    enterSession,
+    take,
     logout,
     toast,
     toasts,

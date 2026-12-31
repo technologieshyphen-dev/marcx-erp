@@ -588,7 +588,7 @@ export function DocsPanel({ pb, unit, compact }) {
                 size="sm"
                 variant="ghost"
                 onClick={() =>
-                  act((s) => setBillStatus(s, { units: units.filter((u) => c.billStatusOf(u) === 'pending').map((u) => u.id), status: 'none' }), { action: 'Marked: seller has no bill', ref: pb }, 'Marked “no bill”')
+                  act((s) => setBillStatus(s, { units: units.filter((u) => c.billStatusOf(u) === 'pending').map((u) => u.id), status: 'none' }), { action: 'Marked: seller has no bill', ref: pb }, 'Marked “no bill”', { ask: { title: 'The seller has no bill?', text: 'These items are marked “no bill”. You can still add a bill later.', yes: 'Yes, mark it' } })
                 }
               >
                 Seller has no bill

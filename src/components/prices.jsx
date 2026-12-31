@@ -3,19 +3,15 @@ import { ExternalLinkIcon, FileSpreadsheetIcon, HistoryIcon, LinkIcon, RefreshCw
 import { useEffect, useRef, useState } from 'react';
 import { CATEGORIES, categoryOf } from '../lib/catalog.js';
 import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
-import { BUY_FIELDS, PRICE_FIELDS, PRICE_LABELS, addPricedItem, priceDays, rangeText, setActive, setPrice } from '../lib/prices.js';
+import { PRICE_FIELDS, PRICE_LABELS, addPricedItem, priceDays, rangeText, setActive, setPrice } from '../lib/prices.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 import { SkuField, skuState } from './sku.jsx';
 import { Button, Callout, Card, Field, Hint, Input, Segmented, Select, Sheet, Toggle, cx } from './ui.jsx';
 
 export const APPLE = ['iPhone', 'iPad', 'MacBook', 'Watch'];
-/** The buying rate. */
-export const rateText = (r) => rangeText(r?.min, r?.max);
-
-/** Retail and wholesale beside each other, from – up to. The buying rate is only for the purchase bill, so it stays closed. */
+/** Retail and wholesale beside each other, from – up to. The retail price is also what we pay when we buy. */
 function PriceFields({ f, set, first }) {
-  const [buy, setBuy] = useState(BUY_FIELDS.some((k) => +f[k] > 0));
   // One price: min and max are the same number. Typing in one box fills the other too, until that one is typed by hand.
   const typed = useRef(new Set());
   const type = (k, v) => {
@@ -28,7 +24,7 @@ function PriceFields({ f, set, first }) {
       <Input type="number" inputMode="decimal" min="0" autoFocus={focus} aria-label={`${PRICE_LABELS[k]} ₹`} value={f[k]} onChange={(e) => type(k, e.target.value)} className="!text-[16px]" />
     </Field>
   );
-  const wrong = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale'], ['min', 'max']].filter(([a, b]) => +f[a] > 0 && +f[b] > 0 && +f[a] > +f[b]);
+  const wrong = [['retailMin', 'retail'], ['wholesaleMin', 'wholesale']].filter(([a, b]) => +f[a] > 0 && +f[b] > 0 && +f[a] > +f[b]);
   return (
     <>
       <div className="grid gap-3">
@@ -42,19 +38,8 @@ function PriceFields({ f, set, first }) {
           </fieldset>
         ))}
       </div>
-      <Hint>One price only? Type it once, min and max get the same number.</Hint>
+      <Hint>One price only? Type it once, min and max get the same number. The retail price is also the “Purchase price” that staff see.</Hint>
       {wrong.length > 0 && <Callout tone="warn">{wrong.map(([a, b]) => `${PRICE_LABELS[a]} is more than ${PRICE_LABELS[b]}`).join('. ')}.</Callout>}
-      {buy ? (
-        <div className="grid grid-cols-2 gap-3">
-          {box('min', 'Buying rate from ₹')}
-          {box('max', 'Buying rate up to ₹')}
-          <Hint className="col-span-2">Only for the purchase bill: more than “up to” is marked as “Bought for more”.</Hint>
-        </div>
-      ) : (
-        <button type="button" onClick={() => setBuy(true)} className="min-h-10 justify-self-start text-[13px] font-semibold text-brand">
-          + Buying rate for the purchase bill
-        </button>
-      )}
     </>
   );
 }
@@ -66,24 +51,23 @@ export function PriceForm({ row, onClose, onNext }) {
   const [f, setF] = useState(() => ({ ...Object.fromEntries(PRICE_FIELDS.map((k) => [k, row[k] ? String(row[k]) : ''])), note: rec?.notes || '', active: !row.item.off }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const [past, setPast] = useState(false);
-  const save = (next) => {
+  const save = async (next) => {
     const t = Object.fromEntries(PRICE_FIELDS.map((k) => [k, f[k]]));
     const words = PRICE_FIELDS.filter((k) => (+f[k] || 0) !== (row[k] || 0)).map((k) => `${PRICE_LABELS[k]} ${row[k] ? inr(row[k]) : 'none'} → ${+f[k] ? inr(+f[k]) : 'none'}`);
     if (f.active === !!row.item.off) words.push(f.active ? 'active again' : 'not active any more');
     const priced = rec || PRICE_FIELDS.some((k) => +f[k] > 0);
-    const ok = act(
+    const ok = await act(
       (s) => {
         if (f.active === !!row.item.off) setActive(s, { item: row.id, active: f.active });
         else if (!priced) throw new Error('Enter at least one price');
         if (priced) setPrice(s, { item: row.id, ...t, note: f.note }, user.name);
       },
       { action: 'Changed a price', ref: row.item.sku, detail: words.join(' · '), prices: true },
-      `${row.item.sku} saved`
+      `${row.item.sku} saved`, { ask: { title: `Change the price of ${row.item.sku}?`, lines: words, effect: false, money: false, yes: 'Yes, change the price' } }
     );
     if (ok) (next ? onNext : onClose)();
   };
   const days = priceDays(rec);
-  const bought = days.some((d) => d.max > 0);
   return (
     <Sheet
       open
@@ -123,7 +107,7 @@ export function PriceForm({ row, onClose, onNext }) {
                 <table className="w-full min-w-[420px] text-[12.5px]">
                   <thead>
                     <tr className="bg-surface2 text-left text-muted">
-                      {['Date', 'Retail', 'Wholesale', ...(bought ? ['Buying rate'] : []), 'By'].map((h) => (
+                      {['Date', 'Retail', 'Wholesale', 'By'].map((h) => (
                         <th key={h} className="px-2.5 py-2 font-semibold">
                           {h}
                         </th>
@@ -136,7 +120,6 @@ export function PriceForm({ row, onClose, onNext }) {
                         <td className="whitespace-nowrap px-2.5 py-2">{fmtDate(d.from)}</td>
                         <td className="num whitespace-nowrap px-2.5 py-2">{rangeText(d.retailMin, d.retail) || '—'}</td>
                         <td className="num whitespace-nowrap px-2.5 py-2">{rangeText(d.wholesaleMin, d.wholesale) || '—'}</td>
-                        {bought && <td className="num whitespace-nowrap px-2.5 py-2">{rateText(d) || '—'}</td>}
                         <td className="px-2.5 py-2">{d.by}</td>
                       </tr>
                     ))}
@@ -167,17 +150,17 @@ export function NewItemForm({ start = '', onClose, onDone }) {
   const [f, setF] = useState(() => ({ cat: 'AC', brand: '', sku: '', ...Object.fromEntries(PRICE_FIELDS.map((k) => [k, ''])), ...fromText(S, start) }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const { sku, twin, ok: skuOk } = skuState(S, f);
-  const save = () => {
+  const save = async () => {
     let made = null;
     // on a bill it is used at once, so there is no "Undo" that would take it out of the bill again
-    const ok = act(
+    const ok = await act(
       (s) => {
         const id = addPricedItem(s, { ...f, sku }, user.name);
         made = { ...s.items.find((i) => i.id === id) };
       },
       { action: owner ? 'Added an item with prices' : 'Added a SKU', ref: sku, detail: `${f.brand} ${f.model}`, prices: owner },
       onDone ? `${sku} is added` : `${sku} is in the price list, in Items and on the purchase bill`,
-      onDone ? { undo: false } : {}
+      { ask: { title: `Add ${sku}?`, lines: [`${f.brand} ${f.model}`.trim()], text: 'It is added to the items and to the price list.', effect: false, money: false, yes: 'Yes, add it' }, ...(onDone ? { undo: false } : {}) }
     );
     if (ok) onDone ? onDone(made) : onClose();
   };
@@ -220,7 +203,7 @@ export function NewItemForm({ start = '', onClose, onDone }) {
             Use {twin.sku} · {twin.brand} {twin.model}
           </Button>
         )}
-        {owner ? <PriceFields f={f} set={set} /> : <Hint>Hawas puts the prices on the Prices page.</Hint>}
+        {owner ? <PriceFields f={f} set={set} /> : <Hint>The owner puts the prices on the Prices page.</Hint>}
       </div>
     </Sheet>
   );
@@ -359,16 +342,16 @@ export function PriceSheetCard() {
   );
 }
 
-/** Purchase bill: today's buying rate beside the agreed price. */
+/** Purchase bill: today's purchase price beside the agreed price. */
 export function BuyRate({ range, price }) {
-  if (!range) return <Hint>No buying rate in the price list.</Hint>;
+  if (!range) return <Hint>No price in the list.</Hint>;
   const over = price > range.max;
   const under = price > 0 && price < range.min;
   return (
     <p className={cx('rounded-xl px-3 py-2 text-[12.5px] ring-1', over ? 'bg-neg-soft text-neg ring-neg/30' : under ? 'bg-warn-soft text-warn ring-warn/30' : 'bg-ok-soft text-ok ring-ok/25')}>
-      Today’s buying rate <b>{rateText(range)}</b>
-      {over && <b> · {inr(price - range.max)} more. “Bought for more”: write the reason, Hawas or Rifan approves</b>}
-      {under && <b> · below the rate, check the item</b>}
+      Purchase price today <b>{rangeText(range.min, range.max)}</b>
+      {over && <b> · {inr(price - range.max)} more. The owner sees it under “Bought for more”: write why</b>}
+      {under && <b> · below it, check the item</b>}
     </p>
   );
 }

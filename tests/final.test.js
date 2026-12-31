@@ -630,6 +630,7 @@ test('start real business: checked backup, trial files archived, numbers from 00
   await api.call('POST', '/admin/import', { format: 'MARCX_ERP_BACKUP', version: 1, data: { ...old.state, users: (await storage.read('users')) } }, token);
   assert.ok((await data(token)).state.settings.startedOn, 'the book remembers that it was started');
   assert.equal((await start(token)).status, 409);
-  const h = (await api.call('GET', '/health')).body;
+  const h = (await api.call('GET', '/health', undefined, token)).body;
   assert.equal(typeof h.backup, 'object');
+  assert.ok(!('folder' in (await api.call('GET', '/health')).body), 'nothing about the Drive for somebody who is not signed in');
 });

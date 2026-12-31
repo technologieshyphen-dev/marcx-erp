@@ -59,7 +59,7 @@ export function OldBalanceSheet({ contact, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={left < -0.5} onClick={() => act((s) => setOpeningLines(s, { contact, lines: rows }), { action: 'Split an old balance', ref: k.name, detail: rows.filter((r) => r.what).map((r) => `${r.what} ${inr(+r.amount)}`).join(' · ') }, 'Saved. The total is the same') && onClose()}>
+          <Button disabled={left < -0.5} onClick={async () => await act((s) => setOpeningLines(s, { contact, lines: rows }), { action: 'Split an old balance', ref: k.name, detail: rows.filter((r) => r.what).map((r) => `${r.what} ${inr(+r.amount)}`).join(' · ') }, 'Saved. The total is the same', { ask: { title: 'Save these old balances?', lines: rows.filter((r) => r.what).map((r) => [r.what, inr(+r.amount || 0)]), yes: 'Yes, save' } }) && onClose()}>
             Save
           </Button>
         </>

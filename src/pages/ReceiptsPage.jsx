@@ -21,6 +21,7 @@ import { fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
 import { downloadCsv, useOpenParams } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
+import { ByFilter } from '../components/entry.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { useOpenRef } from '../lib/openref.js';
 function LedgerDialog({ id, onClose }) {
@@ -159,8 +160,9 @@ export function ReceiptsPage() {
     }))
     .filter((e) => e.rows.length)
     .sort((e, t) => t.balance - e.balance);
+  let [by, setBy] = useState('');
   let u = (S.receipts || [])
-    .slice()
+    .filter((e) => !by || t.enteredBy(e) === by)
     .sort((e, t) => t.date.localeCompare(e.date))
     .slice(0, 200);
   let d = (e) => l.reduce((t, n) => t + n[e], 0);
@@ -273,7 +275,7 @@ export function ReceiptsPage() {
           foot={['Total', '', inr(d('hold')), inr(d('advance')), inr(d('balance')), '']}
         />
       </Card>
-      <Card title="Recent receipts">
+      <Card title="Recent receipts" actions={<ByFilter rows={S.receipts || []} value={by} onChange={setBy} />}>
         <DataTable
           dense
           rows={u}
@@ -321,6 +323,7 @@ export function ReceiptsPage() {
               mobile: 'sub',
               render: (e) => (e.status === 'cancelled' ? <Badge tone="muted">Cancelled</Badge> : <span className="text-[12.5px]">{S.pay.filter((p) => p.rcpt === e.id && p.status !== 'cancelled').map((p) => t.paidFor(p)).join(' + ')}</span>),
             },
+            { key: 'by', label: 'Entered by', render: (e) => <span className="text-muted">{t.enteredBy(e) || '—'}</span> },
             {
               key: 'a',
               label: 'Amount',

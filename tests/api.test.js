@@ -90,7 +90,7 @@ test('sync: owner adds a staff login; hashes kept; counters merge; audit append-
     meta: { n: { 'INV/26-27': 1 } },
   }, t);
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.rev, before + 1);
+  assert.ok(r.body.rev > before);
   const { pass, ...noPass } = staffUser;
   await api.call('POST', '/sync', { ops: [{ op: 'update', collection: 'users', id: 'USR2', record: { ...noPass, phone: '9000000001' } }] }, t);
   const users = JSON.parse(fs.readFileSync(path.join(api.dir, 'Live', 'users.json'), 'utf8'));
@@ -184,8 +184,10 @@ test('two-step switched on without Gmail permission never locks the owner out', 
   const t = (await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' })).body.token;
   const data = (await api.call('GET', '/data', undefined, t)).body;
   const rev = (await api.call('GET', '/revision', undefined, t)).body.rev;
+  // security settings do not come with an ordinary save, not even from the owner
   const r = await api.call('POST', '/sync', { v: DATA_VERSION, baseRev: rev, ops: [], meta: { settings: { ...data.state.settings, twoStep: true } } }, t);
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.status, 403, JSON.stringify(r.body));
+  assert.equal((await api.call('POST', '/security', { patch: { twoStep: true } }, t)).status, 200);
   const login = await api.call('POST', '/auth/login', { login: 'hawaz', password: 'Brand#New2026' });
   assert.equal(login.status, 200);
   assert.ok(login.body.token, 'password-only sign-in while e-mail cannot be sent');

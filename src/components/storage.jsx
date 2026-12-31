@@ -24,7 +24,7 @@ const FOLDERS = [
 ];
 
 export function StorageCard() {
-  const { S, c, toast, loadSystem, mode, health } = useStore();
+  const { S, c, toast, loadSystem, mode, health, confirm } = useStore();
   const [st, setSt] = useState(null);
   const [list, setList] = useState(null);
   const [busy, setBusy] = useState('');
@@ -119,7 +119,7 @@ export function StorageCard() {
                   </div>
                 </div>
                 {st.level === 'yellow' && <Callout tone="warn" title="More than 80% full">Plan some cleaning on this Google account (old mails, photos).</Callout>}
-                {st.level === 'red' && <Callout tone="neg" title="More than 95% full">Hawas and Rifan are told by e-mail. At 98% the app stops taking new files.{tell}</Callout>}
+                {st.level === 'red' && <Callout tone="neg" title="More than 95% full">The owner and the admins are told by e-mail. At 98% the app stops taking new files.{tell}</Callout>}
                 {st.level === 'stop' && <Callout tone="neg" title="98% full: new files are stopped">The books are still being saved. Free some space on the Google account.{tell}</Callout>}
                 <Hint>The app never buys storage. It only tells you.</Hint>
               </div>
@@ -147,7 +147,7 @@ export function StorageCard() {
                         : `All in their month folders.${st.arrange.missing ? ` ${st.arrange.missing} file(s) are no longer in Drive.` : ''}`}
                   </span>
                 </span>
-                <Button size="sm" variant="secondary" icon={FolderIcon} disabled={!!busy} onClick={arrange}>
+                <Button size="sm" variant="secondary" icon={FolderIcon} disabled={!!busy} onClick={() => confirm({ title: 'Put the older files into their month folders?', text: 'Files are only moved inside the company’s Google Drive. Nothing is deleted.', money: false, yes: 'Yes, move them', run: async () => void arrange() })}>
                   {busy === 'arrange' ? 'Working…' : st.arrange.left ? 'Do it now' : 'Check again'}
                 </Button>
               </div>
@@ -189,7 +189,7 @@ export function StorageCard() {
               empty={list ? 'No backup yet — press “Back up now”' : 'Loading…'}
               columns={[
                 { key: 'p', label: 'Backup', mobile: 'title', render: (b) => <b>{b.kind === 'monthly' ? periodName(b.period) : b.period}</b> },
-                { key: 'k', label: 'Kind', mobile: 'sub', render: (b) => ({ monthly: 'Month', start: 'Before the real start' })[b.kind] || 'Daily' },
+                { key: 'k', label: 'Kind', mobile: 'sub', render: (b) => (b.kind === 'before' ? `Before “${b.why}”` : { monthly: 'Month', start: 'Before the real start', golive: 'Before “Live”' }[b.kind] || 'Daily') },
                 { key: 'at', label: 'Made', mobile: 'sub', render: (b) => fmtDateTime(b.at) },
                 { key: 's', label: 'Size', num: true, mobile: 'amount', render: (b) => (b.ok ? size(b.size) : '') },
                 {

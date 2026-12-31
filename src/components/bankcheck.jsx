@@ -37,14 +37,14 @@ function AddSheet({ line, kind, acct, onClose }) {
   const [f, setF] = useState({ cat: kind === 'charge' ? 'Office' : 'Other', desc: kind === 'charge' ? 'Bank charges' : line.text.slice(0, 60) });
   const utr = utrsIn(line.text)[0] || '';
   const opts = line.out ? [['expense', 'Expense'], ['move', 'Cash taken out'], ['seller', 'Seller']] : [['receipt', 'Dealer paid'], ['income', 'Other income'], ['move', 'Cash put in']];
-  const save = () => {
+  const save = async () => {
     if (what === 'expense') {
-      if (act((s) => addExpense(s, { date: line.date, cat: f.cat, desc: f.desc, amount: line.out, acct, mode: 'Bank', remarks: `From the bank statement: ${line.text.slice(0, 80)}`, byAdmin: isAdmin(user) }), { action: 'Added expense', detail: `${f.cat} ${inr(line.out)} · bank check` }, 'Expense saved', { undo: true })) onClose();
+      if (await act((s) => addExpense(s, { date: line.date, cat: f.cat, desc: f.desc, amount: line.out, acct, mode: 'Bank', remarks: `From the bank statement: ${line.text.slice(0, 80)}`, byAdmin: isAdmin(user) }), { action: 'Added expense', detail: `${f.cat} ${inr(line.out)} · bank check` }, 'Expense saved', { ask: { title: 'Save this expense?', lines: [[f.cat, inr(line.out), true], ['Date', fmtDate(line.date)]], yes: 'Yes, save' }, undo: true })) onClose();
     } else if (what === 'move') {
       const [from, to] = line.out ? [acct, cash.id] : [cash.id, acct];
-      if (act((s) => addTransfer(s, { from, to, amount: line.inn || line.out, date: line.date, ref: utr, note: '' }, user), { action: 'Moved money', detail: `${inr(line.inn || line.out)} · bank check` }, 'Money moved', { undo: true })) onClose();
+      if (await act((s) => addTransfer(s, { from, to, amount: line.inn || line.out, date: line.date, ref: utr, note: '' }, user), { action: 'Moved money', detail: `${inr(line.inn || line.out)} · bank check` }, 'Money moved', { ask: { title: 'Note this move of money?', lines: [['Amount', inr(line.inn || line.out), true], ['Date', fmtDate(line.date)]], yes: 'Yes, note it' }, undo: true })) onClose();
     } else if (what === 'income') {
-      if (act((s) => addIncome(s, { ...inc, amount: line.inn, date: line.date, acct, mode: 'Bank', ref: utr }, user), { action: 'Added other income', ref: inc.cat, detail: `${rupees(line.inn)} · bank check` }, 'Other income saved', { undo: true })) onClose();
+      if (await act((s) => addIncome(s, { ...inc, amount: line.inn, date: line.date, acct, mode: 'Bank', ref: utr }, user), { action: 'Added other income', ref: inc.cat, detail: `${rupees(line.inn)} · bank check` }, 'Other income saved', { ask: { title: 'Save this income?', lines: [[inc.cat, inr(line.inn), true], ['Date', fmtDate(line.date)]], yes: 'Yes, save' }, undo: true })) onClose();
     } else if (what === 'receipt') {
       nav('/receipts', { state: { receipt: { amount: line.inn, date: line.date, utr, acct } } });
     } else nav('/payments');
@@ -113,7 +113,7 @@ export function LabelSheet({ entry, how = '', why = '', onClose }) {
   const [to, setTo] = useState(how);
   const [reason, setReason] = useState(why);
   const [kind, id] = entry.k || [];
-  const save = () => change('moveEntry', { kind, id, acct: accountForMode(S, to)?.id, mode: to, reason }, { ref: entry.ref || entry.desc, summary: `${entry.acct} → ${to} · ${inr(entry.inn || entry.out)}`, okMessage: `Now it says ${to}` }) && onClose();
+  const save = async () => await change('moveEntry', { kind, id, acct: accountForMode(S, to)?.id, mode: to, reason }, { ref: entry.ref || entry.desc, summary: `${entry.acct} → ${to} · ${inr(entry.inn || entry.out)}`, okMessage: `Now it says ${to}` }) && onClose();
   return (
     <Sheet
       open

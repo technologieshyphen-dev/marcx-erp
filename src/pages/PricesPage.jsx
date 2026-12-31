@@ -1,14 +1,15 @@
 import { CheckIcon, DownloadIcon, FileSpreadsheetIcon, PencilIcon, PlusIcon, UploadIcon, UsersIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { NewItemForm, PriceForm, PriceSheetCard, rateText } from '../components/prices.jsx';
+import { NewItemForm, PriceForm, PriceSheetCard } from '../components/prices.jsx';
 import { Badge, Button, Callout, Card, DataTable, Empty, Hint, Input, Modal, PageHeader, SearchInput, Select, Sheet, Stat, Tabs } from '../components/ui.jsx';
-import { isAdmin, priceShown, seesRetail, seesWholesale, teamsOf } from '../lib/access.js';
+import { isAdmin, ownWorkOnly, priceShown, seesRetail, seesWholesale, teamsOf } from '../lib/access.js';
 import { saveTeams } from '../lib/actions.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { PRICE_LABELS, SELL_FIELDS, applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, rangeText, readPriceTable } from '../lib/prices.js';
 import { brandList } from '../lib/sku.js';
+import { wordsIn } from '../lib/stocklist.js';
 import { downloadXlsx, readTable } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useOpenRef } from '../lib/openref.js';
@@ -26,7 +27,7 @@ function TeamsSheet({ onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => saveTeams(s, teams), { action: 'Changed teams', detail: teams.map((t) => t.name).join(', ') }, 'Teams saved') && onClose()}>Save teams</Button>
+          <Button onClick={async () => await act((s) => saveTeams(s, teams), { action: 'Changed teams', detail: teams.map((t) => t.name).join(', ') }, 'Teams saved', { ask: { title: 'Save the teams?', lines: teams.map((t) => t.name), effect: false, money: false, yes: 'Yes, save' } }) && onClose()}>Save teams</Button>
         </>
       }
     >
@@ -75,7 +76,7 @@ function ImportPreview({ file, plan, onClose, onSave }) {
       <div className="grid gap-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="New SKUs" value={added.length} tone="ok" onClick={() => setTab('added')} />
-          <Stat label="Prices to change" value={changed.length} onClick={() => setTab('changed')} />
+          <Stat label="Price changes" value={changed.length} onClick={() => setTab('changed')} />
           <Stat label="Mistakes" value={errors.length} tone={errors.length ? 'neg' : 'muted'} valueTone={errors.length ? 'text-neg' : ''} onClick={() => setTab('errors')} />
           <Stat label="Already the same" value={same} tone="muted" />
         </div>
@@ -140,7 +141,53 @@ function PhonePrices({ r, retail, whole }) {
   );
 }
 
+/** Staff: what we pay somebody we buy from. The retail price of the list, by category, only for reading. */
+function PurchasePrices() {
+  const { S } = useStore();
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('');
+  const rows = useMemo(() => priceRows(S).filter((r) => !r.item.off), [S]);
+  const list = rows.filter((r) => (!cat || r.item.cat === cat) && wordsIn(q, [r.item.sku, ...(r.item.codes || []), r.item.brand, r.item.model].join(' ')));
+  const groups = CATEGORIES.map((k) => [k, list.filter((r) => r.item.cat === k.key)]).filter(([, l]) => l.length);
+  const here = CATEGORIES.filter((k) => rows.some((r) => r.item.cat === k.key));
+  return (
+    <>
+      <PageHeader title="Purchase price" ml="Vaangunna vila" sub="What we pay a customer when we buy from them. The owner changes the prices" />
+      <Card>
+        <div className="flex flex-col gap-3">
+          <SearchInput value={q} onChange={setQ} placeholder="Model or SKU, e.g. Daikin 1.5" className="[&_input]:h-12 [&_input]:text-[15px]" />
+          <Tabs value={cat} onChange={setCat} items={[['', 'All'], ...here.map((k) => [k.key, k.label])]} />
+        </div>
+      </Card>
+      {groups.map(([k, l]) => (
+        <Card key={k.key} title={k.label}>
+          <ul className="divide-y divide-line">
+            {l.map((r) => (
+              <li key={r.id} className="flex min-h-[60px] items-center gap-3 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <b className="block text-[14.5px] leading-snug">{r.item.brand} {r.item.model}</b>
+                  <span className="block break-words font-mono text-[12.5px] text-muted">{r.item.sku}</span>
+                  {S.inStock?.[r.id] && <Badge tone="ok" className="mt-1">In stock</Badge>}
+                </span>
+                <span className="shrink-0 text-right">
+                  <b className="num block text-[15px]">{rangeText(r.retailMin, r.retail) || <span className="text-[13px] font-semibold text-muted">No price yet</span>}</b>
+                  {r.retail > 0 && <span className="block text-[12px] text-muted">{r.rec.from === TODAY ? 'updated today' : `updated ${fmtDate(r.rec.from)}`}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ))}
+      {!groups.length && <Empty text={q ? `“${q}” is not in the list` : 'No price in the list yet'} />}
+    </>
+  );
+}
+
 export function PricesPage() {
+  const { user } = useStore();
+  return ownWorkOnly(user) ? <PurchasePrices /> : <PriceList />;
+}
+function PriceList() {
   const openRef = useOpenRef();
   const { S, c, act, user, toast } = useStore();
   const owner = user.role === 'owner';
@@ -160,7 +207,6 @@ export function PricesPage() {
   const all = every.filter((r) => !r.item.off);
   const idle = every.filter((r) => r.item.off);
   const none = all.filter((r) => !(retail ? r.retail : r.wholesale));
-  const bought = every.some((r) => r.max > 0); // no buying rate anywhere: no column for it
   const today = all.filter(pricedToday);
   const over = useMemo(() => (admin ? c.purchases().filter((p) => p.range?.over?.length) : []), [c, admin]);
   const list = (tab === 'none' ? none : tab === 'today' ? today : tab === 'off' && owner ? idle : all).filter((r) => (!cat || r.item.cat === cat) && textMatch(q, [r.item.sku, ...(r.item.codes || []), r.item.brand, r.item.model, r.rec?.notes]));
@@ -187,10 +233,10 @@ export function PricesPage() {
       toast(e.message, 'neg');
     }
   };
-  const confirm = () => {
+  const confirm = async () => {
     let out;
     const { plan, rows, file } = res;
-    const ok = act((s) => (out = applyImport(s, checkImport(s, rows), user.name)), { action: 'Prices from Excel', ref: file, detail: `${plan.changed.length} changed, ${plan.added.length} new${plan.errors.length ? `, ${plan.errors.length} left out` : ''}`, prices: true }, 'Prices saved');
+    const ok = await act((s) => (out = applyImport(s, checkImport(s, rows), user.name)), { action: 'Prices from Excel', ref: file, detail: `${plan.changed.length} changed, ${plan.added.length} new${plan.errors.length ? `, ${plan.errors.length} left out` : ''}`, prices: true }, 'Prices saved', { ask: { title: 'Save these prices?', lines: [['New SKUs', String(plan.added.length), true], ['Price changes', String(plan.changed.length), true], plan.errors.length > 0 && ['Left out, with a mistake', String(plan.errors.length)]], effect: false, money: false, backup: 'Prices from Excel', yes: 'Yes, confirm the import' } });
     if (ok && out) setRes(null);
   };
   return (
@@ -198,7 +244,7 @@ export function PricesPage() {
       <PageHeader
         title="Prices"
         ml="Vila"
-        sub={owner ? 'Every item with today’s prices. Search, tap the item, change, save.' : `Today’s prices, set by Hawas.${bought ? ' Buy inside the buying rate; more needs an approval.' : ''}`}
+        sub={owner ? 'Every item with today’s prices. Search, tap the item, change, save.' : 'Today’s prices, set by the owner. The retail price is also what we pay when we buy.'}
         actions={
           owner && (
             <>
@@ -238,7 +284,7 @@ export function PricesPage() {
             exportName="bought-for-more"
             rows={over}
             onRow={(p) => openRef(p.id)}
-            empty="Nothing was bought for more than the buying rate"
+            empty="Nothing was bought for more than the purchase price"
             columns={[
               { key: 'id', label: 'Bill', mobile: 'sub', render: (p) => <b className="text-brand">{p.id}</b> },
               { key: 'date', label: 'Date', render: (p) => fmtDate(p.date) },
@@ -266,13 +312,12 @@ export function PricesPage() {
               <DataTable
                 rows={list.slice(0, 400)}
                 onRow={owner ? open : undefined}
-                hide={[...(whole ? [] : ['wholesaleMin', 'wholesale']), ...(retail ? [] : ['retailMin', 'retail']), !bought && 'b'].filter(Boolean)}
+                hide={[...(whole ? [] : ['wholesaleMin', 'wholesale']), ...(retail ? [] : ['retailMin', 'retail'])]}
                 columns={[
                   { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px]">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
                   { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
                   ...SELL_FIELDS.map((k) => ({ key: k, label: PRICE_LABELS[k], num: true, mobile: 'none', className: k === 'wholesaleMin' && retail ? 'border-l border-line' : '', render: (r) => (r[k] ? <b className={k.endsWith('Min') ? 'font-medium' : ''}>{inr(r[k])}</b> : '—') })),
                   { key: 'p', label: '', mobile: 'sub', className: 'md:hidden', render: (r) => <PhonePrices r={r} retail={retail} whole={whole} /> },
-                  { key: 'b', label: 'Buying rate', num: true, render: (r) => (rateText(r) ? <span className="whitespace-nowrap">{rateText(r)}</span> : '—') },
                   { key: 'u', label: 'Updated', render: (r) => (r.rec ? <span className="whitespace-nowrap text-[12px] text-muted">{r.rec.from === TODAY ? <b className="text-ok">today</b> : fmtDate(r.rec.from)} · {r.rec.by}</span> : <span className="text-[12px] text-muted">never</span>) },
                   ...(owner ? [{ key: 'e', label: '', render: (r) => <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10" icon={PencilIcon} aria-label={`Change the prices of ${r.item.sku}`} onClick={() => open(r)} /> }] : []),
                 ]}

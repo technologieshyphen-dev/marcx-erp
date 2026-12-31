@@ -337,7 +337,7 @@ const loanRecord = (S, m) =>
 
 /** Enters the sheet from `start` on. → { added: {…}, problems: [text] } */
 export function applyMaster(e, model, { start = e.settings.openingDate, acct = '', skip = [] } = {}, user) {
-  if (!['owner', 'admin'].includes(user?.role)) throw new Error('Only Hawas or Rifan can bring in the sheet');
+  if (!['owner', 'admin'].includes(user?.role)) throw new Error('Only the owner or an admin can bring in the sheet');
   if (skip.length) e.settings.sheetSkip = [...(e.settings.sheetSkip || []).filter((x) => !skip.some((y) => y.key === x.key)), ...skip];
   model = leaveOut(model, e);
   const problems = [];

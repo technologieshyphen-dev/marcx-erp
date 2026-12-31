@@ -47,6 +47,13 @@ export const NAV = [
         icon: LayoutDashboardIcon,
       },
       {
+        to: '/my-transactions',
+        area: 'mymoney',
+        label: 'My transactions',
+        hint: 'Ente idapaadukal',
+        icon: ArrowDownUpIcon,
+      },
+      {
         to: '/today',
         area: 'today',
         label: 'Today',
@@ -328,8 +335,8 @@ export const navFor = (e) => NAV_FLAT.find((t) => (t.to === '/' ? e === '/' : e 
 /** Bottom bar of the phone: three places, the + exactly in the centre, two places and More. The owner can choose other pages (Settings). */
 export const BOTTOM_DEFAULT = ['/', '/purchases', '/stock', '/sales', '/banking'];
 /** What a login gets in the place of a page it cannot open, so that both sides of the + stay equal. */
-const BOTTOM_MORE = ['/attendance', '/today', '/prices', '/contacts', '/receipts', '/bills'];
-const BOTTOM_LABEL = { '/': 'Home', '/attendance': 'Check in', '/stock': 'Stock', '/banking': 'Money', '/today': 'Today', '/receipts': 'Receipts', '/dues': 'Dues', '/investors': 'Investors', '/staff-profit': 'Staff', '/customer-documents': 'Files', '/bills': 'Bills', '/hr': 'Leave' };
+const BOTTOM_MORE = ['/attendance', '/prices', '/today', '/contacts', '/receipts', '/bills'];
+const BOTTOM_LABEL = { '/': 'Home', '/attendance': 'Check in', '/stock': 'Stock', '/banking': 'Money', '/today': 'Today', '/my-transactions': 'My money', '/receipts': 'Receipts', '/dues': 'Dues', '/investors': 'Investors', '/staff-profit': 'Staff', '/customer-documents': 'Files', '/bills': 'Bills', '/hr': 'Leave' };
 export const bottomLabel = (n) => BOTTOM_LABEL[n.to] || n.label.split(' ')[0];
 export const bottomPages = (user, settings) => {
   const open = (to) => NAV_FLAT.find((n) => n.to === to && can(user, n.area));

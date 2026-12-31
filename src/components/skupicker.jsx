@@ -7,8 +7,8 @@ import { Badge, cx } from './ui.jsx';
 
 const MAX = 60;
 
-/** SKU, name, kind, condition and how many are in stock: the same line on every list. */
-export function SkuLine({ sku, name, cat, conds, stock, right, className }) {
+/** SKU, name, kind, condition and how many are in stock: the same line on every list. `mark`: only “In stock”, no number. */
+export function SkuLine({ sku, name, cat, conds, stock, mark, right, className }) {
   return (
     <span className={cx('flex min-w-0 flex-1 items-center gap-3', className)}>
       <span className="min-w-0 flex-1">
@@ -16,7 +16,7 @@ export function SkuLine({ sku, name, cat, conds, stock, right, className }) {
         <span className="block text-[13px] leading-snug text-ink/80">{name}</span>
         <span className="block text-[12px] leading-snug text-muted">{[cat, conds].filter(Boolean).join(' · ')}</span>
       </span>
-      {right ?? <Badge tone={stock > 0 ? 'ok' : 'muted'} className="shrink-0">{stock > 0 ? `${stock} in stock` : 'no stock'}</Badge>}
+      {right ?? (mark ? stock > 0 && <Badge tone="ok" className="shrink-0">In stock</Badge> : <Badge tone={stock > 0 ? 'ok' : 'muted'} className="shrink-0">{stock > 0 ? `${stock} in stock` : 'no stock'}</Badge>)}
     </span>
   );
 }

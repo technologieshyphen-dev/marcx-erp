@@ -69,7 +69,7 @@ test('opening position: money, investors, credit, old balances of dealers and cu
   near(c.money().total, 34000);
   tally(s);
   assert.throws(() => applyOpening(s, { date: START, rows: openingRows(s).filter((r) => r.name !== 'North Traders') }, hawas), /paid already/);
-  assert.throws(() => applyOpening(s, { date: START, rows: [{ type: 'bank', name: 'Blue Bank', amount: 1 }] }, { ...hawas, role: 'ops' }), /Only Hawas or Rifan/);
+  assert.throws(() => applyOpening(s, { date: START, rows: [{ type: 'bank', name: 'Blue Bank', amount: 1 }] }, { ...hawas, role: 'ops' }), /Only the owner or an admin/);
   // staff and office never see what was owed or what is in the accounts
   for (const role of ['staff', 'ops', 'billing']) {
     const seen = redactFor(s, { id: 'x', role });

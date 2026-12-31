@@ -90,7 +90,7 @@ export function TodayList({ compact }) {
               onClick={() => open(p)}
               action={
                 can(user, 'purchases', 'own') && (
-                  <Button size="sm" variant="secondary" icon={PackageCheckIcon} onClick={() => act((s) => receivePurchase(s, p.id), { action: 'Marked goods received', ref: p.id }, 'Goods received')}>
+                  <Button size="sm" variant="secondary" icon={PackageCheckIcon} onClick={() => act((s) => receivePurchase(s, p.id), { action: 'Marked goods received', ref: p.id }, 'Goods received', { ask: { title: `Are the goods of ${c.billNo(p.id)} here?`, text: 'Then they are in stock.', yes: 'Yes, received' } })}>
                     Got it
                   </Button>
                 )

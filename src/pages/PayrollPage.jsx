@@ -4,7 +4,7 @@ import { AccountField, startVia } from '../components/money.jsx';
 import { FileButtons } from '../components/capture.jsx';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { useRemove } from '../components/remove.jsx';
-import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PeriodChip, PeriodTag, Segmented, Select, Sheet, Stat, cx } from '../components/ui.jsx';
+import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PeriodChip, PeriodTag, PromptDialog, Segmented, Select, Sheet, Stat, cx } from '../components/ui.jsx';
 import { useNavigate, useSearchParams } from 'react-router';
 import { EntryDate } from '../components/entry.jsx';
 import { salaryPaid } from '../lib/salary.js';
@@ -79,7 +79,7 @@ function StaffForm({ staff, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={busy} onClick={() => act((s) => saveStaff(s, f), { action: staff ? 'Edited staff / salary' : 'Added staff', ref: f.name, detail: `from ${f.effectiveFrom}: basic ${inr(+f.basic || 0)}, allowance ${inr(+f.allow || 0)}` }, 'Staff saved') && onClose()}>
+          <Button disabled={busy} onClick={async () => await act((s) => saveStaff(s, f), { action: staff ? 'Edited staff / salary' : 'Added staff', ref: f.name, detail: `from ${f.effectiveFrom}: basic ${inr(+f.basic || 0)}, allowance ${inr(+f.allow || 0)}` }, 'Staff saved', { ask: { title: staff ? `Change ${staff.name}?` : `Add ${f.name} to the staff?`, lines: [['Salary', inr((+f.basic || 0) + (+f.allow || 0) + (+f.other || 0)), true], ['From the month', periodName(f.effectiveFrom)]], yes: 'Yes, save' } }) && onClose()}>
             Save staff
           </Button>
         </>
@@ -203,14 +203,14 @@ function AdvanceForm({ onClose, staff }) {
             Cancel
           </Button>
           <Button
-            onClick={() =>
-              act(
+            onClick={async () =>
+              await act(
                 (e) => addAdvance(e, i),
                 {
                   action: 'Gave salary advance',
                   detail: `${c.staffName(i.staff)} ${inr(i.amount)}${i.periodOverride ? ` → ${i.periodOverride}` : ''}`,
                 },
-                'Advance saved'
+                'Advance saved', { ask: { title: `Give ${c.staffName(i.staff)} an advance?`, lines: [['Amount', inr(+i.amount || 0), true], ['Date', fmtDate(i.date)]], text: 'It is taken off the next salary. The profit goes down today.', yes: `Yes, ${inr(+i.amount || 0)} is given` } }
               ) && onClose()
             }
           >
@@ -300,7 +300,7 @@ function AdvanceForm({ onClose, staff }) {
 }
 /** Salary day of one person in one step: the month is closed for them and the rest of the salary is paid. */
 function SalaryPaidSheet({ line, onClose }) {
-  const { S, act, user } = useStore();
+  const { S, act, user, c } = useStore();
   const [f, setF] = useState({ date: TODAY, ...startVia(S, user, 'salary') });
   const rest = Math.max(0, line.net - line.paid);
   return (
@@ -313,7 +313,7 @@ function SalaryPaidSheet({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={() => act((s) => salaryPaid(s, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Salary paid', ref: line.st.name, detail: `${line.p} · ${inr(line.earned)} · paid now ${inr(rest)}` }, `Salary of ${line.st.name} closed for ${periodName(line.p)}`) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => salaryPaid(s, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Salary paid', ref: line.st.name, detail: `${line.p} · ${inr(line.earned)} · paid now ${inr(rest)}` }, `Salary of ${line.st.name} closed for ${periodName(line.p)}`, { ask: { title: rest > 0.5 ? `Pay the salary of ${line.st.name}?` : `Close the month of ${line.st.name}?`, lines: [['Month', periodName(line.p)], ['To pay now', inr(rest), true], rest > 0.5 && ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'After this the month is locked for this person. It cannot be paid twice.', backup: `Salary of ${line.st.name}`, yes: rest > 0.5 ? `Yes, ${inr(rest)} is paid` : 'Yes, close it' } }) && onClose()}>
             {rest > 0.5 ? `Pay ${inr(rest)}` : 'Close the month'}
           </Button>
         </>
@@ -366,7 +366,7 @@ function PaySalaryDialog({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={() => act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.acctOf(f)}` }, 'Salary paid', { undo: true }) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.acctOf(f)}` }, 'Salary paid', { ask: { title: `Pay the salary of ${line.st.name}?`, lines: [['Month', periodName(line.p)], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], backup: `Salary of ${line.st.name}`, yes: `Yes, ${inr(+f.amount || 0)} is paid` }, undo: true }) && onClose()}>
             Pay {inr(+f.amount || 0)}
           </Button>
         </>
@@ -409,7 +409,7 @@ function PayAllSheet({ lines, period, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={() => act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.acctOf(f)}` }, `${list.length} salaries paid`) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={async () => await act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.acctOf(f)}` }, `${list.length} salaries paid`, { ask: { title: `Pay ${list.length} ${list.length === 1 ? 'salary' : 'salaries'}?`, lines: [...list.map((l) => [l.st.name, inr(l.balance)]), ['Together', inr(total), true], ['Paid by', c.acctOf(f)]], text: 'After this the month is locked. It cannot be paid twice.', word: 'PAID', backup: 'Salary paid for all', yes: `Yes, ${inr(total)} is paid` } }) && onClose()}>
             Pay {inr(total)}
           </Button>
         </>
@@ -468,7 +468,7 @@ function SheetRowForm({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((x) => saveSalarySheet(x, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Changed salary sheet', ref: line.st.name, detail: line.p }, 'Saved as draft') && onClose()}>Save draft</Button>
+          <Button onClick={async () => await act((x) => saveSalarySheet(x, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Changed salary sheet', ref: line.st.name, detail: line.p }, 'Saved as draft', { ask: { title: `Change the salary sheet of ${line.st.name}?`, lines: [['Month', periodName(line.p)]], text: 'It stays a draft until it is approved.', yes: 'Yes, save' } }) && onClose()}>Save draft</Button>
         </>
       }
     >
@@ -533,6 +533,7 @@ function MailSlip({ to, slip, ...rest }) {
 function PayslipDialog({ line, onClose }) {
   const { S, c, user, act, toast } = useStore();
   const del = useRemove('salPay');
+  const [undoing, setUndoing] = useState(false);
   const { days, rows, payments } = payslipLines(line, c, S);
   const range = c.pRange(line.p);
   const id = `${line.p}|${line.st.id}`;
@@ -551,9 +552,9 @@ function PayslipDialog({ line, onClose }) {
       badge={<Badge tone={STATE[st][1]}>{STATE[st][0]}</Badge>}
       footer={
         <>
-          {isAdmin(user) && line.state === 'approved' && !line.paid && (
-            <Button variant="ghost" className="mr-auto" icon={LockOpenIcon} onClick={() => act((s) => reopenSalary(s, { period: line.p, staff: line.st.id }, user), { action: 'Opened an approved salary again', ref: line.st.name, detail: line.p }, 'Back to draft') && onClose()}>
-              Correct it
+          {user.role === 'owner' && line.state === 'approved' && !line.paid && (
+            <Button variant="ghost" className="mr-auto" icon={LockOpenIcon} onClick={() => setUndoing(true)}>
+              Undo approval
             </Button>
           )}
           <Button variant="secondary" icon={FileTextIcon} onClick={() => downloadPdf('payslip', id).catch((e) => toast(e.message, 'neg'))}>
@@ -607,6 +608,17 @@ function PayslipDialog({ line, onClose }) {
           <Hint>{line.state === 'approved' ? `Approved by ${line.sheet.approvedBy}. Not paid yet.` : 'Draft: the figures still follow attendance, purchases and advances until an admin approves them.'}</Hint>
         )}
       </div>
+      <PromptDialog
+        open={undoing}
+        onClose={() => setUndoing(false)}
+        title={`Undo the approval of ${line.st.name}?`}
+        label="Reason"
+        okText="Next"
+        onOk={async (reason) => {
+          const ok = await act((s) => reopenSalary(s, { period: line.p, staff: line.st.id, reason }, user), { action: 'Undid the approval of a salary', ref: line.st.name, detail: `${line.p} · ${reason}` }, 'Back to draft', { ask: { title: `Undo the approval of ${line.st.name}?`, lines: [['Month', periodName(line.p)], ['Net pay', inr(line.net)], ['Reason', reason]], text: 'The figures are worked out again. No money changes. Possible only until “Salary paid” is pressed.', yes: 'Yes, undo it' } });
+          if (ok) (setUndoing(false), onClose());
+        }}
+      />
       {del.ui}
     </Modal>
   );
@@ -654,7 +666,7 @@ function AttendanceCard({ lines, month }) {
                         type="button"
                         disabled={locked}
                         aria-label={`${l.st.name}, ${fmtDate(date)}: ${n >= 1 ? 'leave' : n ? 'half day' : day === off ? 'day off' : 'present'}`}
-                        onClick={() => act((s) => setAttendance(s, { staff: l.st.id, date, days: n === 0 ? 0.5 : n === 0.5 ? 1 : 0 }), { action: 'Attendance', ref: l.st.name, detail: `${fmtDate(date)}: ${n === 0 ? 'half day' : n === 0.5 ? 'leave' : 'present'}` }, '')}
+                        onClick={() => act((s) => setAttendance(s, { staff: l.st.id, date, days: n === 0 ? 0.5 : n === 0.5 ? 1 : 0 }), { action: 'Attendance', ref: l.st.name, detail: `${fmtDate(date)}: ${n === 0 ? 'half day' : n === 0.5 ? 'leave' : 'present'}` }, '', { ask: { title: `${l.st.name}, ${fmtDate(date)}: ${n === 0 ? 'half day' : n === 0.5 ? 'leave' : 'present'}?`, yes: 'Yes, change it' } })}
                         className={cx('grid h-9 w-9 place-items-center rounded-lg text-[12px] font-bold', n >= 1 ? 'bg-neg-soft text-neg' : n ? 'bg-warn-soft text-warn' : day === off ? 'text-muted/50' : date > TODAY ? 'text-muted/40' : 'text-ok', !locked && 'hover:ring-1 hover:ring-brand')}
                       >
                         {n >= 1 ? 'L' : n ? '½' : day === off ? '–' : date > TODAY ? '·' : '✓'}
@@ -772,8 +784,8 @@ function ExcelSalaries({ period: first, onClose }) {
       toast(e.message, 'neg');
     }
   };
-  const save = () =>
-    act((s) => importSalaries(s, { period, rows: raw, advances }, user), { action: 'Added salaries from Excel', ref: period, detail: `${rows.length} staff · net ${inr(sum('net'))} · ${fileName}` }, `${rows.length} salaries saved · expense and accounts updated`) && onClose();
+  const save = async () =>
+    await act((s) => importSalaries(s, { period, rows: raw, advances }, user), { action: 'Added salaries from Excel', ref: period, detail: `${rows.length} staff · net ${inr(sum('net'))} · ${fileName}` }, `${rows.length} salaries saved · expense and accounts updated`, { ask: { title: `Add ${rows.length} salaries from Excel?`, lines: [['Month', periodName(period)], ['Net pay together', inr(sum('net')), true]], backup: 'Salaries from Excel', word: 'PAID', yes: 'Yes, add them' } }) && onClose();
   return (
     <Modal
       open
@@ -857,7 +869,7 @@ export function PayrollPage() {
   const range = c.pRange(month);
   const drafts = lines.filter((l) => l.state !== 'approved');
   const toPay = lines.filter((l) => l.state === 'approved' && l.balance > 0.5);
-  const approve = (list) => act((s) => approveSalaries(s, { period: month, staff: list.map((l) => l.st.id) }, user), { action: 'Approved salaries', ref: month, detail: list.map((l) => `${l.st.name} ${inr(l.net)}`).join(' · ') }, list.length === 1 ? `${list[0].st.name}'s salary approved` : `${list.length} salaries approved`);
+  const approve = (list) => act((s) => approveSalaries(s, { period: month, staff: list.map((l) => l.st.id) }, user), { action: 'Approved salaries', ref: month, detail: list.map((l) => `${l.st.name} ${inr(l.net)}`).join(' · ') }, list.length === 1 ? `${list[0].st.name}'s salary approved` : `${list.length} salaries approved`, { ask: { title: list.length === 1 ? `Approve the salary of ${list[0].st.name}?` : `Approve ${list.length} salaries?`, lines: [...list.map((l) => [l.st.name, `${inr(l.earned)}${l.deduct > 0 ? ` − ${inr(l.deduct)} advance` : ''} = ${inr(l.net)}`]), list.length > 1 && ['Net pay together', inr(list.reduce((a, l) => a + l.net, 0)), true]], text: 'This only fixes the figures. No money is paid. The profit does not change. Advances or leave after this go to the next month.', warn: TODAY < range.end ? `The month is not over yet. Advances given until ${fmtDate(range.end)} will not be taken off this month. Approve anyway?` : '', word: list.length > 1 ? 'APPROVE' : undefined, backup: list.length > 1 ? 'Approve all salaries' : undefined, yes: list.length === 1 ? 'Yes, approve' : `Yes, approve ${list.length} salaries` } });
   const show = (what, x) => setOpen({ what, ...x });
   // links from other pages: /payroll?staff=<id> opens that person's account, ?new=1 a new advance
   const wanted = params.get('staff');
@@ -915,7 +927,7 @@ export function PayrollPage() {
             )
           }
         >
-          Add this month once from the Excel sheet, so that its expense and money entries are complete.
+          {own ? 'Your salary of this month is added by the owner.' : 'Add this month once from the Excel sheet, so that its expense and money entries are complete.'}
         </Callout>
       )}
       {!own && lines.length > 0 && (

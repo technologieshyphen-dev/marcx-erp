@@ -5,6 +5,7 @@ import * as A from '../src/lib/actions.js';
 import { decideChange, requestChange } from '../src/lib/approvals.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY } from '../src/lib/format.js';
+import { setPrice } from '../src/lib/prices.js';
 import { createEmptyData } from '../src/lib/setup.js';
 
 const owner = { id: 'USR1', name: 'Hawas', role: 'owner', active: true };
@@ -104,24 +105,23 @@ test('H: wrong series is re-issued: old number cancelled, payments move, both li
   assert.equal(c.docPaid(nid), 5000);
 });
 
-test('I: buying above the team range needs a reason and is flagged for approval', () => {
+test('I: buying above the purchase price needs a reason and is flagged for approval', () => {
   const s = book();
   s.staff[0].team = 'retail';
   const item = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1 ton 3 star' });
-  A.savePriceRange(s, { item, team: 'retail', cond: 'Used', min: 25000, max: 26500 }, 'Hawas');
+  setPrice(s, { item, retailMin: 25000, retail: 26500 }, 'Owner'); // the retail price is what we pay when we buy
   const line = { item, serial: 'DK1', cond: 'Used', price: 27000 };
   // the app runs every action on a copy, so a refused save changes nothing
-  assert.throws(() => A.createPurchase(structuredClone(s), { date: day(1), staff: 'S1', seller, goods: 'received', lines: [line] }, 'USR2'), /above the range max/);
+  assert.throws(() => A.createPurchase(structuredClone(s), { date: day(1), staff: 'S1', seller, goods: 'received', lines: [line] }, 'USR2'), /more than the purchase price of the list, ₹26,500/);
   const pb = A.createPurchase(s, { date: day(1), staff: 'S1', seller, goods: 'received', lines: [line], rangeReason: 'Box and bill included' }, 'USR2');
   const rec = s.purchases.find((p) => p.id === pb);
   assert.equal(rec.range.status, 'pending');
   assert.equal(rec.range.over[0].max, 26500);
   A.acceptOverRange(s, { id: pb });
   assert.equal(rec.range.status, 'approved');
-  // copy to the wholesale team with −5 %
-  const r = A.copyPriceList(s, { from: 'retail', to: 'wholesale', pct: -5 }, 'Hawas');
-  assert.equal(r.added, 1);
-  assert.equal(s.priceList.find((x) => x.team === 'wholesale').max, 25200);
+  // the owner and the admins need no reason; it is listed all the same
+  const own = A.createPurchase(s, { date: day(1), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ ...line, serial: 'DK2' }] }, 'USR1');
+  assert.equal(s.purchases.find((p) => p.id === own).range.status, 'approved');
 });
 
 test('G: month profit is split 40/30/30, investors by capital-days, and the books tally', () => {

@@ -59,22 +59,23 @@ const unitOf = (S, ...a) => {
 test('prices: every item is in the list, one line for each item, old prices day by day', () => {
   const { S, ac, tv } = shop();
   assert.deepEqual(priceRows(S).map((r) => [r.item.brand, r.retail]), [['Daikin', 0], ['Sony', 0]], 'also without a price and without stock');
-  setPrice(S, { item: ac, min: 17000, max: '18,500', wholesale: 20500, retail: 22000 }, 'Hawas', '2026-12-27T08:00:00Z');
+  setPrice(S, { item: ac, wholesale: '20,500', retail: 22000 }, 'Hawas', '2026-12-27T08:00:00Z');
   setPrice(S, { item: ac, retail: 22500 }, 'Hawas', '2026-12-28T08:00:00Z');
   setPrice(S, { item: ac, retail: 23000 }, 'Hawas', '2026-12-28T12:00:00Z');
   assert.equal(S.priceList.length, 1);
-  assert.deepEqual(priceDays(dayPrice(S, ac)).map((d) => [d.from, d.retail, d.max]), [['2026-12-28', 23000, 18500], ['2026-12-27', 22000, 18500]], 'one line for each day');
+  assert.deepEqual(priceDays(dayPrice(S, ac)).map((d) => [d.from, d.retail, d.wholesale]), [['2026-12-28', 23000, 20500], ['2026-12-27', 22000, 20500]], 'one line for each day');
   assert.equal(setPrice(S, { item: ac, retail: 23000 }, 'Hawas').changed, false);
-  assert.throws(() => setPrice(S, { item: ac, min: 19000 }, 'Hawas'), /is more than/);
+  assert.throws(() => setPrice(S, { item: ac, retailMin: 29000 }, 'Hawas'), /is more than/);
   const id = addPricedItem(S, { cat: 'Fridge', brand: 'LG', model: '260 L', retail: 14000 }, 'Hawas');
   assert.ok(S.items.some((i) => i.id === id), 'the new item is in Items too');
   assert.equal(pricesFor(S, { item: id }).retail, 14000);
-  assert.equal(pricesFor(S, { item: tv }).buy, null);
+  assert.equal(A.rangeFor(S, { item: tv }), null);
+  assert.deepEqual([A.rangeFor(S, { item: ac }).min, A.rangeFor(S, { item: ac }).max], [22000, 23000], 'the retail price is the purchase price');
 });
 
 test('prices from Excel: found by the SKU, updated and never doubled; a new SKU becomes an item', () => {
   const { S, ac } = shop();
-  setPrice(S, { item: ac, min: 17000, max: 18000, wholesale: 20000, retail: 22000 }, 'Hawas');
+  setPrice(S, { item: ac, wholesale: 20000, retail: 22000 }, 'Hawas');
   const table = priceTable(S);
   const at = (h) => table[0].indexOf(h);
   const sku = S.items.find((i) => i.id === ac).sku;
@@ -89,7 +90,7 @@ test('prices from Excel: found by the SKU, updated and never doubled; a new SKU 
   assert.deepEqual([out.updated, out.added, out.errors.length], [1, 1, 1], JSON.stringify(out));
   assert.match(out.errors[0], /NOPE1/);
   assert.equal(S.items.length, 3);
-  assert.deepEqual(['retailMin', 'retail', 'wholesaleMin', 'wholesale', 'max'].map((k) => dayPrice(S, ac)[k]), [21500, 22000, 20000, 20500, 18000], 'an empty cell does not wipe a price, and the buying rate is not in the file');
+  assert.deepEqual(['retailMin', 'retail', 'wholesaleMin', 'wholesale'].map((k) => dayPrice(S, ac)[k]), [21500, 22000, 20000, 20500], 'an empty cell does not wipe a price');
   const again = importPrices(S, readPriceTable(table), 'Hawas');
   assert.deepEqual([again.updated, again.added, S.items.length, S.priceList.length], [0, 0, 3, 2]);
 });
@@ -152,7 +153,7 @@ test('sale: staff sell at the retail price, a lower one waits for approval; the 
 
 test('the wholesale price does not leave the server for a login without the tick', () => {
   const { S, ac, asha } = shop();
-  setPrice(S, { item: ac, min: 1000, max: 17000, wholesale: 20123, retail: 22000 }, 'Hawas', '2026-12-27T08:00:00Z');
+  setPrice(S, { item: ac, wholesale: 20123, retail: 22000 }, 'Hawas', '2026-12-27T08:00:00Z');
   setPrice(S, { item: ac, wholesale: 20124 }, 'Hawas', '2026-12-28T08:00:00Z');
   S.audit.unshift({ id: 'L1', at: '', user: 'Hawas', action: 'Changed a price', detail: 'Wholesale price ₹20,123 → ₹20,124', wholesale: true });
   const people = [asha, ...['ops', 'accountant', 'billing'].map((role) => ({ id: role, name: role, role, active: true }))];
@@ -160,7 +161,7 @@ test('the wholesale price does not leave the server for a login without the tick
     const text = JSON.stringify(redactFor(S, u));
     assert.ok(!/2012[34]|20,12[34]/.test(text), u.role);
     assert.match(text, /22000/, `${u.role} sees the retail price`);
-    assert.match(JSON.stringify(redactFor(S, { ...u, wholesale: true })), /20124/, `${u.role} with the tick`);
+    assert.match(JSON.stringify(redactFor(S, { ...u, wholesale: true, ...(u.role === 'staff' ? { adds: ['purchases', 'sales'] } : {}) })), /20124/, `${u.role} with the tick`);
   }
   assert.match(JSON.stringify(redactFor(S, { ...OWNER })), /20124/);
   assert.equal(S.priceList[0].wholesale, 20124, 'the book itself is not touched');
@@ -190,7 +191,14 @@ test('server: only the owner writes prices, nobody ticks his own wholesale switc
     assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, st.token)).status, 403);
     assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, ad.token)).status, 403);
     assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, undefined);
-    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, h.token)).status, 200);
+    assert.equal((await api.call('PATCH', '/records/users/U2', { record: { priceShown: 'both' } }, h.token)).status, 403, 'logins have their own page, with the code');
+    const u2 = (await api.call('GET', '/data', undefined, h.token)).body.state.users.find((u) => u.id === 'U2');
+    const saveLogin = async (change) => {
+      const ask = await api.call('POST', '/codes', { purpose: 'users' }, h.token);
+      return api.call('POST', '/users/save', { user: { ...u2, ...change }, challenge: ask.body.challenge, code: mock.mails.filter((m) => m.code).at(-1)?.code }, h.token);
+    };
+    const saved = await saveLogin({ priceShown: 'both', adds: ['purchases', 'sales'] });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, 20000);
     const rec = (price) => ({ id: `MRC-${price}`, date: S.purchases[0].date, contact: S.contacts[0].id, lines: [{ unit, price }], tax: 'bos', status: 'confirmed', exp: 0, comm: 0 });
     const send = (tok, r) => api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'sales', id: r.id, record: r }] }, tok);
@@ -246,7 +254,7 @@ test('known seller: other details are printed on this bill only, or change the s
   assert.equal(S.contacts.filter((x) => x.phone === '9847033333').length, 1);
 });
 
-test('known seller for a staff login: how many bills, when and which item, but no price of the others', () => {
+test('known seller for a staff login: the own bills with him, and nothing of the others', () => {
   const { S, ac, tv, asha } = shop();
   S.staff.push({ id: 'ST2', name: 'Bala', history: [] });
   const seller = { name: 'Anil', phone: '9847033333' };
@@ -255,7 +263,7 @@ test('known seller for a staff login: how many bills, when and which item, but n
   S.purchases.find((p) => p.id === other).enteredBy = 'U7';
   const seen = redactFor(S, asha);
   const k = S.contacts.find((x) => x.name === 'Anil').id;
-  assert.deepEqual([seen.sellerBills[k].bills, seen.sellerBills[k].date, seen.sellerBills[k].last.model], [2, '2026-12-22', '1.5 ton 3 star']);
+  assert.deepEqual([seen.sellerBills[k].bills, seen.sellerBills[k].date, seen.sellerBills[k].last.model], [1, '2026-12-10', '43 X74'], 'only the own bills with this seller');
   assert.ok(!/17321/.test(JSON.stringify(seen)), 'the price is not sent');
   assert.equal(redactFor(S, { ...OWNER }).sellerBills, undefined);
 });
@@ -405,7 +413,7 @@ test('server: first-login link, AI reading, file changes, automatic WhatsApp fro
     const key = made.body.url.split('#welcome=')[1];
     assert.ok(!JSON.stringify(await data()).includes('"invite"'), 'the link is not in the book that a browser gets');
     assert.equal((await api.call('POST', '/auth/invite', { token: 'U2.wrong' })).status, 410);
-    assert.deepEqual((await api.call('POST', '/auth/invite', { token: key })).body, { name: 'Asha', username: 'asha', email: '', direct: false });
+    assert.deepEqual((await api.call('POST', '/auth/invite', { token: key })).body, { name: 'Asha', username: 'asha', email: '' });
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'short' })).status, 400);
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'My-own-pass-7' })).status, 200);
     assert.equal((await api.call('POST', '/auth/invite', { token: key, password: 'Other-pass-8' })).status, 410, 'once only');

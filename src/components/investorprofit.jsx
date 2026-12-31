@@ -17,7 +17,7 @@ function PaySheet({ p, cat, closing, onClose }) {
   const word = cat === 'Investor profit' ? 'profit' : 'commission';
   const [f, setF] = useState({ amount: '', date: TODAY, remark: '', ...startVia(S, user, 'capital') });
   const mail = p.email && mailOn(S.settings, word);
-  const save = () => act((s) => payInvestor(s, { who: p.id, cat, ...f }), { action: `Paid investor ${word}`, ref: p.name, detail: inr(+f.amount) }, `${inr(+f.amount)} ${word} paid to ${p.name}`) && onClose();
+  const save = async () => await act((s) => payInvestor(s, { who: p.id, cat, ...f }), { action: `Paid investor ${word}`, ref: p.name, detail: inr(+f.amount) }, `${inr(+f.amount)} ${word} paid to ${p.name}`, { ask: { title: `Pay ${word} to ${p.name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], text: 'It is an expense: Money now and the profit go down. The investor gets an e-mail. It cannot be edited later, only taken back with a new entry.', yes: `Yes, pay ${inr(+f.amount || 0)}` } }) && onClose();
   return (
     <Sheet
       open

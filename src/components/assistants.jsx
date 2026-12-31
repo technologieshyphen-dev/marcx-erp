@@ -34,7 +34,7 @@ function CopyRow({ text, label, done }) {
 }
 
 export function AssistantsCard() {
-  const { toast } = useStore();
+  const { toast, confirm } = useStore();
   const [app, setApp] = useState('muse');
   const [client, setClient] = useState('');
   const [busy, setBusy] = useState(false);
@@ -104,7 +104,7 @@ export function AssistantsCard() {
           The audit log says “via Muse” or “via Claude”.
         </Hint>
         <div>
-          <Button size="sm" variant="ghost" icon={UnplugIcon} disabled={busy} onClick={() => run(async () => (await api.stopAi(), toast('Disconnected. Claude and Muse have to sign in again')))}>
+          <Button size="sm" variant="ghost" icon={UnplugIcon} disabled={busy} onClick={() => confirm({ title: 'Disconnect your assistants?', lines: ['Claude', 'Muse'], text: 'They have to sign in again before they can read or write anything here.', money: false, word: 'DISCONNECT', tone: 'danger', yes: 'Yes, disconnect', run: async () => (await api.stopAi(), toast('Disconnected. Claude and Muse have to sign in again')) })}>
             Disconnect my assistants
           </Button>
         </div>

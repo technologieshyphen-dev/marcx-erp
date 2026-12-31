@@ -20,6 +20,8 @@ import { amountInWords, companyPhone, finYear, fmtDate, inr, inr2, stateCode } f
 import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { oldBuyNo } from '../lib/series.js';
+import { PF_STATES, pfAdvance, pfTotal } from '../lib/proforma.js';
+import { pfState } from '../lib/holds.js';
 import { useStore } from '../store.jsx';
 function DocHeader({ title, subtitle, no, date, extra }) {
   let { S } = useStore();
@@ -493,30 +495,52 @@ function PurchaseReturnDoc({ r: e }) {
 }
 function ProformaDoc({ p }) {
   let { c, S } = useStore();
-  let n = c.C(p.contact);
+  let k = c.C(p.contact);
   let full = p.tax === 'full';
-  let gst = n.state && n.state !== S.settings.state ? 'IGST 18%' : 'CGST 9% + SGST 9%';
-  let base = p.lines.reduce((a, l) => a + (full ? (l.base ?? l.price / 1.18) : l.price), 0);
-  let total = p.lines.reduce((a, l) => a + l.price, 0);
+  let inter = k.state && k.state !== S.settings.state;
+  let n = (l) => (l.unit ? 1 : +l.qty || 1) - (+l.off || 0);
+  let lines = p.lines.filter((l) => n(l) > 0);
+  let each = (l) => (full ? (l.base ?? l.price / 1.18) : l.price);
+  let net = lines.reduce((a, l) => a + each(l) * n(l), 0);
+  let total = pfTotal(p);
+  let adv = pfAdvance(S, p).all;
   return (
     <>
-      <DocHeader title="Proforma invoice" subtitle="Quotation — not a tax invoice" no={p.id} date={p.date} />
+      <DocHeader title="Proforma invoice" subtitle="This is not a tax invoice" no={p.id} date={p.date} />
       <div className="mt-4">
-        <DocParty label="To" k={n} />
+        <DocParty label="To" k={k} />
       </div>
+      {p.validUntil && (
+        <p className="mt-3 text-[12px]">
+          <b>Valid until:</b> {fmtDate(p.validUntil)}
+        </p>
+      )}
       <div className="mt-4 overflow-x-auto">
         <DocTable
-          num={[3]}
-          head={['#', 'Item', 'Serial / IMEI', 'Price']}
-          rows={p.lines.map((l, i) => {
-            let r = c.U(l.unit) || {};
-            return [i + 1, c.uname(r), <span className="font-mono">{r.serial}</span>, full ? `${inr(l.base ?? l.price / 1.18)} + ${gst}` : inr2(l.price)];
+          num={[2, 3, 4]}
+          head={['#', 'Item', 'Qty', full ? 'Price before GST' : 'Price', 'Amount']}
+          rows={lines.map((l, i) => {
+            let u = c.U(l.unit);
+            let it = c.item(l.item || u?.item) || u || {};
+            return [i + 1, [it.sku, `${it.brand || ''} ${it.model || ''}`.trim(), u?.serial].filter(Boolean).join(' · '), n(l), inr2(each(l)), inr2(each(l) * n(l))];
           })}
-          foot={['', full ? `Total ${inr(base)} + ${gst}` : 'Total', '', inr2(total)]}
+          foot={['', 'Total', lines.reduce((a, l) => a + n(l), 0), '', inr2(net)]}
         />
       </div>
       <p className="mt-3 text-[12px]">
-        <b>Amount in words:</b> {amountInWords(total)}
+        {full && (
+          <>
+            <b>{inter ? 'IGST 18%' : 'CGST 9% + SGST 9%'} (estimate):</b> {inr2(total - net)}
+            <br />
+          </>
+        )}
+        <b>Total:</b> {inr2(total)} ({amountInWords(total)})
+        {adv > 0 && (
+          <>
+            <br />
+            <b>Advance received:</b> {inr2(adv)} · <b>Balance:</b> {inr2(Math.max(0, total - adv))}
+          </>
+        )}
         {p.note && (
           <>
             <br />
@@ -524,7 +548,7 @@ function ProformaDoc({ p }) {
           </>
         )}
       </p>
-      <DocFooter note="Prices valid subject to stock. A numbered bill is issued on confirmation." />
+      <DocFooter note="A price offer, not a tax invoice. The bill with its own number is made when you confirm." />
     </>
   );
 }
@@ -731,9 +755,10 @@ function listDocuments(e, t) {
       no: t.id,
       date: t.date,
       type: 'Proforma',
-      sub: t.status === 'converted' ? `Bill ${e.billNo(t.invoice)}` : 'Draft',
+      sub: t.invoices?.length ? `Bill ${t.invoices.map((x) => e.billNo(x)).join(', ')}` : PF_STATES[pfState(t)][0],
+      cancelled: t.status === 'cancelled',
       party: e.C(t.contact),
-      amt: t.lines.reduce((e, t) => e + t.price, 0),
+      amt: pfTotal(t),
     })
   );
   return n.sort((e, t) => (t.date || '').localeCompare(e.date || '') || t.no.localeCompare(e.no));

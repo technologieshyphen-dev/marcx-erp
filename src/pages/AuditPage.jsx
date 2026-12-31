@@ -10,7 +10,7 @@ export function AuditPage() {
   let [t, n] = useState('');
   let [r, i] = useState('');
   let a = [...new Set(S.audit.map((e) => e.user))];
-  let o = S.audit.filter((e) => (!r || e.user === r) && textMatch(t, [e.action, e.ref, c.billNo(e.ref), e.detail, e.user]));
+  let o = S.audit.filter((e) => (!r || e.user === r) && textMatch(t, [e.action, e.ref, c.billNo(e.ref), e.detail, e.user, ...(e.changed || [])]));
   return (
     <>
       <PageHeader
@@ -35,7 +35,7 @@ export function AuditPage() {
           </div>
           <DataTable
             exportName="audit-log"
-            exportRows={() => [['When', 'User', 'Action', 'Reference', 'Detail'], ...o.map((e) => [fmtDateTime(e.at), e.user, e.action, e.ref || '', e.detail || ''])]}
+            exportRows={() => [['When', 'User', 'Action', 'Reference', 'Detail'], ...o.map((e) => [fmtDateTime(e.at), e.user, e.action, e.ref || '', [e.detail, ...(e.changed || [])].filter(Boolean).join(' · ')])]}
             dense
             onRow={(e) => openRef(e.ref)}
             rows={o.slice(0, 300)}
@@ -73,7 +73,18 @@ export function AuditPage() {
               {
                 key: 'd',
                 label: 'Detail',
-                render: (e) => <span className="text-[12px] text-muted">{e.detail}</span>,
+                render: (e) => (
+                  <span className="text-[12px] text-muted">
+                    {e.detail}
+                    {/* old value → new value */}
+                    {(e.changed || []).slice(0, 6).map((x, i) => (
+                      <span key={i} className="block text-ink">
+                        {x}
+                      </span>
+                    ))}
+                    {e.changed?.length > 6 && <span className="block">and {e.changed.length - 6} more (in the Excel file)</span>}
+                  </span>
+                ),
               },
             ]}
           />

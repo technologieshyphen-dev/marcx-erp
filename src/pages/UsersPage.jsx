@@ -4,6 +4,7 @@ import {
   EyeIcon,
   KeyRoundIcon,
   MailIcon,
+  MessageCircleIcon,
   MinusIcon,
   PencilIcon,
   PowerIcon,
@@ -25,22 +26,49 @@ import {
   Input,
   Modal,
   PageHeader,
-  PromptDialog,
   Select,
   Sheet,
   Segmented,
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { ADD_AREAS, AREAS, PERMISSIONS, PRICE_SHOWN, ROLES, can, hashPassword, passwordProblem, priceShown, roleAdds, teamsOf } from '../lib/access.js';
-import { makeStaffLogins, restoreRecord, saveUser, staffWithoutLogin, toggleUser } from '../lib/actions.js';
+import { ADD_AREAS, AREAS, addAreasFor, PERMISSIONS, PRICE_SHOWN, ROLES, STRONG_ROLES, can, passwordProblem, priceShown, roleAdds, teamsOf } from '../lib/access.js';
+import { saveUser, staffWithoutLogin } from '../lib/actions.js';
+import { Sessions } from '../components/mylogin.jsx';
 import { api } from '../sync/client.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useRemove } from '../components/remove.jsx';
 import { useStore } from '../store.jsx';
+/** Everything here is confirmed with the code from the company mailbox, checked on the server. */
+function useLogins() {
+  const { confirm, saveNow, syncNow, toast, health, take } = useStore();
+  const code = health?.mail ? 'users' : undefined;
+  return {
+    code,
+    /** question: title, lines … · payload: see api.saveUser */
+    save: async (question, payload, okMessage) => {
+      const saved = await saveNow();
+      if (saved.error) return toast(saved.error, 'neg'), false;
+      return confirm({
+        ...question,
+        money: false,
+        code,
+        run: async (mail) => {
+          const r = await api.saveUser({ ...payload, ...mail });
+          if (r.again) await take(async () => r.again); // the own login changed: this phone goes on with a new session
+          else await syncNow();
+          toast(okMessage);
+        },
+      });
+    },
+    run: (question, job, okMessage) => confirm({ ...question, money: false, run: async (mail) => (await job(mail), await syncNow(), toast(okMessage)) }),
+  };
+}
 const shownWord = (k) => PRICE_SHOWN.find(([x]) => x === k)?.[1] || '';
 function UserForm({ user, onClose }) {
-  let { S, act, user: i } = useStore();
+  let { S, user: i, toast, mode } = useStore();
+  let logins = useLogins();
+  let [signedOut, setSignedOut] = useState(0);
   let [a, o] = useState(() =>
     user
       ? {
@@ -86,16 +114,32 @@ function UserForm({ user, onClose }) {
                   return u(`Password: ${e}`);
                 }
               }
-              let n = s ? await hashPassword(s) : '';
+              // tried on a copy first: what is missing is said before the code is sent
+              try {
+                saveUser(structuredClone(S), { ...a, ownPassword: !user && own }, s ? 'x' : '', i.id);
+              } catch (e) {
+                return toast(e.message, 'neg');
+              }
+              let was = user || {};
+              let strong = STRONG_ROLES.includes(a.role);
+              let ends = user && (s || was.role !== a.role || (was.email || '') !== (a.email || '').trim());
               if (
-                act(
-                  (e) => saveUser(e, { ...a, ownPassword: !user && own }, n, i.id),
+                await logins.save(
                   {
-                    action: user ? 'Edited user' : 'Created user',
-                    ref: a.username,
-                    detail: [ROLES[a.role].label, !['owner', 'admin', 'investor'].includes(a.role) && priceShown(a) !== (user ? priceShown(user) : 'retail') && `price shown: ${user ? `${shownWord(priceShown(user))} → ` : ''}${shownWord(priceShown(a))}`].filter(Boolean).join(' · '),
+                    title: user ? `Change the login of ${user.name}?` : `Make a login for ${a.name.trim()}?`,
+                    lines: [
+                      ['User name', a.username],
+                      ['Role', user && was.role !== a.role ? `${ROLES[was.role].label} → ${ROLES[a.role].label}` : ROLES[a.role].label, user && was.role !== a.role],
+                      a.email && ['E-mail', a.email],
+                      ['Password', s ? 'The one you typed. It must be changed at the first sign-in' : user ? 'Stays' : 'They choose it with the login link'],
+                      !strong && a.role !== 'investor' && ['May add', (Array.isArray(a.adds) ? a.adds : roleAdds(a.role)).map((k) => ADD_AREAS.find(([x]) => x === k)?.[1].split(' (')[0]).join(', ') || 'Nothing'],
+                    ],
+                    warn: a.role === 'owner' && was.role !== 'owner' ? 'An owner sees and changes everything, and can delete.' : a.role === 'admin' && was.role !== 'admin' ? 'An admin sees all prices, buyers and the profit. Deleting, logins, security and “Live” stay with you.' : '',
+                    text: ends ? 'All phones and computers with this login are signed out at once.' : undefined,
+                    yes: user ? 'Yes, save' : 'Yes, make the login',
                   },
-                  user ? 'User updated' : own ? 'User created. Press “First login” to send the link' : 'User created — they can sign in now'
+                  { user: { ...a, email: (a.email || '').trim(), ownPassword: !user && own }, password: s },
+                  user ? 'Login updated' : own ? 'Login made. Now send the login link' : 'Login made. They choose their own password at the first sign-in'
                 )
               ) {
                 onClose();
@@ -212,7 +256,7 @@ function UserForm({ user, onClose }) {
         {!['investor', 'owner', 'admin'].includes(a.role) && (
           <Field label="May add new entries in">
             <div className="grid gap-x-4 sm:grid-cols-2">
-              {ADD_AREAS.filter(([k]) => PERMISSIONS[a.role]?.[k]).map(([k, label]) => {
+              {addAreasFor(a.role).map(([k, label]) => {
                 let list = Array.isArray(a.adds) ? a.adds : roleAdds(a.role);
                 return (
                   <label key={k} className="flex min-h-10 cursor-pointer items-center gap-3 text-[13.5px]">
@@ -241,11 +285,11 @@ function UserForm({ user, onClose }) {
             <Segmented value={priceShown(a)} onChange={(v) => d({ priceShown: v })} options={PRICE_SHOWN} />
           </Field>
         )}
-        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by e-mail with the button “First login”. No password to think of." />}
+        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by WhatsApp or e-mail, or show a QR code. They choose the password themselves." />}
         {(user || !own) && <Field
           label={user ? 'New password (leave empty to keep)' : 'Password'}
           required={!user}
-          hint="At least 8 characters with letters and numbers"
+          hint={user?.id === i.id ? 'At least 8 characters with letters and numbers' : 'At least 8 characters with letters and numbers. They must change it at the first sign-in.'}
           error={l}
         >
           <Input
@@ -256,6 +300,21 @@ function UserForm({ user, onClose }) {
             placeholder={user ? '••••••••' : 'At least 8, letters + numbers'}
           />
         </Field>}
+        {user && mode === 'server' && (
+          <Field label="Signed in on">
+            <Sessions id={user.id} refresh={signedOut} />
+            {user.id !== i.id && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="mt-2 w-fit"
+                onClick={async () => (await logins.run({ title: `Sign ${user.name} out everywhere?`, text: 'Every phone and computer is signed out at once. The login itself stays: they can sign in again with the password.', yes: 'Yes, sign out' }, () => api.userSignOut(user.id), `${user.name} is signed out everywhere`)) && setSignedOut(signedOut + 1)}
+              >
+                Sign out everywhere
+              </Button>
+            )}
+          </Field>
+        )}
       </div>
     </Modal>
   );
@@ -312,100 +371,110 @@ function RoleMatrix() {
     </div>
   );
 }
-const mailOf = (S, u) => u.email || S.staff.find((x) => x.id === u.staffId)?.email || '';
-const goodMail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v).trim());
+const PHONE = /^\+?\d{10,15}$/;
+/** The number as WhatsApp wants it: with 91 for India, digits only. */
+const waNumber = (v) => {
+  const d = String(v || '').replace(/\D/g, '');
+  return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
+};
 
-/** First login for one or several people: the link goes to each e-mail address. For somebody beside you there is a QR code. */
+/** A login link for one or several people: by WhatsApp, by e-mail, or as a QR code for somebody beside you. */
 function InviteSheet({ people, onClose }) {
-  let { S, toast, saveNow, syncNow } = useStore();
-  let [mails, setMails] = useState(() => Object.fromEntries(people.map((u) => [u.id, mailOf(S, u)])));
-  let [state, setState] = useState({}); // id → 'busy' | 'sent' | error text
-  let [qr, setQr] = useState(null); // { url, img } | 'busy'
+  let { S, toast, saveNow, syncNow, confirm, health } = useStore();
+  let [state, setState] = useState({}); // id → { busy } | { mailed } | { url, img?, wa? } | { error }
   let one = people.length === 1 ? people[0] : null;
-  let ready = people.filter((u) => goodMail(mails[u.id]) && state[u.id] !== 'sent');
-  let working = Object.values(state).includes('busy');
-  let send = async () => {
+  let set = (id, v) => setState((x) => ({ ...x, [id]: v }));
+  let phoneOf = (u) => u.phone || S.staff.find((x) => x.id === u.staffId)?.phone || '';
+  let make = async (u, how) => {
     let saved = await saveNow();
     if (saved.error) return toast(saved.error, 'neg');
-    let sent = 0;
-    for (let u of ready) {
-      setState((x) => ({ ...x, [u.id]: 'busy' }));
-      try {
-        await api.invite(u.id, mails[u.id].trim());
-        setState((x) => ({ ...x, [u.id]: 'sent' }));
-        sent++;
-      } catch (e) {
-        setState((x) => ({ ...x, [u.id]: e.message }));
-      }
-    }
-    if (sent) (toast(`${sent} e-mail${sent === 1 ? '' : 's'} sent`), syncNow());
-  };
-  let showQr = async () => {
-    setQr('busy');
-    try {
-      let saved = await saveNow();
-      if (saved.error) throw new Error(saved.error);
-      let r = await api.invite(one.id);
-      let QR = (await import('qrcode')).default;
-      setQr({ url: r.url, img: await QR.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' }) });
-      syncNow();
-    } catch (e) {
-      setQr(null);
-      toast(e.message, 'neg');
-    }
+    let words = { mail: `by e-mail to ${u.email}`, whatsapp: `by WhatsApp to ${phoneOf(u)}`, qr: 'as a QR code' }[how];
+    await confirm({
+      title: `Make a login link for ${u.name}?`,
+      text: `It goes ${words}, works once and for 24 hours.${u.firstLogin ? '' : ` ${u.name} is signed out everywhere and chooses a new password.`}`,
+      money: false,
+      yes: 'Yes, make the link',
+      run: async () => {
+        if (how === 'mail') {
+          await api.invite(u.id, { mail: true });
+          set(u.id, { mailed: true });
+          toast(`E-mail sent to ${u.email}`);
+        } else {
+          let r = await api.invite(u.id, { how });
+          let img = '';
+          if (how === 'qr') img = await (await import('qrcode')).default.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' });
+          let text = `${u.name}, your login for MARCX ERP is ready. Open this link on your phone and choose your password. It works once, for 24 hours. Do not send it to anybody.\n${r.url}`;
+          set(u.id, { url: r.url, img, wa: how === 'whatsapp' ? `https://wa.me/${waNumber(phoneOf(u))}?text=${encodeURIComponent(text)}` : '' });
+        }
+        syncNow();
+      },
+    });
   };
   return (
     <Sheet
       open
       onClose={onClose}
-      title={one ? `First login of ${one.name}` : 'Send the login links by e-mail'}
+      title={one ? `Login link of ${one.name}` : 'Send the login links'}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-          <Button icon={MailIcon} disabled={!ready.length || working} onClick={send}>
-            {working ? 'Sending…' : one ? 'Send the link' : `Send ${ready.length || ''} link${ready.length === 1 ? '' : 's'}`}
-          </Button>
-        </>
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
       }
     >
-      <div className="grid gap-4 text-[13.5px]">
-        <p>{one ? one.name : 'Each person'} gets an e-mail with a button. One press and they are in, no password needed. The link works once, for 7 days.</p>
-        {people.map((u) => (
-          <Field key={u.id} label={`E-mail of ${u.name}`} error={state[u.id] && !['busy', 'sent'].includes(state[u.id]) ? state[u.id] : ''} hint={state[u.id] === 'sent' ? 'Sent ✓' : state[u.id] === 'busy' ? 'Sending…' : `User name: ${u.username}`}>
-            <Input type="email" inputMode="email" autoComplete="off" autoCapitalize="none" placeholder="name@gmail.com" value={mails[u.id]} disabled={['busy', 'sent'].includes(state[u.id])} onChange={(e) => setMails({ ...mails, [u.id]: e.target.value })} />
-          </Field>
-        ))}
-        {one && !qr && state[one.id] !== 'sent' && (
-          <div className="border-t border-line pt-3">
-            <p className="text-muted">
-              Is {one.name} beside you, without e-mail? Show a QR code: a square picture. {one.name} points the phone camera at it, and the page to choose a password opens.
-            </p>
-            <Button size="sm" variant="ghost" icon={QrCodeIcon} className="mt-2" onClick={showQr}>
-              Show the QR code
-            </Button>
-          </div>
-        )}
-        {qr === 'busy' && <Hint>Making the QR code…</Hint>}
-        {qr?.img && (
-          <div className="grid gap-3 border-t border-line pt-3">
-            <img src={qr.img} alt={`QR code for the first login of ${one.name}`} className="mx-auto w-60 rounded-2xl border border-line" />
-            <Button variant="secondary" icon={CopyIcon} onClick={() => navigator.clipboard.writeText(qr.url).then(() => toast('Link copied. Give it only to this person'))}>
-              Copy the link
-            </Button>
-            <Hint>Whoever opens it first gets this login, so show it only to {one.name}. An older link of {one.name} stops working.</Hint>
-          </div>
-        )}
+      <div className="grid gap-5 text-[13.5px]">
+        <p>{one ? one.name : 'Each person'} opens the link and chooses the password. The link works once, for 24 hours.</p>
+        {people.map((u) => {
+          let st = state[u.id] || {};
+          let phone = phoneOf(u);
+          return (
+            <div key={u.id} className="grid gap-2.5 border-t border-line pt-4 first:border-0 first:pt-0">
+              {!one && (
+                <b className="text-[14px]">
+                  {u.name} <span className="font-normal text-muted">· {u.username}</span>
+                </b>
+              )}
+              {st.mailed ? (
+                <Badge tone="ok">E-mail sent ✓</Badge>
+              ) : st.wa ? (
+                <a href={st.wa} target="_blank" rel="noreferrer" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-ok px-4 text-[14px] font-bold text-white">
+                  <MessageCircleIcon className="h-5 w-5" /> Open WhatsApp and send it to {u.name}
+                </a>
+              ) : st.img ? (
+                <>
+                  <img src={st.img} alt={`QR code for the login of ${u.name}`} className="mx-auto w-60 rounded-2xl border border-line" />
+                  <Hint>{u.name} points the phone camera at it. Whoever opens it first gets this login, so show it only to {u.name}.</Hint>
+                </>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" icon={MessageCircleIcon} disabled={!PHONE.test(String(phone).replace(/[\s-]/g, ''))} onClick={() => make(u, 'whatsapp')}>
+                    WhatsApp
+                  </Button>
+                  <Button size="sm" variant="secondary" icon={MailIcon} disabled={!u.email || !health?.mail} onClick={() => make(u, 'mail')}>
+                    E-mail
+                  </Button>
+                  <Button size="sm" variant="secondary" icon={QrCodeIcon} onClick={() => make(u, 'qr')}>
+                    QR code
+                  </Button>
+                </div>
+              )}
+              {!st.mailed && !st.url && (!phone || !u.email) && <Hint>{[!phone && 'no mobile number', !u.email && 'no e-mail'].filter(Boolean).join(' and ').replace(/^./, (x) => x.toUpperCase())} saved for {u.name}. Add it with “Edit”.</Hint>}
+              {st.url && (
+                <Button size="sm" variant="ghost" icon={CopyIcon} className="w-fit" onClick={() => navigator.clipboard.writeText(st.url).then(() => toast('Link copied. Give it only to this person'))}>
+                  Copy the link
+                </Button>
+              )}
+            </div>
+          );
+        })}
       </div>
     </Sheet>
   );
 }
 
 export function UsersPage() {
-  let { S, act, user, mode } = useStore();
+  let { S, user, mode } = useStore();
+  let logins = useLogins();
   let [r, i] = useState(undefined);
-  let [a, o] = useState(null);
   let del = useRemove('users');
   let [invite, setInvite] = useState(null);
   let missing = staffWithoutLogin(S);
@@ -447,12 +516,12 @@ export function UsersPage() {
           tone="warn"
           title={`${missing.map((x) => x.name).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no login yet`}
           action={
-            <Button size="sm" onClick={() => act((t) => makeStaffLogins(t, missing.map((x) => x.id), user.id), { action: 'Created user', ref: missing.map((x) => x.name).join(', '), detail: 'Staff, password by themselves' }, 'Logins made. Now send the links by e-mail')}>
+            <Button size="sm" onClick={() => logins.save({ title: `Make ${missing.length} login${missing.length === 1 ? '' : 's'}?`, text: 'Role “Staff”. Each person chooses the password with a login link.', lines: missing.map((x) => x.name), yes: 'Yes, make them' }, { staff: missing.map((x) => x.id) }, 'Logins made. Now send the links')}>
               Make {missing.length === 1 ? 'the login' : `${missing.length} logins`}
             </Button>
           }
         >
-          Role “Staff”. After that you send each one a login link by e-mail.
+          Role “Staff”. After that you send each one a login link by WhatsApp or e-mail.
         </Callout>
       )}
       {s && mode === 'server' && waiting.length > 0 && (
@@ -461,11 +530,11 @@ export function UsersPage() {
           title={`${waiting.map((x) => x.name).join(', ')}: not signed in yet`}
           action={
             <Button size="sm" icon={MailIcon} onClick={() => setInvite(waiting)}>
-              Send the login {waiting.length === 1 ? 'link' : 'links'} by e-mail
+              Send the login {waiting.length === 1 ? 'link' : 'links'}
             </Button>
           }
         >
-          Each one gets an e-mail with a button and is in with one press.
+          Each one opens the link and chooses a password. It works for 24 hours.
         </Callout>
       )}
       <Card title="Logins" sub={`${live.filter((e) => e.active).length} active of ${live.length}`}>
@@ -555,17 +624,10 @@ export function UsersPage() {
                       onClick={() => i(e)}
                     />
                     {mode === 'server' && e.id !== user.id && (
-                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={MailIcon} aria-label={`First-login link of ${e.name}`} onClick={() => setInvite([e])}>
-                        {e.firstLogin ? 'First login' : ''}
+                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={KeyRoundIcon} aria-label={`Login link of ${e.name} (new password)`} onClick={() => setInvite([e])}>
+                        {e.firstLogin ? 'Login link' : ''}
                       </Button>
                     )}
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      icon={KeyRoundIcon}
-                      aria-label="Reset password"
-                      onClick={() => o(e)}
-                    />
                     {e.id !== user.id && del.owner && (
                       <Button size="icon-sm" variant="ghost" icon={TrashIcon} aria-label="Delete login" className="text-neg" onClick={() => del.ask(e.id)} />
                     )}
@@ -578,14 +640,9 @@ export function UsersPage() {
                         aria-label={e.active ? 'Switch off' : 'Switch on'}
                         className={e.active ? 'text-neg' : 'text-ok'}
                         onClick={() =>
-                          act(
-                            (t) => toggleUser(t, e.id, user.id),
-                            {
-                              action: e.active ? 'Switched off user' : 'Switched on user',
-                              ref: e.username,
-                            },
-                            e.active ? 'User switched off' : 'User active again'
-                          )
+                          e.active
+                            ? logins.run({ title: `Switch off the login of ${e.name}?`, text: 'Every phone and computer with this login is signed out at once. Nothing of their work is lost, and you can switch it on again.', yes: 'Yes, switch it off', tone: 'danger' }, () => api.userOff(e.id), `${e.name} is switched off`)
+                            : logins.run({ title: `Switch the login of ${e.name} on again?`, lines: [['Role', ROLES[e.role].label]], yes: 'Yes, switch it on', code: logins.code }, (mail) => api.userOn(e.id, mail), `${e.name} can sign in again`)
                         }
                       />
                     )}
@@ -595,8 +652,7 @@ export function UsersPage() {
           ]}
         />
         <Hint className="mt-3">
-          Owners, admins and the CA need an e-mail: with two-step sign-in on (Settings → Security), a 6-digit code is
-          e-mailed after the password.
+          Owner, admin and CA need an e-mail: a 6-digit code is sent there after the password. Making, changing or deleting a login needs the code from the company mailbox; switching one off works at once.
         </Hint>
       </Card>
       {s && gone.length > 0 && (
@@ -605,7 +661,7 @@ export function UsersPage() {
             {gone.map((e) => (
               <li key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-surface2 px-3 py-2 text-[13px]">
                 <b>{e.name}</b> <span className="text-muted">@{e.username} · {e.deletedReason}</span>
-                <Button size="sm" variant="secondary" icon={Undo2Icon} className="ml-auto" onClick={() => act((t) => restoreRecord(t, { collection: 'users', id: e.id }), { action: 'Restored login', ref: e.username }, 'Login restored')}>
+                <Button size="sm" variant="secondary" icon={Undo2Icon} className="ml-auto" onClick={() => logins.save({ title: `Bring back the login of ${e.name}?`, lines: [['Role', ROLES[e.role].label]], yes: 'Yes, bring it back' }, { restore: e.id }, 'Login restored')}>
                   Restore
                 </Button>
               </li>
@@ -622,35 +678,6 @@ export function UsersPage() {
       </Card>
       {r !== undefined && <UserForm user={r} onClose={() => i(undefined)} />}
       {invite && <InviteSheet people={invite} onClose={() => setInvite(null)} />}
-      <PromptDialog
-        open={!!a}
-        onClose={() => o(null)}
-        title={`Reset password · ${a?.name}`}
-        label="New password"
-        hint="At least 8 characters with letters and numbers. Tell the user privately."
-        okText="Set password"
-        onOk={async (e) => {
-          let n = passwordProblem(e);
-          if (n) {
-            act(() => {
-              throw Error(n);
-            });
-            return;
-          }
-          let r = await hashPassword(e);
-          act(
-            (e) => {
-              e.users.find((e) => e.id === a.id).pass = r;
-            },
-            {
-              action: 'Reset password',
-              ref: a.username,
-            },
-            'Password reset'
-          );
-          o(null);
-        }}
-      />
     </>
   );
 }

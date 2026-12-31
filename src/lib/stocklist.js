@@ -29,7 +29,7 @@ export function wordsIn(q0, text) {
   });
 }
 
-/** One line for each SKU of the item list: { id, item, sku, name, cat, stock, conds }. */
+/** One line for each SKU of the item list: { id, item, sku, name, cat, stock, conds }. `mark`: this login knows only whether there is one, not how many. */
 export function skuRows(S) {
   const here = new Map();
   for (const u of S.units || []) if (HERE.includes(u.status)) here.set(u.item, [...(here.get(u.item) || []), u]);
@@ -37,6 +37,7 @@ export function skuRows(S) {
     .filter((i) => !i.deleted && !i.off)
     .map((item) => {
       const units = here.get(item.id) || [];
+      if (S.inStock) return { id: item.id, item, sku: item.sku || '', old: item.codes || [], name: nameOf(item), cat: categoryOf(item.cat).label, stock: S.inStock[item.id] ? 1 : 0, mark: true, conds: '', units: [] };
       return { id: item.id, item, sku: item.sku || '', old: item.codes || [], name: nameOf(item), cat: categoryOf(item.cat).label, stock: units.length, conds: condText(units), units };
     });
 }

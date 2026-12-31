@@ -36,7 +36,7 @@ test('salary sheet: attendance, incentive, advance → draft, approved (fixed), 
   assert.throws(() => A.saveSalarySheet(s, { staff: id, period: P, plus: 5 }, ca), /remark/);
   assert.throws(() => A.saveSalarySheet(s, { staff: id, period: P, advDed: 9000 }, ca), /Only ₹5,000 advance/);
   assert.throws(() => A.paySalary(s, { staff: id, period: P, date: TODAY }), /Approve/);
-  assert.throws(() => A.approveSalaries(s, { period: P, staff: [id] }, ca), /Only Hawas or Rifan/);
+  assert.throws(() => A.approveSalaries(s, { period: P, staff: [id] }, ca), /Only the owner or an admin/);
   A.approveSalaries(s, { period: P, staff: [id] }, hawas);
   A.addAdvance(s, { staff: id, amount: 1000, date: TODAY, acct: 'A-CASH' });
   assert.equal(line().net, 17800, 'approved figures do not move');
@@ -48,7 +48,7 @@ test('salary sheet: attendance, incentive, advance → draft, approved (fixed), 
   assert.equal(eng.money().total, 200000 - 6000 - 17800);
   assert.equal(eng.monthPL(P).sal, 6000 + 17800, 'what was paid in the period is its cost: the advances and the salary');
   tally(s);
-  assert.throws(() => A.reopenSalary(s, { period: P, staff: id }, hawas), /already paid/);
+  assert.throws(() => A.reopenSalary(s, { period: P, staff: id, reason: 'Typed wrong' }, hawas), /already paid/);
   const l = eng.staffLedger(id);
   assert.equal(l.closing, 19800 - 6000 - 17800, 'what is still to be taken back');
 });
@@ -66,7 +66,7 @@ test('December from Excel: approved, posted as expense of the period, money out,
   let c = A.checkSalaryRows(s, P, rows);
   assert.deepEqual(c.map((r) => [r.staff === id, r.isNew, r.net, r.leaveDed, r.diff, r.missingAdvance, r.bad.length]), [[true, false, 16900, 600, 0, 2000, 0], [false, true, 12000, 0, 0, 0, 0]]);
   assert.match(A.checkSalaryRows(s, P, [{ ...rows[0], paidFrom: 'Axis' }])[0].bad[0], /write Cash, Bank or UPI/);
-  assert.throws(() => A.importSalaries(s, { period: P, rows }, ca), /Only Hawas or Rifan/);
+  assert.throws(() => A.importSalaries(s, { period: P, rows }, ca), /Only the owner or an admin/);
   A.importSalaries(s, { period: P, rows }, hawas);
   const eng = createEngine(s);
   assert.deepEqual(eng.payroll(P).map((l) => [l.st.name, l.net, l.paid, l.status]), [['Nimisha', 16900, 16900, 'Paid'], ['New Person', 12000, 12000, 'Paid']]);

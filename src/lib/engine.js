@@ -1,8 +1,9 @@
 import { CAPITAL_KINDS, attachCapital } from './capital.js';
 import { leaveCut } from './attendance.js';
 import { attachDues } from './dues.js';
+import { holds, holdsNow, pfState } from './holds.js';
 import { attachProfit } from './profit.js';
-import { TODAY, companyPhone, daysBetween, inr } from './format.js';
+import { addDays, TODAY, companyPhone, daysBetween, inr } from './format.js';
 import { HOW, accountForMode, allAccounts, holder, howLabel } from './money.js';
 import { codesOf } from './sku.js';
 import { attachMoves } from './moves.js';
@@ -29,6 +30,7 @@ export function createEngine(e) {
     income: (e.income || []).filter((x) => x.status !== 'cancelled'),
     credits: (e.credits || []).filter((x) => x.status !== 'cancelled'),
   };
+  let heldUnits = null; // worked out once, when somebody asks
   let t = e.settings.periodRules || DEFAULT_PERIOD_RULES;
   let n = (e, n = 'date') => periodOfRecord(e, t, n);
   let r = (e) => periodOf(e, t);
@@ -877,6 +879,19 @@ export function createEngine(e) {
           go: '/stock?f=at_dealer',
         })
       );
+    // Proformas: one day before the hold ends, on the last day, and when it is over.
+    let tomorrow = addDays(NOW(), 1);
+    (e.proformas || [])
+      .filter((p) => (holdsNow(p, NOW()) && p.validUntil && p.validUntil <= tomorrow) || (pfState(p, NOW()) === 'expired' && daysBetween(p.validUntil, NOW()) <= 3))
+      .forEach((p) => {
+        let over = p.validUntil < NOW();
+        t.push({
+          lvl: over ? 'info' : 'warn',
+          t: `${p.id} ${over ? 'has expired' : p.validUntil === NOW() ? 'expires today' : 'expires tomorrow'}`,
+          d: `${l(p.contact).name}. ${over ? 'The items are free again. Open it to extend the date.' : 'After that the items are free again. Extend the date or make the bill.'}`,
+          go: `/sales?f=proforma&open=${encodeURIComponent(p.id)}`,
+        });
+      });
     ie()
       .filter((e) => ee(e) > 0 && oe(e) > 0)
       .forEach((e) =>
@@ -1171,7 +1186,9 @@ export function createEngine(e) {
     billStatusOf,
     originalBill,
     serialPending,
-    quoted: (u) => u?.status === 'in_stock' && !!(e.reserved?.[u.id] || (e.proformas || []).some((p) => p.status === 'draft' && !p.deleted && p.lines.some((x) => x.unit === u.id))),
+    /** '' or the number of the proforma that keeps this unit on hold. */
+    onHold: (u) => (!['in_stock', 'at_dealer'].includes(u?.status) ? '' : e.reserved ? e.reserved[u.id] || '' : (heldUnits ||= holds(e)).byUnit.get(u.id) || ''),
+    holdsNow: () => (heldUnits ||= holds(e)),
     kycOf,
     unitsWithoutBill,
     stockAgeing,

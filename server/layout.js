@@ -36,6 +36,8 @@ export const EXPORTS = [{ name: 'Exports', key: 'exports' }];
 export const BACKUPS = [{ name: 'Backups', key: 'backups' }];
 export const DAILY = [...BACKUPS, { name: 'Daily', key: 'backups-daily' }];
 export const RESTORE_TEST = [...BACKUPS, { name: 'Restore test', key: 'backups-test' }];
+/** Copies made right before a big change. */
+export const BEFORE = [...BACKUPS, { name: 'Before big changes', key: 'backups-before' }];
 /** The monthly report files: Reports/2026-12 December. The first folder name can be changed in Settings. */
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const reportFolder = (period, name = '') => [{ name: clean(name) || 'Reports', key: `reports:${clean(name) || 'Reports'}` }, { name: `${period} ${MONTH_NAMES[+period.slice(5, 7) - 1]}`, key: `reports:${clean(name) || 'Reports'}:${period}` }];

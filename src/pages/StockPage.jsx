@@ -4,10 +4,9 @@ import { useNavigate } from 'react-router';
 import { Chip, FilterChip } from '../components/chips.jsx';
 import { UnitStatus } from '../components/status.jsx';
 import { Badge, Button, Callout, Card, DefList, Empty, Field, Hint, Modal, PageHeader, SearchInput, Select, Sheet, TableExport, Tabs, cx } from '../components/ui.jsx';
-import { can, canAdd, seesCost, seesRange, seesRetail, seesWholesale } from '../lib/access.js';
+import { can, canAdd, seesCost, seesRetail, seesWholesale } from '../lib/access.js';
 import { alive, locationOf, markRepaired, receivePurchase, returnFromDealer, sendToDealer } from '../lib/actions.js';
 import { BillBadge, DocsPanel } from '../components/documents.jsx';
-import { rateText } from '../components/prices.jsx';
 import { pricesFor, rangeText } from '../lib/prices.js';
 import { DAY_STEPS, HERE, daysText, groupBySku, wordsIn } from '../lib/stocklist.js';
 import { ScanButton } from '../components/scan.jsx';
@@ -21,7 +20,7 @@ import { useRemove } from '../components/remove.jsx';
 /** Today's prices of an item, for its details. The wholesale price is in the data only when this login may see it. */
 const priceLines = (st, u) => {
   const p = pricesFor(st, { item: u.item, cond: u.cond });
-  return [p.max > 0 && ['Buying rate today', rateText(p)], p.retail > 0 && ['Retail price today', rangeText(p.retailMin, p.retail)], p.wholesale > 0 && ['Wholesale price today', rangeText(p.wholesaleMin, p.wholesale)]].filter(Boolean);
+  return [p.retail > 0 && ['Retail price today', rangeText(p.retailMin, p.retail)], p.wholesale > 0 && ['Wholesale price today', rangeText(p.wholesaleMin, p.wholesale)]].filter(Boolean);
 };
 function SendToDealerDialog({ unit, onClose }) {
   let { S, act } = useStore();
@@ -39,15 +38,15 @@ function SendToDealerDialog({ unit, onClose }) {
           </Button>
           <Button
             icon={SendIcon}
-            onClick={() =>
-              act(
+            onClick={async () =>
+              await act(
                 (t) => sendToDealer(t, unit.id, a),
                 {
                   action: 'Sent to dealer',
                   ref: unit.id,
                   detail: i.find((e) => e.id === a)?.name,
                 },
-                'Sent · delivery challan made'
+                'Sent · delivery challan made', { ask: { title: `Send ${unit.serial} to ${i.find((e) => e.id === a)?.name}?`, text: 'A delivery challan is made. It is not sold yet.', yes: 'Yes, it is sent' } }
               ) && onClose()
             }
           >
@@ -102,7 +101,7 @@ function UnitDetail({ id, onClose, onSend }) {
                       action: 'Marked goods received',
                       ref: s.pb,
                     },
-                    'Received — now in stock'
+                    'Received — now in stock', { ask: { title: 'Are these goods here?', text: 'Then they are in stock.', yes: 'Yes, received' } }
                   )
                 }
               >
@@ -125,7 +124,7 @@ function UnitDetail({ id, onClose, onSend }) {
                       action: 'Returned from dealer',
                       ref: s.id,
                     },
-                    'Back in stock'
+                    'Back in stock', { ask: { title: `Is ${s.serial} back from the dealer?`, yes: 'Yes, it is back' } }
                   )
                 }
               >
@@ -133,7 +132,7 @@ function UnitDetail({ id, onClose, onSend }) {
               </Button>
             )}
             {s.status === 'damaged' && (
-              <Button variant="soft" onClick={() => act((e) => markRepaired(e, s.id), { action: 'Marked repaired', ref: s.serial }, 'Back in stock')}>
+              <Button variant="soft" onClick={() => act((e) => markRepaired(e, s.id), { action: 'Marked repaired', ref: s.serial }, 'Back in stock', { ask: { title: `Is ${s.serial} repaired?`, text: 'Then it can be sold again.', yes: 'Yes, repaired' } })}>
                 Repaired
               </Button>
             )}
@@ -340,7 +339,6 @@ function SkuGroup({ g, view, open, onToggle, onUnit, tick, prices, cols }) {
           <span className="text-muted">{g.cat}</span>
           <span>{g.conds || '—'}</span>
           <span className={cx('num', old ? 'font-bold text-neg' : 'text-muted')}>{daysText(days) || '—'}</span>
-          {prices.range && <span className="num text-right text-muted">{rateText(p) || '—'}</span>}
           {prices.retail && <span className="num text-right font-semibold">{price || '—'}</span>}
           {prices.whole && <span className="num text-right">{whole || '—'}</span>}
           {seesCost(user) && view !== 'models' && <span className="num text-right font-semibold">{n ? inr(value) : '—'}</span>}
@@ -381,7 +379,7 @@ export function StockPage() {
   const units = (st) => S.units.filter((u) => u.status === st);
   const lists = {
     in_stock: units('in_stock'),
-    reserved: S.units.filter((u) => u.status === 'at_dealer' || c.quoted(u)),
+    reserved: S.units.filter((u) => u.status === 'at_dealer' || c.onHold(u)),
     incoming: c.incomingUnits(),
     sold: units('sold'),
     damaged: units('damaged'),
@@ -434,10 +432,10 @@ export function StockPage() {
   const filtered = Object.values(by).some(Boolean) || !!q.trim();
   const extra = MORE.find(([k]) => k === view);
 
-  const prices = { whole: seesWholesale(user), retail: seesRetail(user), range: view === 'models' && seesRange(user, S.settings) && (S.priceList || []).some((r) => +r.max > 0) };
+  const prices = { whole: seesWholesale(user), retail: seesRetail(user) };
   const cost = full && view !== 'models';
-  const cols = ['minmax(150px,2.2fr)', 'minmax(90px,1fr)', 'minmax(70px,1fr)', '80px', prices.range && '118px', prices.retail && '136px', prices.whole && '136px', cost && '86px', '106px', '16px'].filter(Boolean).join(' ');
-  const heads = ['SKU', 'Category', 'Condition', 'Days', prices.range && ['Buying rate'], prices.retail && ['Retail'], prices.whole && ['Wholesale'], cost && ['Cost'], ['Quantity'], ''].filter((x) => x !== false);
+  const cols = ['minmax(130px,2.2fr)', 'minmax(80px,1fr)', 'minmax(58px,1fr)', 'minmax(62px,80px)', prices.retail && 'minmax(122px,136px)', prices.whole && 'minmax(122px,136px)', cost && '78px', 'minmax(92px,106px)', '16px'].filter(Boolean).join(' ');
+  const heads = ['SKU', 'Category', 'Condition', 'Days', prices.retail && ['Retail'], prices.whole && ['Wholesale'], cost && ['Cost'], ['Quantity'], ''].filter((x) => x !== false);
   const table = () => [
     ['SKU', 'Item', 'Category', 'Condition', 'Serial / IMEI', 'Stock no', 'Status', 'Days in stock', 'Place', 'Bought by', ...(prices.retail ? ['Retail min', 'Retail max'] : []), ...(prices.whole ? ['Wholesale min', 'Wholesale max'] : []), ...(full ? ['Seller', 'Cost'] : [])],
     ...groups.flatMap((g) => {
@@ -446,7 +444,7 @@ export function StockPage() {
       if (!g.units.length) return [[g.sku, g.name, g.cat, '', '', '', 'No stock', '', '', '', ...money, ...(full ? ['', ''] : [])]];
       return g.units.map((u) => {
         const pb = c.P(u.pb) || {};
-        return [g.sku, g.name, g.cat, u.cond, u.serial, u.id, { in_stock: c.quoted(u) ? 'Reserved' : 'In stock', at_dealer: 'Reserved', sold: 'Sold', incoming: 'On the way', damaged: 'Damaged', sent_back: 'Sent back' }[u.status] || 'Returned', u.status === 'sold' ? '' : c.unitAge(u), locationOf(u, S.settings), pb.staff ? c.staffName(pb.staff) : '', ...money, ...(full ? [c.C(pb.contact).name, Math.round(c.unitCost(u))] : [])];
+        return [g.sku, g.name, g.cat, u.cond, u.serial, u.id, { in_stock: c.onHold(u) ? `On hold ${c.onHold(u) === true ? '' : c.onHold(u)}`.trim() : 'In stock', at_dealer: 'Reserved', sold: 'Sold', incoming: 'On the way', damaged: 'Damaged', sent_back: 'Sent back' }[u.status] || 'Returned', u.status === 'sold' ? '' : c.unitAge(u), locationOf(u, S.settings), pb.staff ? c.staffName(pb.staff) : '', ...money, ...(full ? [c.C(pb.contact).name, Math.round(c.unitCost(u))] : [])];
       });
     }),
   ];
@@ -532,7 +530,7 @@ export function StockPage() {
               )}
             </div>
           )}
-          <Hint>An item comes here when its purchase is marked received. Reserved: a dealer has it, or it is in an open quotation.</Hint>
+          <Hint>An item comes here when its purchase is marked received. Reserved: a dealer has it, or it is on hold for a proforma.</Hint>
         </div>
       </Card>
       {del.ui}

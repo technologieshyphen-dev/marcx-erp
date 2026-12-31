@@ -25,7 +25,7 @@ import {
 import { can, canAdd, canAsk, isAdmin, seesInvestors } from '../lib/access.js';
 import { addCapitalEntry, addExpense } from '../lib/actions.js';
 import { advanceCandidates } from '../lib/salary.js';
-import { EnteredBy, EntryDate } from '../components/entry.jsx';
+import { ByFilter, EnteredBy, EntryDate } from '../components/entry.jsx';
 import { MoveAdvances, ToDrawing } from '../components/expenses.jsx';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { useChange } from '../lib/useChange.js';
@@ -51,7 +51,7 @@ function ExpenseForm({ onClose, edit }) {
   let [who, setWho] = useState('');
   let nav = useNavigate();
   let partners = c.partners();
-  // Profit and commission for a partner or investor: with the name, only by Hawas.
+  // Profit and commission for a partner or investor: with the name, only by the owner.
   let people = seesInvestors(user) ? S.investors.filter((p) => !p.of) : [];
   let drawing = !edit && kind === 'drawing';
   let [r, i] = useState({
@@ -93,17 +93,17 @@ function ExpenseForm({ onClose, edit }) {
           </Button>
           <Button
             disabled={uploading || (drawing && !who)}
-            onClick={() => {
+            onClick={async () => {
               if (drawing) {
-                act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved') && onClose();
+                await act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved', { ask: { title: `Drawing of ${c.person(who).name}?`, lines: [['Amount', inr(+r.amount || 0), true], ['Date', fmtDate(r.date)]], text: 'It goes off the partner’s own account. The profit does not change.', yes: 'Yes, save' } }) && onClose();
                 return;
               }
               if (edit) {
-                if (change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
+                if (await change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
                 return;
               }
               let pending = false;
-              act(
+              await act(
                 (e) => {
                   let id = addExpense(e, { ...r, byAdmin: isApprover(user) });
                   if (e.expenses.find((x) => x.id === id).status === 'pending') {
@@ -116,7 +116,7 @@ function ExpenseForm({ onClose, edit }) {
                   action: 'Added expense',
                   detail: `${r.cat} ${inr(r.amount)}`,
                 },
-                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved')
+                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), { ask: { title: 'Save this expense?', lines: [[r.cat, inr(+r.amount || 0), true], r.desc && [r.desc], ['Date', fmtDate(r.date)]].filter(Boolean).map((l) => (l.length === 1 ? l[0] : l)), yes: `Yes, ${inr(+r.amount || 0)} is paid` } }
               ) && onClose();
             }}
           >
@@ -263,7 +263,7 @@ function ExpenseForm({ onClose, edit }) {
           )}
           {limit > 0 && +r.amount > limit && !isApprover(user) && !drawing && (
             <div className="sm:col-span-2 rounded-xl bg-warn-soft px-3 py-2 text-[12.5px] font-semibold text-warn">
-              Above the {inr(limit)} limit — it counts in the books after Hawas or Rifan approves it.
+              Above the {inr(limit)} limit — it counts in the books after the owner or an admin approves it.
             </div>
           )}
         </div>
@@ -290,6 +290,7 @@ export function ExpensesPage() {
   let income = view === 'income';
   let [o, s] = useState('');
   let [c, l] = useState('');
+  let [by, setBy] = useState('');
   let del = useRemove('expenses');
   let nav = useNavigate();
   let salaries = can(user, 'payroll') ? t.monthPL(month).sal : 0;
@@ -307,7 +308,7 @@ export function ExpensesPage() {
     }
   };
   let d = all
-    .filter((e) => (!c || e.cat === c) && textMatch(o, [e.cat, e.desc, e.mode, acctName(e)]))
+    .filter((e) => (!c || e.cat === c) && (!by || t.enteredBy(e) === by) && textMatch(o, [e.cat, e.desc, e.mode, acctName(e)]))
     .sort((e, t) => t.date.localeCompare(e.date));
   let f = EXPENSE_CATS.map((e) => [e, u.filter((t) => t.cat === e).reduce((e, t) => e + t.amount, 0)])
     .filter((e) => e[1] > 0)
@@ -385,7 +386,10 @@ export function ExpensesPage() {
                 In Payroll they are taken off the salary, and nothing is counted twice.
               </Callout>
             )}
-            <SearchInput value={o} onChange={s} placeholder="Search category, description…" />
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <SearchInput value={o} onChange={s} placeholder="Search category, description…" className="flex-1" />
+              <ByFilter rows={all} value={by} onChange={setBy} className="sm:w-48" />
+            </div>
             <DataTable
               rows={d}
               onRow={(e) => setOpenId(e.id)}

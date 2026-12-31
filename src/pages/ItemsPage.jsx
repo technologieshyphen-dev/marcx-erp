@@ -31,9 +31,9 @@ function ItemForm({ item, onClose }) {
   const [f, setF] = useState(() => (item ? { ...item } : { cat: 'AC', brand: '', model: '', sku: '' }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   const { sku, ok } = skuState(S, f);
-  const save = () => {
+  const save = async () => {
     const codes = item && sku !== item.sku ? ` · ${item.sku} → ${sku}` : '';
-    act((s) => addItem(s, { ...f, sku }), { action: item ? 'Edited item' : 'Added item', ref: sku, detail: `${f.brand} ${f.model}${codes}` }, 'Item saved') && onClose();
+    await act((s) => addItem(s, { ...f, sku }), { action: item ? 'Edited item' : 'Added item', ref: sku, detail: `${f.brand} ${f.model}${codes}` }, 'Item saved', { ask: { title: item ? `Change ${item.sku}?` : `Add ${sku}?`, lines: [item && item.sku !== sku && ['SKU', `${item.sku} → ${sku}`, true], `${f.brand} ${f.model}`.trim()], effect: false, money: false, yes: 'Yes, save' } }) && onClose();
   };
   return (
     <Modal
@@ -228,7 +228,7 @@ export function ItemsPage() {
                     isAdmin(user) && (
                       <span className="flex justify-end" onClick={(x) => x.stopPropagation()}>
                         {e.deleted ? (
-                          <Button size="sm" variant="secondary" onClick={() => act((n) => restoreRecord(n, { collection: 'items', id: e.id }), { action: 'Restored item', ref: e.sku }, 'Item restored')}>
+                          <Button size="sm" variant="secondary" onClick={() => act((n) => restoreRecord(n, { collection: 'items', id: e.id }), { action: 'Restored item', ref: e.sku }, 'Item restored', { ask: { title: `Bring back ${e.sku}?`, yes: 'Yes, bring it back' } })}>
                             Restore
                           </Button>
                         ) : (

@@ -14,7 +14,7 @@ const TITLES = {
   capital: 'Partner & investor ledger', shares: 'Investor profit shares', attendance: 'Attendance', closings: 'Closed months', priceList: 'Price list', docs: 'Files on purchases', jobs: 'Repair job cards', followups: 'Follow-ups', changes: 'Approvals', mails: 'E-mails sent', waLog: 'WhatsApp sent', bin: 'Recycle bin', audit: 'Audit log',
 };
 const ORDER = Object.keys(TITLES);
-const HIDDEN = { users: ['pass', 'invite'], docs: ['fileId'], receipts: ['shot'], changes: ['args', 'before', 'after'], staff: ['photo'], bin: ['rows', 'links', 'line'], bankChecks: ['lines', 'notes'], mails: ['html', 'text'] };
+const HIDDEN = { users: ['pass', 'invite', 'sessions', 'out', 'devices', 'passkeys', 'keys', 'hasPass', 'since', 'aiSince'], docs: ['fileId'], receipts: ['shot'], changes: ['args', 'before', 'after'], staff: ['photo'], bin: ['rows', 'links', 'line'], bankChecks: ['lines', 'notes'], mails: ['html', 'text'] };
 
 const isPlain = (v) => v && typeof v === 'object' && !Array.isArray(v);
 

@@ -9,13 +9,13 @@ export const ROLES = {
     label: 'Partner / Admin',
     short: 'Admin',
     tone: 'brand',
-    desc: 'Same as super admin, but cannot delete, sees no partner or investor account, and cannot change owner or admin logins',
+    desc: 'Adds and corrects entries, sees all prices and the profit. Cannot delete, and has no logins, security, “Live”, bill numbers, month rule or partner accounts',
   },
   accountant: {
     label: 'Accountant / CA',
     short: 'CA',
     tone: 'ok',
-    desc: 'All books with every price, buyer and profit, GST workspace, reports; no settings or users. Only Hawas can make this login',
+    desc: 'All books with every price, buyer and profit, GST workspace, reports; no settings or users. Only the owner can make this login',
   },
   ops: {
     label: 'Office manager',
@@ -27,7 +27,7 @@ export const ROLES = {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Attendance, leave and pay of their own; adds purchases and sales; sees the retail price. No old prices, no buyers, no cost, profit or cash',
+    desc: 'Only their own work: their purchases, sellers and files, the purchase price list, their attendance, leave and salary. No stock, no sales (unless “Sales” is ticked), nothing of the company or of others',
   },
   billing: {
     label: 'Billing – GST bills only',
@@ -113,7 +113,7 @@ export const PERMISSIONS = {
     followups: ACCESS_FULL,
     custdocs: ACCESS_FULL,
   },
-  // No page with old prices, buyers, dues or bank lines: those are for Hawas and Rifan only.
+  // No page with old prices, buyers, dues or bank lines: those are for the owner and the admins only.
   ops: {
     items: ACCESS_FULL,
     attendance: ACCESS_FULL,
@@ -133,21 +133,18 @@ export const PERMISSIONS = {
     custdocs: ACCESS_FULL,
   },
   staff: {
-    items: ACCESS_VIEW,
-    attendance: ACCESS_OWN,
-    staffprofit: ACCESS_OWN,
-    hr: ACCESS_OWN,
     home: ACCESS_OWN,
-    stock: ACCESS_VIEW,
     purchases: ACCESS_OWN,
-    sales: ACCESS_VIEW,
+    sales: ACCESS_OWN, // only when “Sales” is ticked for the login, see can()
+    bills: ACCESS_OWN,
+    prices: ACCESS_OWN,
     contacts: ACCESS_VIEW,
+    custdocs: ACCESS_VIEW,
+    mymoney: ACCESS_OWN,
+    attendance: ACCESS_OWN,
+    hr: ACCESS_OWN,
     payroll: ACCESS_OWN,
     approvals: ACCESS_OWN,
-    prices: ACCESS_OWN,
-    bills: ACCESS_OWN,
-    followups: ACCESS_OWN,
-    custdocs: ACCESS_VIEW,
   },
   billing: {
     home: ACCESS_OWN,
@@ -166,33 +163,37 @@ export const PERMISSIONS = {
     investors: ACCESS_OWN,
   },
 };
-// Admin (Rifan) has the same powers as the super admin; saveUser stops admins changing owner/admin logins.
-// The accounts of partners and investors are for the owner alone.
-PERMISSIONS.admin = Object.fromEntries(Object.entries(PERMISSIONS.owner).filter(([area]) => area !== 'investors'));
+// An admin adds and corrects entries and sees the prices and the profit. Deleting, logins, security, "Live", bill numbers, the
+// month rule and the accounts of partners and investors are for the owner alone.
+PERMISSIONS.admin = Object.fromEntries(Object.entries(PERMISSIONS.owner).filter(([area]) => !['investors', 'users'].includes(area)));
+/** They see the whole book, so they sign in with a code as well, and are signed out after 30 minutes without use. */
+export const STRONG_ROLES = ['owner', 'admin', 'accountant'];
 /** Roles that may approve change requests and see everything. */
 export const ADMIN_ROLES = ['owner', 'admin'];
 export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
 export const isOwner = (u) => u?.role === 'owner';
-/** Who put money in, what they get, their history: only Hawas. Everybody else gets the sums without names (server/policy.js). */
+/** Who put money in, what they get, their history: only the owner. Everybody else gets the sums without names (server/policy.js). */
 export const seesInvestors = isOwner;
 /**
  * Old prices: what we paid before, what an item was sold for, who bought it, the profit on an item, dues.
- * Only Hawas and Rifan (and an accountant, whose login only Hawas can make: he works with the whole book).
+ * Only the owner and the admins (and an accountant, whose login only the owner can make: he works with the whole book).
  * Every other login gets them neither on the screen nor from the server (server/policy.js). What somebody
  * entered today stays readable for him until midnight, so that he can finish the bill and send it.
  */
 export const seesPast = (u) => isAdmin(u) || u?.role === 'accountant';
 export const seesDues = seesPast;
 export const seesCost = seesPast;
-/** Today's buying rate from the Prices page: Hawas can hide it from everybody who does not see the old prices (Settings). */
-export const seesRange = (u, settings) => seesPast(u) || (!!u && ['staff', 'ops'].includes(u.role) && settings?.staffSeesRange !== false);
+/** Staff see only their own work: their purchases, sellers and files. Not the stock, not the bills of others, no sum of the company. */
+export const ownWorkOnly = (u) => u?.role === 'staff';
+/** Staff buy; selling is ticked by the owner for one login (Users & roles, “May add new entries in”). */
+const sellsHere = (u) => u?.role !== 'staff' || (Array.isArray(u.adds) && u.adds.includes('sales'));
 /** May this login open the page a link leads to? Used for alerts, which are worked out from what the login has. */
 const LINK_AREA = { profit: 'partners', dues: 'dues', party: 'dues', banking: 'banking', payments: 'payments', receipts: 'receipts', expenses: 'expenses', credit: 'credit', reports: 'reports', gst: 'gst', investors: 'investors', payroll: 'payroll', returns: 'returns', settings: 'settings', users: 'users', audit: 'audit', sheet: 'settings' };
 export const mayOpen = (u, path) => {
   const page = String(path || '').split(/[/?#]/)[1] || '';
   return !LINK_AREA[page] || !!PERMISSIONS[u?.role]?.[LINK_AREA[page]];
 };
-/** Which selling price a login sees, everywhere: Hawas chooses it in Users & roles. */
+/** Which selling price a login sees, everywhere: the owner chooses it in Users & roles. */
 export const PRICE_SHOWN = [['retail', 'Retail only'], ['wholesale', 'Wholesale only'], ['both', 'Both']];
 /** 'retail' | 'wholesale' | 'both', '' for an investor. The owner and the admins see both. (`wholesale`: the tick of older logins) */
 export const priceShown = (u) => (isAdmin(u) ? 'both' : !u || u.role === 'investor' ? '' : PRICE_SHOWN.some(([k]) => k === u.priceShown) ? u.priceShown : u.wholesale === true ? 'both' : 'retail');
@@ -209,12 +210,16 @@ export const ADD_AREAS = [
   ['payroll', 'Payroll'],
 ];
 /** Where this role can add when nothing is chosen for the login. */
-export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMISSIONS[role]?.[a] === 'full' || (role === 'staff' && ['purchases', 'sales'].includes(a)));
+export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMISSIONS[role]?.[a] === 'full' || (role === 'staff' && a === 'purchases'));
+/** The ticks that make sense for a role. */
+export const addAreasFor = (role) => ADD_AREAS.filter(([a]) => PERMISSIONS[role]?.[a] || (role === 'staff' && a === 'payments'));
 /** May this login enter something new there? */
 export const canAdd = (u, area) => {
   if (!u || u.role === 'investor') return false;
   if (area === 'investors') return isOwner(u);
   if (isAdmin(u)) return true;
+  // paying a seller later than with the bill: only when it is ticked, and only for the own purchases
+  if (ownWorkOnly(u) && area === 'payments') return Array.isArray(u.adds) && u.adds.includes('payments');
   if (!PERMISSIONS[u.role]?.[area]) return false; // a page the role cannot open
   return (Array.isArray(u.adds) ? u.adds : roleAdds(u.role)).includes(area);
 };
@@ -222,6 +227,7 @@ export const can = (e, t, n = 'view') => {
   if (!e) {
     return false;
   }
+  if (t === 'sales' && !sellsHere(e)) return false;
   let r = PERMISSIONS[e.role]?.[t];
   if (n !== 'view' && Array.isArray(e.adds) && !isAdmin(e) && ADD_AREAS.some(([a]) => a === t) && !e.adds.includes(t)) return false;
   return r ? n === 'view' || (n === 'own' && r === 'own') || r === 'full' : false;
@@ -236,6 +242,7 @@ export const AREAS = [
   ['sales', 'Sales'],
   ['receipts', 'Dealer receipts'],
   ['contacts', 'Contacts'],
+  ['mymoney', 'My transactions'],
   ['payments', 'Payments'],
   ['banking', 'Cash & Bank'],
   ['expenses', 'Expenses'],
@@ -288,5 +295,5 @@ export const passwordProblem = (e) =>
       ? 'Use letters and numbers'
       : '';
 
-/** May correct or void money records here: directly (admins) or as a request that Hawas or Rifan approves. */
+/** May correct or void money records here: directly (admins) or as a request that the owner or an admin approves. */
 export const canAsk = (user, area) => can(user, area, 'full') || (user?.role === 'ops' && can(user, area));

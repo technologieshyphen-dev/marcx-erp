@@ -33,8 +33,9 @@ import {
 } from 'recharts';
 import { CheckCard } from '../components/attendance.jsx';
 import { StartList } from '../components/realStart.jsx';
+import { HoldCard } from '../components/proforma.jsx';
 import { TodayList } from '../components/today.jsx';
-import { IncentiveList, TargetBar } from './StaffProfitPage.jsx';
+import { TargetBar } from './StaffProfitPage.jsx';
 import { MyAccount } from './InvestorsPage.jsx';
 import { MoneyNowCard } from '../components/money.jsx';
 import { MoneyLines } from '../components/entry.jsx';
@@ -202,6 +203,7 @@ function OwnerHome() {
       <PeriodChip />
       <StartList />
       <AttentionStrip />
+      {can(user, 'sales') && <HoldCard onOpen={() => a('/sales?f=proforma')} />}
       {user.staffId && <TodayList compact />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="In stock now" value={`${o.length} ${o.length === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `${inr(o.reduce((t, n) => t + e.unitCost(n), 0))} at purchase price` : ''} icon={BoxesIcon} onClick={() => a('/stock')} />
@@ -503,15 +505,19 @@ function OwnMoneyCard() {
   );
 }
 
-/** A staff login: only their own work, attendance and pay. The figures come from the server. */
+/** A staff login: only its own work, attendance and pay. The server sends nothing else to it. */
 function StaffHome() {
   const { c, S, user, month } = useStore();
   const nav = useNavigate();
   const me = c.byId(S.staff, user.staffId);
-  if (!me) return <Empty text="Your login is not linked to a staff member yet. Ask Hawas." />;
-  const mine = S.mine?.kind === 'staff' ? S.mine : null;
-  const r = mine?.months?.[month];
+  if (!me) return <Empty text="Your login is not linked to a staff member yet. Ask the owner." />;
   const pay = c.payroll(month).find((l) => l.st.id === me.id);
+  const buys = c.purchases();
+  const items = (list) => list.reduce((a, p) => a + p.lines.length, 0);
+  const money = (list) => list.reduce((a, p) => a + (+p.total || 0), 0);
+  const today = buys.filter((p) => p.date === TODAY);
+  const now = buys.filter((p) => c.pOf(p) === month);
+  const sold = buys.flatMap((p) => p.lines).filter((u) => c.U(u)?.status === 'sold').length;
   return (
     <>
       <PageHeader
@@ -534,24 +540,35 @@ function StaffHome() {
         }
       />
       <CheckCard />
-      <TodayList />
       <PeriodChip />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={`Bought in ${periodShort(month)}`} value={r?.bought ?? 0} icon={ShoppingCartIcon} onClick={() => nav('/staff-profit')} />
-        <Stat label="Sold of what I bought" value={r?.sold ?? 0} icon={ReceiptIcon} tone="ok" onClick={() => nav('/staff-profit')} />
-        <Stat label="Still to sell" value={mine?.toSell.length ?? 0} icon={BoxesIcon} tone="accent" onClick={() => nav('/staff-profit')} />
+        <Stat label="I bought today" value={items(today)} sub={inr(money(today))} icon={ShoppingCartIcon} onClick={() => nav('/purchases')} />
+        <Stat label={`I bought in ${periodShort(month)}`} value={items(now)} sub={inr(money(now))} icon={ShoppingCartIcon} tone="accent" onClick={() => nav('/purchases')} />
+        <Stat label="Sold of my items" value={sold} sub={`of ${items(buys)} I bought`} icon={BoxesIcon} tone="ok" onClick={() => nav('/purchases')} />
         {pay && !pay.inactive && <Stat label="My salary this month" value={inr(pay.net)} sub={pay.paid ? `${inr(pay.paid)} paid` : `On ${fmtDate(c.pRange(month).end)}`} icon={WalletIcon} tone="warn" onClick={() => nav('/payroll')} />}
       </div>
-      {r && (
-        <Card title="Target of this month" icon={TargetIcon}>
-          <TargetBar r={r} />
-        </Card>
-      )}
-      {mine?.incentive && (
-        <Card title="Incentive" sub={`${fmtDate(mine.incentive.from)} to ${fmtDate(mine.incentive.to)}`}>
-          <IncentiveList plan={mine.incentive} one="My profit" />
-        </Card>
-      )}
+      <Card title="My last purchases" actions={<Button variant="ghost" size="sm" onClick={() => nav('/my-transactions')}>My transactions</Button>}>
+        {buys.length ? (
+          <ul className="divide-y divide-line">
+            {[...buys]
+              .sort((a, b) => b.date.localeCompare(a.date) || String(b.enteredAt || '').localeCompare(String(a.enteredAt || '')))
+              .slice(0, 6)
+              .map((p) => (
+                <li key={p.id}>
+                  <button type="button" onClick={() => nav(`/purchases?open=${encodeURIComponent(p.id)}`)} className="flex min-h-14 w-full items-center gap-3 py-2 text-left">
+                    <span className="min-w-0 flex-1">
+                      <b className="block truncate text-[14px]">{p.lines.map((u) => c.uname(c.U(u))).join(', ')}</b>
+                      <span className="block truncate text-[12.5px] text-muted">{[fmtDate(p.date), c.C(p.contact).name, c.billNo(p.id)].join(' · ')}</span>
+                    </span>
+                    <b className="num">{inr(p.total)}</b>
+                  </button>
+                </li>
+              ))}
+          </ul>
+        ) : (
+          <Empty text="No purchase yet. Press “Purchase” to enter the first one." />
+        )}
+      </Card>
     </>
   );
 }
@@ -561,7 +578,7 @@ function InvestorHome() {
   return (
     <>
       <PageHeader main={false} title={`${greeting()}, ${r?.name || user.name}`} sub={S.settings.company} />
-      {r ? <MyAccount /> : <Empty text="Your login is not linked to an account yet. Ask Hawas." />}
+      {r ? <MyAccount /> : <Empty text="Your login is not linked to an account yet. Ask the owner." />}
     </>
   );
 }

@@ -17,16 +17,17 @@ const MAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ---- "Live" -------------------------------------------------------------------------------------------------------
 function StartLive({ onClose }) {
-  const { S, c, toast, syncNow } = useStore();
+  const { S, c, toast, syncNow, health } = useStore();
   const nav = useNavigate();
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [mail, setMail] = useState({ challenge: '', code: '' });
   const t = c.totalProfit();
   const wrong = Math.abs(t.difference) > 1;
   const go = async () => {
     setBusy(true);
     try {
-      await api.live({ on: true });
+      await api.live({ on: true, challenge: mail.challenge, code: mail.code });
       await syncNow();
       toast('“Live” is on. The full backup is in Google Drive');
       onClose();
@@ -47,7 +48,7 @@ function StartLive({ onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={RocketIcon} disabled={!sure || wrong || busy} onClick={go}>
+          <Button icon={RocketIcon} disabled={!sure || wrong || busy || (health?.mail && mail.code.length !== 6)} onClick={go}>
             {busy ? 'Making the backup…' : 'Backup, then switch on'}
           </Button>
         </>
@@ -72,6 +73,7 @@ function StartLive({ onClose }) {
         <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-line px-3.5 font-semibold">
           <input type="checkbox" className="h-5 w-5" checked={sure} onChange={(e) => setSure(e.target.checked)} /> The December numbers are checked and right
         </label>
+        {health?.mail && sure && !wrong && <EmailCode purpose="live" value={mail} onChange={setMail} disabled={busy} />}
       </div>
     </Modal>
   );
@@ -128,7 +130,7 @@ export function LiveCard() {
   const owner = user.role === 'owner';
   const older = importOpen(S.settings);
   return (
-    <Card title="Live" icon={PlayIcon} sub={on ? `On since ${fmtDateTime(live.at)}, by ${live.by}` : 'Off: dates can be chosen, and Hawas and Rifan can correct entries directly'} actions={<Badge tone={on ? 'ok' : 'muted'}>{on ? 'On' : 'Off'}</Badge>}>
+    <Card title="Live" icon={PlayIcon} sub={on ? `On since ${fmtDateTime(live.at)}, by ${live.by}` : 'Off: dates can be chosen, and the owner and the admins can correct entries directly'} actions={<Badge tone={on ? 'ok' : 'muted'}>{on ? 'On' : 'Off'}</Badge>}>
       <div className="grid gap-4">
         {on ? (
           <p className="text-[13.5px]">
@@ -150,7 +152,8 @@ export function LiveCard() {
                         else s.settings.importUntil = new Date(Date.now() + 2 * 3600e3).toISOString();
                       },
                       { action: older ? 'Closed the book for older dates' : 'Allowed older dates for 2 hours', detail: '' },
-                      older ? 'Only today again' : 'You can enter older dates for 2 hours'
+                      older ? 'Only today again' : 'You can enter older dates for 2 hours',
+                      older ? {} : { ask: { title: 'Allow older dates for 2 hours?', text: 'Only you can enter them. Each such entry is written into the audit log.', yes: 'Yes, allow' } }
                     )
                   }
                 >
@@ -167,7 +170,7 @@ export function LiveCard() {
             )}
           </div>
         )}
-        {older && <Callout tone="warn">Older dates are open till {fmtDateTime(S.settings.importUntil)}, only for Hawas. Every such entry is written into the audit log.</Callout>}
+        {older && <Callout tone="warn">Older dates are open till {fmtDateTime(S.settings.importUntil)}, only for the owner. Every such entry is written into the audit log.</Callout>}
         {owner && (
           <div className="flex flex-wrap items-end gap-2">
             <Field label="Approval e-mails go to" className="min-w-[220px] flex-1" hint={`Now: ${approvalMails(S).join(', ') || 'nobody has an e-mail address yet'}`}>
@@ -186,7 +189,8 @@ export function LiveCard() {
                     s.settings.approvalMail = m;
                   },
                   { action: 'Changed the approval e-mail', detail: mail.trim() || 'all admins' },
-                  'Saved'
+                  'Saved',
+                  { ask: { title: 'Change where the approval e-mails go?', lines: [['From now on', mail.trim() || 'All owners and admins']], yes: 'Yes, change' } }
                 )
               }
             >
@@ -216,7 +220,8 @@ export function ReportSettingsCard() {
         s.settings.reports = { ...s.settings.reports, list: f.list.length === Object.keys(REPORTS).length ? [] : f.list, folder: f.folder.trim(), after: +f.after || 0, mails: f.mails.trim(), off: f.off };
       },
       { action: 'Changed the month report settings', detail: `${f.list.length} reports${f.off ? ', automatic saving off' : ''}` },
-      'Saved'
+      'Saved',
+      { ask: { title: 'Save the month report settings?', lines: [['Reports in the file', String(f.list.length)], ['Saved by itself', f.off ? 'No' : 'Yes'], ['Message to', f.mails.trim() || approvalMails(S).join(', ')]], yes: 'Yes, save' } }
     );
   return (
     <Card title="Month report" icon={FileTextIcon} sub="One PDF, one Excel and a full backup of every month, saved in Google Drive" actions={<Button size="sm" variant="secondary" onClick={() => nav('/reports?f=saved')}>Saved reports</Button>}>
@@ -269,11 +274,11 @@ export function BillNumberCard() {
           </Field>
         </div>
         {user.role === 'owner' ? (
-          <Button className="justify-self-start" disabled={`${f.prefix}-${next}` === nextSaleName(S)} onClick={() => act((s) => setSaleSeries(s, { prefix: f.prefix, next }), { action: 'Changed the sale bill number', detail: `next ${f.prefix}-${next}` }, 'Saved') && setF({ ...f, next: '' })}>
+          <Button className="justify-self-start" disabled={`${f.prefix}-${next}` === nextSaleName(S)} onClick={async () => (await act((s) => setSaleSeries(s, { prefix: f.prefix, next }), { action: 'Changed the sale bill number', detail: `next ${f.prefix}-${next}` }, 'Saved', { ask: { title: 'Change the sale bill number?', lines: [['Next bill now', nextSaleName(S)], ['Next bill then', `${f.prefix}-${next}`, true]], text: 'Bills that are made keep their numbers.', word: 'CHANGE', yes: 'Yes, change the number' } })) && setF({ ...f, next: '' })}>
             Save
           </Button>
         ) : (
-          <Hint>Only Hawas can change it.</Hint>
+          <Hint>Only the owner can change it.</Hint>
         )}
         <Hint>One running number for GST bills and normal bills together. The same number is never given twice, and a cancelled bill keeps its number.</Hint>
       </div>
@@ -300,11 +305,11 @@ export function PurchaseNumberCard() {
           </div>
         </Field>
         {user.role === 'owner' ? (
-          <Button className="justify-self-start" disabled={`MX-${next}` === now} onClick={() => act((s) => setBuySeries(s, next), { action: 'Changed the purchase bill number', detail: `next MX-${next}` }, 'Saved') && setV('')}>
+          <Button className="justify-self-start" disabled={`MX-${next}` === now} onClick={async () => (await act((s) => setBuySeries(s, next), { action: 'Changed the purchase bill number', detail: `next MX-${next}` }, 'Saved', { ask: { title: 'Change the purchase bill number?', lines: [['Next bill now', now], ['Next bill then', `MX-${next}`, true]], text: 'Bills that are made keep their numbers.', word: 'CHANGE', yes: 'Yes, change the number' } })) && setV('')}>
             Save
           </Button>
         ) : (
-          <Hint>Only Hawas can change it.</Hint>
+          <Hint>Only the owner can change it.</Hint>
         )}
         <Hint>Older bills show the number of the sheet, for example MX-442, with the old PB number in small letters. Type “mrc-442” in the remark of a bill to give it its sheet number.</Hint>
         {bare.length > 0 && (
@@ -345,7 +350,8 @@ export function OfficeTimesCard() {
         s.settings.leaveTypes = list;
       },
       { action: 'Changed office times and leave', detail: `${f.start}, half day after ${f.grace}, close ${f.close}${f.countFrom ? `, counts from ${f.countFrom}` : ''}` },
-      'Saved'
+      'Saved',
+      { ask: { title: 'Save the office times and leave?', lines: [['Office', `${f.start} to ${f.close}`], ['Half day after', f.grace], ['Counts for the salary', f.countFrom ? `from ${fmtDate(f.countFrom)}` : 'No'], ['Kinds of leave', types.filter((t) => String(t.name).trim()).map((t) => t.name).join(', ')]], warn: f.countFrom && !S.settings.attendance?.countFrom ? 'From this day an absent day is taken off the salary.' : '', yes: 'Yes, save' } }
     );
   return (
     <Card title="Office times and leave" icon={ClockIcon} sub="For check in, half days and the salary">
@@ -399,7 +405,7 @@ export function HolidayCard({ readOnly }) {
     <Card title="Holidays" icon={CalendarDaysIcon} sub="Nobody is absent on these days" actions={<Segmented value={year} onChange={setYear} options={years.map((y) => [y, y])} className="w-40" />}>
       <div className="grid gap-4">
         {!readOnly && missing > 0 && (
-          <Callout tone="info" title={`Kerala holidays ${year}`} action={<Button size="sm" onClick={() => act((s) => loadHolidays(s, year), { action: `Added the Kerala holidays ${year}`, detail: `${missing} days` }, 'Holidays added')}>Add {missing}</Button>}>
+          <Callout tone="info" title={`Kerala holidays ${year}`} action={<Button size="sm" onClick={() => act((s) => loadHolidays(s, year), { action: `Added the Kerala holidays ${year}`, detail: `${missing} days` }, 'Holidays added', { ask: { title: `Add ${missing} Kerala holidays of ${year}?`, text: 'Nobody is absent on these days. You can remove the ones on which you work.', yes: 'Yes, add them' } })}>Add {missing}</Button>}>
             The public holidays of the Government of Kerala. Remove the ones on which you work.
           </Callout>
         )}
@@ -413,7 +419,7 @@ export function HolidayCard({ readOnly }) {
                   {h.moon && <span className="block text-[12px] text-muted">Depends on the moon, can move by a day</span>}
                 </span>
                 {h.kind === 'office' && <Badge>Our own</Badge>}
-                {!readOnly && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={TrashIcon} aria-label={`Remove ${h.name}`} onClick={() => act((s) => removeHoliday(s, h.date), { action: 'Removed a holiday', ref: h.name, detail: h.date }, 'Removed')} />}
+                {!readOnly && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={TrashIcon} aria-label={`Remove ${h.name}`} onClick={() => act((s) => removeHoliday(s, h.date), { action: 'Removed a holiday', ref: h.name, detail: h.date }, 'Removed', { ask: { title: `Remove ${h.name}, ${fmtDate(h.date)}?`, text: 'Then it is a working day.', yes: 'Yes, remove it' } })} />}
               </li>
             ))}
           </ul>
@@ -428,7 +434,7 @@ export function HolidayCard({ readOnly }) {
             <Field label="Holiday of the office">
               <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Office closed" />
             </Field>
-            <Button icon={PlusIcon} disabled={!f.date || !f.name.trim()} onClick={() => act((s) => saveHoliday(s, f), { action: 'Added a holiday', ref: f.name, detail: f.date }, 'Holiday added') && setF({ date: addDays(f.date, 1), name: '', kind: 'office' })}>
+            <Button icon={PlusIcon} disabled={!f.date || !f.name.trim()} onClick={async () => (await act((s) => saveHoliday(s, f), { action: 'Added a holiday', ref: f.name, detail: f.date }, 'Holiday added', { ask: { title: `Add ${f.name.trim()}, ${fmtDate(f.date)}?`, text: 'Nobody is absent on this day.', yes: 'Yes, add it' } })) && setF({ date: addDays(f.date, 1), name: '', kind: 'office' })}>
               Add
             </Button>
           </div>
@@ -442,20 +448,21 @@ export function HolidayCard({ readOnly }) {
 export function VisibilityCard() {
   const { S, act, user } = useStore();
   const owner = user.role === 'owner';
-  const set = (key, v, words) =>
-    act(
-      (s) => {
-        s.settings[key] = v;
-      },
-      { action: 'Changed who sees what', ref: words, detail: v ? 'on' : 'off' },
-      'Saved'
-    );
   return (
-    <Card title="Who sees what" icon={EyeIcon} sub="Old purchase rates, sold prices, buyers and the profit on an item are only for Hawas and Rifan">
+    <Card title="Who sees what" icon={EyeIcon} sub="Decided by the role in Users & roles, never by a name">
       <div className="grid gap-3">
-        <Toggle checked={S.settings.staffSeesRange !== false} disabled={!owner} onChange={(v) => owner && set('staffSeesRange', v, 'Buying rate of today for staff')} label="Staff see today’s buying rate" hint="The range from the Prices page, on the purchase bill. Off: they see only the retail price, and you see under Prices, Bought for more, when they paid too much" />
-        <Toggle checked={!!S.settings.staffProfitPartners} disabled={!owner} onChange={(v) => owner && set('staffProfitPartners', v, 'Staff profit report for partners')} label="Partners see the staff profit report" hint="Off: only Hawas" />
-        <Toggle checked={!!S.settings.staffSeesProfit} disabled={!owner} onChange={(v) => owner && set('staffSeesProfit', v, 'Own profit for staff')} label="Staff see their own profit" hint="The total of the month, never of one item. Off: staff see only how many items they bought and sold, and their target" />
+        <ul className="grid gap-1.5 text-[13.5px]">
+          <li><b>Owner and admins</b> see old purchase rates, sold prices, buyers and the profit.</li>
+          <li><b>Staff</b> see only their own work: their purchases, their money, and the purchase price list.</li>
+          <li>The staff profit report is for the owner.</li>
+        </ul>
+        <Toggle
+          checked={!!S.settings.staffProfitPartners}
+          disabled={!owner}
+          onChange={(v) => owner && act((s) => void (s.settings.staffProfitPartners = v), { action: 'Changed who sees what', ref: 'Staff profit report for admins', detail: v ? 'on' : 'off' }, 'Saved', { ask: { title: v ? 'Show admins the staff profit report?' : 'Hide the staff profit report from admins?', yes: 'Yes' } })}
+          label="Admins see the staff profit report"
+          hint="Off: only the owner"
+        />
       </div>
     </Card>
   );
@@ -488,7 +495,8 @@ export function BottomPagesCard() {
                 s.settings.bottomNav = list;
               },
               { action: 'Changed the bottom bar', detail: list.join(' ') },
-              'Saved'
+              'Saved',
+              { ask: { title: 'Change the bottom bar for everybody?', lines: [list.map((to) => NAV_FLAT.find((n) => n.to === to)?.label).join(' · ')], yes: 'Yes, change it' } }
             )
           }
         >

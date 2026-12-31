@@ -1,7 +1,7 @@
 import { CheckIcon, ClipboardCheckIcon, Undo2Icon, XIcon } from 'lucide-react';
 import { useState } from 'react';
-import { Badge, Button, Callout, Card, DataTable, Empty, Modal, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
-import { changeLines, decideChange, isApprover, withdrawChange, mayDecide } from '../lib/approvals.js';
+import { Badge, Button, Callout, Card, DataTable, Empty, PageHeader, PromptDialog, Tabs } from '../components/ui.jsx';
+import { changeLines, decideChange, isApprover, isDelete, withdrawChange, mayDecide } from '../lib/approvals.js';
 import { approvalMails, isLive } from '../lib/live.js';
 import { CANCEL_ONLY, REMOVABLE, planRemoval } from '../lib/remove.js';
 import { api } from '../sync/client.js';
@@ -77,9 +77,8 @@ function DeleteView({ r }) {
 }
 
 export function ApprovalsPage() {
-  const { S, c, user, act, toast, saveNow, syncNow } = useStore();
+  const { S, c, user, act, toast, saveNow, syncNow, confirm } = useStore();
   const [busy, setBusy] = useState(false);
-  const [allOf, setAllOf] = useState(null);
   const admin = isApprover(user);
   const [tab, setTab] = useFilterParam('pending');
   const [open, setOpen] = useState(null);
@@ -107,8 +106,22 @@ export function ApprovalsPage() {
       setBusy(false);
     }
   };
-  const decide = (r, approve, comment = '') => {
-    if (admin) return onServer([r], approve, comment);
+  /** The popup says what the request changes; "Approve all" needs the typed word. */
+  const sure = (list, approve, comment) => {
+    const one = list.length === 1 ? list[0] : null;
+    return confirm({
+      title: one ? `${approve ? 'Approve' : 'Reject'}: ${one.label}?` : `${approve ? 'Approve' : 'Reject'} ${list.length} requests?`,
+      lines: one ? [one.ref && ['For', one.ref], ['Asked by', one.byName], one.summary && ['What', one.summary], one.reason && ['Reason', one.reason], comment && ['Your remark', comment]] : list.map((r) => [r.label, `${r.ref || ''} · ${r.byName}`]),
+      warn: approve && list.some((r) => isDelete(r.action)) ? 'Something is deleted or cancelled. A copy goes into the Google Sheet first.' : '',
+      text: approve ? 'It is changed at once.' : 'Nothing changes.',
+      word: list.length > 1 ? (approve ? 'APPROVE' : 'REJECT') : undefined,
+      backup: approve && list.length > 1 ? 'Approve all requests' : undefined,
+      yes: approve ? (one ? 'Yes, approve' : `Yes, approve ${list.length}`) : 'Yes, reject',
+      run: () => onServer(list, approve, comment),
+    });
+  };
+  const decide = async (r, approve, comment = '') => {
+    if (admin) return sure([r], approve, comment);
     return act(
       (s) => decideChange(s, { id: r.id, approve, comment }, user),
       { action: approve ? `Approved · ${r.label}` : `Rejected · ${r.label}`, ref: r.ref, detail: `${r.id} by ${r.byName}${comment ? ` · ${comment}` : ''}` },
@@ -118,7 +131,7 @@ export function ApprovalsPage() {
   // In "Live" nobody approves his own change in the app: that is what the e-mail is for.
   const live = isLive(S.settings);
   const byMail = (r) => live && r.by === user.id && r.action !== 'confirmDraft';
-  /** Deletes, and what touches partners and investors, are for Hawas alone. */
+  /** Deletes, and what touches partners and investors, are for the owner alone. */
   const hawas = (r) => admin && !mayDecide(user, r);
   const waiting = mine.filter((r) => r.status === 'pending' && !byMail(r) && !hawas(r));
   return (
@@ -139,7 +152,7 @@ export function ApprovalsPage() {
           icon={ClipboardCheckIcon}
           action={
             waiting.length > 1 && (
-              <Button size="sm" variant="ok" icon={CheckIcon} disabled={busy} onClick={() => setAllOf(waiting)}>
+              <Button size="sm" variant="ok" icon={CheckIcon} disabled={busy} onClick={() => sure(waiting, true)}>
                 {busy ? 'Working…' : `Approve all ${waiting.length}`}
               </Button>
             )
@@ -178,7 +191,7 @@ export function ApprovalsPage() {
                     )}
                     {r.status === 'pending' && hawas(r) && (
                       <p className="max-w-[260px] text-[13px]">
-                        <b className="block">Hawas decides this</b>
+                        <b className="block">The owner decides this</b>
                         <span className="text-muted">Only he can delete.</span>
                       </p>
                     )}
@@ -275,32 +288,6 @@ export function ApprovalsPage() {
         tone="danger"
         onOk={async (why) => (await decide(rejecting, false, why)) && setRejecting(null)}
       />
-      {allOf && (
-        <Modal
-          open
-          onClose={() => setAllOf(null)}
-          title={`Approve all ${allOf.length} requests?`}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setAllOf(null)}>
-                Close
-              </Button>
-              <Button variant="ok" icon={CheckIcon} disabled={busy} onClick={async () => (await onServer(allOf, true), setAllOf(null))}>
-                {busy ? 'Working…' : 'Approve all'}
-              </Button>
-            </>
-          }
-        >
-          <ul className="flex flex-col divide-y divide-line text-[13px]">
-            {allOf.map((r) => (
-              <li key={r.id} className="py-2">
-                <b>{r.label}</b> · {c.billNo(r.ref)}
-                <span className="block text-muted">{[r.byName, r.summary, `“${r.reason}”`].filter(Boolean).join(' · ')}</span>
-              </li>
-            ))}
-          </ul>
-        </Modal>
-      )}
     </>
   );
 }

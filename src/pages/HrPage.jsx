@@ -94,8 +94,8 @@ function LetterDialog({ draft, onClose }) {
           {!u && can(user, 'hr', 'full') && (
             <Button
               variant="secondary"
-              onClick={() =>
-                act(
+              onClick={async () =>
+                await act(
                   (t) =>
                     addLetter(t, {
                       staff: o.id,
@@ -108,7 +108,7 @@ function LetterDialog({ draft, onClose }) {
                     ref: o.name,
                     detail: l,
                   },
-                  'Letter saved'
+                  'Letter saved', { ask: { title: `Save this letter for ${o.name}?`, lines: [l], effect: false, money: false, yes: 'Yes, save' } }
                 ) && onClose()
               }
             >
@@ -227,7 +227,7 @@ export function HrPage() {
           ['leave', 'Leave', g.length],
           ['holidays', 'Holidays'],
           ['letters', 'Letters', _.length],
-          ['staff', 'Staff'],
+          ...(s ? [] : [['staff', 'Staff']]),
         ]}
       />
       {a === 'holidays' && <HolidayCard readOnly={!['owner', 'admin'].includes(user.role)} />}
@@ -420,15 +420,15 @@ export function HrPage() {
                 Cancel
               </Button>
               <Button
-                onClick={() =>
-                  act(
+                onClick={async () =>
+                  await act(
                     (e) => addLeave(e, u),
                     {
                       action: 'Added leave',
                       ref: t.staffName(u.staff),
                       detail: `${u.date} · ${u.days}d ${u.type}`,
                     },
-                    'Leave saved'
+                    'Leave saved', { ask: { title: `Write down leave for ${t.staffName(u.staff)}?`, lines: [['Date', fmtDate(u.date)], ['Days', String(u.days)], ['Kind', u.type]], yes: 'Yes, save' } }
                   ) && d(null)
                 }
               >

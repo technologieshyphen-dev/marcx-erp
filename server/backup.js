@@ -10,14 +10,15 @@ import { DATA_VERSION, migrate } from '../src/lib/migrate.js';
 import { binFiles, emptyOldBin } from '../src/lib/remove.js';
 import { periodOf, periodRange, shiftPeriod } from '../src/lib/periods.js';
 import { buildWorkbook, sheetsWorkbook } from './excel.js';
-import { BACKUPS, DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
+import { BACKUPS, BEFORE, DAILY, RESTORE_TEST, categoryFolder, rulesOf } from './layout.js';
 import { mailOn } from '../src/lib/mails.js';
-import { mailAvailable } from './mail.js';
+import { companyMail, mailAvailable, noticeMail } from './mail.js';
 import { sendLogged } from './notify.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const KEEP_DAYS = 30;
+const KEEP_BEFORE = 60;
 const GB = 1024 ** 3;
 
 const readSystem = async (r) => (await r.storage.read('system')) || {};
@@ -44,11 +45,12 @@ export async function openZip(buffer) {
 export const addBackupEntry = (r, entry) => updateSystem(r, (s) => (s.backups = [entry, ...(s.backups || [])].slice(0, 200)));
 
 /** Makes a backup and notes the result (OK / Failed) in the backups list. */
-export async function runBackup(r, kind, { period, by = 'System' } = {}) {
+export async function runBackup(r, kind, { period, by = 'System', why = '' } = {}) {
   const at = new Date().toISOString();
   const day = indiaDate();
   // "golive": the copy made at the moment the real work begins. It is kept for good.
-  const entry = { id: `${kind}-${kind === 'monthly' ? period : day}-${Date.now().toString(36)}`, kind, period: kind === 'monthly' ? period : day, at, by, ok: false, size: 0, files: [] };
+  // "before": the copy made right before something big (salaries, prices from Excel, new SKUs …). Each one is kept beside the others.
+  const entry = { id: `${kind}-${kind === 'monthly' ? period : day}-${Date.now().toString(36)}`, kind, period: kind === 'monthly' ? period : day, ...(why ? { why } : {}), at, by, ok: false, size: 0, files: [] };
   try {
     const { state, rev } = await r.loadState();
     if (kind === 'monthly') {
@@ -67,6 +69,12 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
       const a = await r.storage.putTo(BACKUPS, { name: `MARCX before Live ${day}.json.zip`, key: `golive:${day}`, content: zip, mime: 'application/zip' });
       const b = await r.storage.putTo(BACKUPS, { name: `MARCX before Live ${day}.xlsx`, key: `golive-xlsx:${day}`, content: xlsx, mime: XLSX });
       entry.files = [{ id: a.id, name: `MARCX before Live ${day}.json.zip`, size: zip.length }, { id: b.id, name: `MARCX before Live ${day}.xlsx`, size: xlsx.length }];
+    } else if (kind === 'before') {
+      const time = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(11, 19).replace(/:/g, '');
+      const name = `MARCX before ${why.replace(/[^\w .-]+/g, ' ').trim()} ${day} ${time}`;
+      const zip = await zipJson(`${name}.json`, state, rev);
+      const a = await r.storage.putTo(BEFORE, { name: `${name}.json.zip`, key: `before:${entry.id}`, content: zip, mime: 'application/zip' });
+      entry.files = [{ id: a.id, name: `${name}.json.zip`, size: zip.length }];
     } else {
       const zip = await zipJson(`MARCX-${day}.json`, state, rev);
       const a = await r.storage.putTo(DAILY, { name: `MARCX-${day}.json.zip`, key: `daily:${day}`, content: zip, mime: 'application/zip' });
@@ -83,11 +91,11 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
   let old = [];
   await updateSystem(r, (s) => {
     // The same day / month again replaces the older entry (the file itself was replaced too).
-    let list = (s.backups || []).filter((b) => !(b.kind === kind && b.period === entry.period && (entry.ok || !b.ok)));
+    let list = (s.backups || []).filter((b) => kind === 'before' || !(b.kind === kind && b.period === entry.period && (entry.ok || !b.ok)));
     list.unshift(entry);
     if (entry.ok) {
       const daily = list.filter((b) => b.kind === 'daily' && b.ok);
-      old = daily.slice(KEEP_DAYS);
+      old = [...daily.slice(KEEP_DAYS), ...list.filter((b) => b.kind === 'before' && b.ok).slice(KEEP_BEFORE)];
       list = list.filter((b) => !old.includes(b));
     }
     // the trial entries from before the real start are never dropped from the list
@@ -95,7 +103,15 @@ export async function runBackup(r, kind, { period, by = 'System' } = {}) {
     s.backups = [...list.filter((b) => !keep(b)).slice(0, 199), ...list.filter(keep)];
   });
   for (const b of old) for (const f of b.files || []) await r.storage.trash(f.id).catch(() => null);
+  if (!entry.ok) await tellFailed(r, entry).catch((e) => console.error('[backup mail]', e.message));
   return entry;
+}
+/** A backup failed: the company mailbox gets a mail, and Alerts shows it (systemAlerts). */
+async function tellFailed(r, entry) {
+  const to = await companyMail();
+  if (!to || !(await mailAvailable())) return;
+  const company = (await r.meta())?.settings?.company || 'MARCX ERP';
+  await sendLogged(r, [{ to, kind: 'security', ...noticeMail('A backup failed', [`The ${{ daily: 'daily', monthly: 'monthly', before: `backup before “${entry.why}”`, golive: 'backup before “Live”' }[entry.kind] || entry.kind} backup of ${entry.period} was not saved in Google Drive.`, `Reason: ${entry.error}`, 'Open MARCX ERP → Settings → Google Drive and press “Back up now”.'], company) }]);
 }
 
 export async function listBackups(r) {

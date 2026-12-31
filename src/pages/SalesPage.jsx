@@ -3,7 +3,6 @@ import {
   ArrowLeftRightIcon,
   BanIcon,
   CheckIcon,
-  CircleArrowRightIcon,
   CircleMinusIcon,
   CirclePauseIcon,
   CirclePlusIcon,
@@ -57,17 +56,15 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, Info, WhoField } from '../components/entry.jsx';
 import { nextSaleName } from '../lib/series.js';
-import { priceShown, can, canAdd, isAdmin, seesCost, seesDues } from '../lib/access.js';
+import { priceShown, can, canAdd, isAdmin, ownWorkOnly, seesCost, seesDues } from '../lib/access.js';
 import { BillBadge, ShareDocsSheet } from '../components/documents.jsx';
 import {
   belowFloor,
   confirmPriceNote,
-  convertProforma,
   needsEway,
   setEway,
   createNote,
   createSalesReturn,
-  createProforma,
   createSale,
   deliverSale,
   recordPayment,
@@ -86,7 +83,9 @@ import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
 import { useChange } from '../lib/useChange.js';
 import { useOpenRef } from '../lib/openref.js';
-function SaleForm({ open, onClose, preset, onSaved, proforma }) {
+import { ProformaDetail, ProformaForm, ProformaList } from '../components/proforma.jsx';
+import { pfState } from '../lib/holds.js';
+function SaleForm({ open, onClose, preset, onSaved }) {
   let { S: a, c, act, user } = useStore();
   let taxOnly = user.role === 'billing';
   let costs = seesCost(user);
@@ -118,7 +117,6 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
             type: 'dealer',
           };
     return {
-      kind: proforma ? 'proforma' : 'invoice',
       date: TODAY,
       buyer: t,
       bill: taxOnly ? 'gst' : '', // 'gst' | 'normal' — chosen with the big switch
@@ -189,6 +187,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     let hit = (scanned ? S0 : m).find((u) => u.serial.toUpperCase() === q || u.id.toUpperCase() === q) || (!scanned && m.length === 1 ? m[0] : null);
     if (!q) return;
     if (!hit) return toast(`No unit in stock with ${q}`, 'neg');
+    if (c.onHold(hit)) return toast(`${hit.serial} is on hold for ${c.onHold(hit)}. Release the hold first`, 'neg');
     if (!(hit.id in l.picked)) h(hit.id);
     f('');
   };
@@ -210,31 +209,29 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
     let found = Object.keys(picked).length - Object.keys(l.picked).length;
     toast(`${by === 'ai' ? 'Read by AI' : 'Read by the simple reader'}. ${found ? `${found} item${found === 1 ? '' : 's'} ticked. ` : ''}${lost.length ? `Not in stock: ${lost.join(', ')}. ` : ''}Check every field before you save`, lost.length && !found ? 'neg' : 'ok');
   };
-  /** Another price than the list, or below the minimum price: the whole sale goes to Hawas / Rifan as a request. */
-  let askApproval = () => {
+  /** Another price than the list, or below the minimum price: the whole sale goes to the owner or an admin as a request. */
+  let askApproval = async () => {
     // the button is never dead: it says what is missing
     if (!tax) return toast('Choose GST bill or Normal bill at the top', 'neg');
     if (!g.length) return toast('Choose the SKU first', 'neg');
     if (!l.buyer.use && !String(l.buyer.name || '').trim()) return toast('Type the name of the buyer', 'neg');
     if (floorReason.trim().length < 4) return toast('Write the reason for the lower price', 'neg');
-    let ok = act(
+    let ok = await act(
       (t) => requestChange(t, { action: mustAsk ? 'saleBelowList' : 'saleBelowFloor', args: { sale: { ...base(), byAdmin: undefined }, byId: user.id, reason: floorReason }, ref: l.buyer.name || 'Sale', summary: mustAsk ? others.map((x) => `${x.name} (${x.serial}): ${x.kind} ${rangeText(x.low, x.list)}, asked ${inr(x.price)}`).join(' · ') : `${g.length} item(s) · ${inr(total)} · ${TAX_LABELS[tax]}` }, user),
       { action: mustAsk ? 'Asked approval: another price than the list' : 'Asked approval: sale below minimum price', detail: `${l.buyer.name} · ${inr(total)}` },
-      'Sent to Hawas / Rifan — the bill is made when they approve'
+      'Sent for approval. The bill is made when it is approved', { ask: { title: 'Send this sale for approval?', lines: [['Buyer', l.buyer.name || ''], ['Total', inr(total), true], ['Reason', floorReason]], text: 'The bill is made when it is approved.', effect: false, yes: 'Yes, send it' } }
     );
     if (ok) onClose();
   };
-  let doSave = () => {
+  let doSave = async () => {
     if (!tax) return toast('Choose GST bill or Normal bill at the top', 'neg');
     let e = '';
     let data = base();
     let ok =
-      l.kind === 'proforma'
-        ? act((t) => (e = createProforma(t, data, user.id)), { action: 'Created proforma', detail: `${g.length} item(s) · ${inr(total)}` }, 'Quotation saved. Turn it into a bill when it is confirmed')
-        : act(
+      await act(
             (t) => (e = createSale(t, data, user.id)),
             { action: tax === 'bos' ? 'Created Normal bill' : 'Created GST bill', detail: `${g.length} item(s) · ${inr(total)}${low.length ? ` · below minimum price: ${floorReason}` : ''}` },
-            eway ? 'Saved. Make the e-way bill before the goods move.' : tax === 'bos' ? 'Normal bill saved and locked' : 'GST bill saved and locked'
+            eway ? 'Saved. Make the e-way bill before the goods move.' : tax === 'bos' ? 'Normal bill saved and locked' : 'GST bill saved and locked', { ask: { title: `Save this ${tax === 'bos' ? 'normal bill' : 'GST bill'} for ${inr(total)}?`, lines: [['Buyer', l.buyer.name || ''], ...g.slice(0, 6).map((x) => [c.uname(c.U(x.unit)), inr(+x.price || 0)]), g.length > 6 && `and ${g.length - 6} more`, +l.recvNow > 0 && ['Received now', inr(+l.recvNow), true]], warn: low.length ? 'The price is below the minimum.' : '', text: 'A saved bill is locked. It is only cancelled with a reason, and keeps its number.', yes: 'Yes, save the bill' } }
           );
     if (ok) {
       onSaved?.(e);
@@ -254,8 +251,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                 >
                   <button
                     type="button"
+                    disabled={!!c.onHold(e) && !t}
                     onClick={() => h(e.id)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-60"
                   >
                     <span
                       className={cx(
@@ -288,6 +286,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                         {e.status === 'at_dealer' && <b className="text-warn">{`· at ${e.dealer ? c.C(e.dealer).name : 'a dealer'}`}</b>}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1">
+                        {c.onHold(e) && <Badge tone="warn">On hold – {c.onHold(e) === true ? 'proforma' : c.onHold(e)}</Badge>}
                         <BillBadge unit={e} short />
                         {e.warrantyTill && <Badge tone={e.warrantyTill >= TODAY ? 'ok' : 'muted'}>Warranty {fmtDate(e.warrantyTill)}</Badge>}
                         {e.qc && <Badge tone={e.qc.working === false ? 'neg' : 'ok'}>Checked{e.qc.damage ? ' · damage noted' : ''}</Badge>}
@@ -326,8 +325,8 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       open={open}
       onClose={onClose}
       wide
-      title={l.kind === 'proforma' ? 'New quotation (proforma)' : 'New sale'}
-      sub={l.kind === 'invoice' && nextSaleName(a) ? `Bill number ${nextSaleName(a)}. It is given when you save.` : 'Choose the SKU from the stock room'}
+      title="New sale"
+      sub={nextSaleName(a) ? `Bill number ${nextSaleName(a)}. It is given when you save.` : 'Choose the SKU from the stock room'}
       footer={
         <>
           <div className="mr-auto flex items-baseline gap-3 text-[13px]">
@@ -344,14 +343,14 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          {l.kind === 'invoice' && !isAdmin(user) && (low.length > 0 || !costs) && (
+          {!isAdmin(user) && (low.length > 0 || !costs) && (
             <Button variant={low.length || mustAsk ? 'primary' : 'secondary'} onClick={askApproval}>
               Send for approval
             </Button>
           )}
-          {!((low.length > 0 || mustAsk) && !admin && l.kind === 'invoice') && (
+          {!((low.length > 0 || mustAsk) && !admin) && (
             <Button variant="ok" disabled={!tax} onClick={doSave}>
-              {l.kind === 'proforma' ? 'Save quotation' : l.bill === 'gst' ? 'Save GST bill' : l.bill === 'normal' ? 'Save Normal bill' : 'Save bill'}
+              {l.bill === 'gst' ? 'Save GST bill' : l.bill === 'normal' ? 'Save Normal bill' : 'Save bill'}
             </Button>
           )}
           {needBill > 0 &&
@@ -370,25 +369,13 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
       }
     >
       <div className="flex flex-col gap-6">
-        <Segmented
-          value={l.kind}
-          onChange={(e) =>
-            p({
-              kind: e,
-            })
-          }
-          options={[
-            ['invoice', 'Bill (locked after save)'],
-            ['proforma', 'Quotation (proforma)'],
-          ]}
-        />
         <BillSwitch value={l.bill} onChange={(bill) => p({ bill })} taxOnly={taxOnly} />
-        {l.bill === 'gst' && !a.settings.gstin && l.kind === 'invoice' && (
+        {l.bill === 'gst' && !a.settings.gstin && (
           <Callout tone="warn" title="The company’s GST number is missing">
             Enter it in Settings, Company, before the first GST bill.
           </Callout>
         )}
-        {l.kind === 'invoice' && <CreditHelp>Sending goods now, money later? This is a credit sale — save the bill with “Received now” 0.</CreditHelp>}
+        <CreditHelp>Sending goods now, money later? This is a credit sale — save the bill with “Received now” 0.</CreditHelp>
         <ReadWithAi kinds={['sale']} onRead={fillFrom} />
         <section>
           <StepRow n={1}>Buyer</StepRow>
@@ -462,7 +449,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
               return (
                 <li key={x.key} className={cx('shrink-0 overflow-hidden rounded-xl border bg-surface', picked ? 'border-brand' : 'border-line')}>
                   <button type="button" aria-expanded={isOpen} onClick={() => setOpenSku({ ...openSku, [x.key]: !isOpen })} className="flex min-h-[60px] w-full items-center gap-2 px-3 py-2.5 text-left">
-                    <SkuLine sku={x.sku} name={x.name} cat={x.cat} conds={x.conds} stock={x.units.length} right={<Badge tone={picked ? 'brand' : 'ok'} className="shrink-0">{picked ? `${picked} of ${x.units.length} picked` : `${x.units.length} in stock`}</Badge>} />
+                    <SkuLine sku={x.sku} name={x.name} cat={x.cat} conds={x.conds} stock={x.units.length} right={<Badge tone={picked ? 'brand' : 'ok'} className="shrink-0">{ownWorkOnly(user) ? (picked ? `${picked} picked` : 'In stock') : picked ? `${picked} of ${x.units.length} picked` : `${x.units.length} in stock`}</Badge>} />
                     <ChevronDownIcon className={cx('h-4 w-4 shrink-0 text-muted transition', isOpen && 'rotate-180')} />
                   </button>
                   {isOpen && <ul className="flex flex-col gap-1 border-t border-line bg-surface2/50 p-1.5">{x.units.map((q) => unitRow(q))}</ul>}
@@ -473,7 +460,7 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
           </ul>
           {!admin && g.some((x) => listOf(c.U(x.unit)).price > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-              {asking ? 'Type the price you want. Hawas or Rifan approves it, then the bill is made.' : `The price is the ${ownPrice === 'wholesale' ? 'wholesale' : 'retail'} price of today’s list.${g.some((x) => !locked(c.U(x.unit)) && listOf(c.U(x.unit)).price > 0) ? ' Between min and max you may choose, less needs an approval.' : ''}`}
+              {asking ? 'Type the price you want. The owner or an admin approves it, then the bill is made.' : `The price is the ${ownPrice === 'wholesale' ? 'wholesale' : 'retail'} price of today’s list.${g.some((x) => !locked(c.U(x.unit)) && listOf(c.U(x.unit)).price > 0) ? ' Between min and max you may choose, less needs an approval.' : ''}`}
               <Button size="sm" variant="ghost" onClick={() => (setAsking(!asking), asking && u((n) => ({ ...n, picked: Object.fromEntries(Object.keys(n.picked).map((id) => [id, startPrice(id)])) })))}>
                 {asking ? 'Back to the list price' : 'Ask for a lower price'}
               </Button>
@@ -508,10 +495,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
               />
             </Field>
           </div>
-          {l.kind === 'invoice' && (+l.exp > 0 || +l.comm > 0) && (
+          {(+l.exp > 0 || +l.comm > 0) && (
             <AccountField className="mt-3" label="Expenses paid by" use="expense" acct={l.expAcct} mode={l.expMode} onChange={(v) => p({ expAcct: v.acct, expMode: v.mode })} />
           )}
-          {l.kind === 'invoice' && (
             <div className="mt-3">
               <PaymentFields
                 label="Received now"
@@ -534,10 +520,9 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                 }
               />
             </div>
-          )}
         </section>
-        <RemarksField remark={l.remark} remarkPrint={l.remarkPrint} onChange={p} label={l.kind === 'invoice' ? 'Remarks on the bill' : 'Remarks'} />
-        {(low.length > 0 || mustAsk || (!costs && g.length > 0)) && l.kind === 'invoice' && (
+        <RemarksField remark={l.remark} remarkPrint={l.remarkPrint} onChange={p} label="Remarks on the bill" />
+        {(low.length > 0 || mustAsk || (!costs && g.length > 0)) && (
           <div className={cx('rounded-2xl border p-3', low.length ? 'border-neg/40 bg-neg-soft' : 'border-line')}>
             {low.length > 0 && (
               <>
@@ -551,12 +536,12 @@ function SaleForm({ open, onClose, preset, onSaved, proforma }) {
                 </ul>
               </>
             )}
-            <Field label={low.length || mustAsk ? 'Reason' : 'Reason, if the price is below the minimum'} required={low.length > 0 || mustAsk} className="mt-2" hint={isAdmin(user) ? 'Kept on the bill and in the audit log' : 'Hawas or Rifan approves; the bill is made then'}>
+            <Field label={low.length || mustAsk ? 'Reason' : 'Reason, if the price is below the minimum'} required={low.length > 0 || mustAsk} className="mt-2" hint={isAdmin(user) ? 'Kept on the bill and in the audit log' : 'The owner or an admin approves; the bill is made then'}>
               <Input value={floorReason} onChange={(e) => setFloorReason(e.target.value)} placeholder="Old model, no remote" />
             </Field>
           </div>
         )}
-        {eway && l.kind === 'invoice' && (
+        {eway && (
           <Callout tone="warn" title="E-way bill needed">
             Goods worth {inr(total)} are above {inr(+a.settings.ewayAbove || 50000)}. Make the e-way bill before they move (for example to Chennai).
           </Callout>
@@ -654,7 +639,7 @@ function CreditHelp({ children }) {
     </details>
   );
 }
-function SaleDetail({ id, onClose }) {
+function SaleDetail({ id, onClose, onProforma }) {
   const openRef = useOpenRef();
   let { c: n, S: r, act, user } = useStore();
   let change = useChange();
@@ -682,6 +667,7 @@ function SaleDetail({ id, onClose }) {
   let gstNow = n.gstNet(h);
   let value = n.saleTotal(h);
   let S = r.pay.filter((e) => e.doc === h.id);
+  let advance = S.filter((e) => e.pf && e.status !== 'cancelled').reduce((a, e) => a + e.amount, 0);
   let C = can(user, 'sales', 'full');
   let w = st.stage === 'confirmed' ? 0 : st.stage === 'shipped' ? 1 : 2;
   let no = n.billNo(h.id);
@@ -787,7 +773,7 @@ function SaleDetail({ id, onClose }) {
                       action: 'Marked delivered',
                       ref: h.id,
                     },
-                    'Marked delivered'
+                    'Marked delivered', { ask: { title: `Is ${c.billNo(h.id)} delivered?`, yes: 'Yes, delivered' } }
                   )
                 }
               >
@@ -849,8 +835,9 @@ function SaleDetail({ id, onClose }) {
               ['Counts in', <PeriodTag rec={h} />],
               ...(h.staff ? [['Sold by', n.staffName(h.staff)]] : []),
               ...(no !== h.id ? [['Number in this system', h.id]] : []),
-              ...(seesDues(user)
+              ...(seesDues(user) || ownWorkOnly(user)
                 ? [
+                    ...(advance > 0 ? [['Advance received', `${inr(advance)} · ${h.pf || 'before the bill'}`]] : []),
                     ['Received', inr(n.docPaid(h.id))],
                     ['Due', <span className={y ? 'text-neg' : ''}>{inr(y)}</span>],
                   ]
@@ -875,7 +862,14 @@ function SaleDetail({ id, onClose }) {
             ]}
           />
         </div>
-        <EnteredBy rec={h} />
+        <div className="flex flex-wrap items-center gap-x-3">
+          <EnteredBy rec={h} />
+          {h.pf && (
+            <button type="button" className="min-h-9 text-[13px] font-semibold text-brand underline" onClick={() => onProforma?.(h.pf)}>
+              From {h.pf}
+            </button>
+          )}
+        </div>
         <div>
           <h3 className="mb-2 text-[13.5px] font-bold">Items</h3>
           <DataTable
@@ -914,16 +908,16 @@ function SaleDetail({ id, onClose }) {
                       size="sm"
                       variant="ghost"
                       icon={CirclePauseIcon}
-                      onClick={(t) => {
+                      onClick={async (t) => {
                         t.stopPropagation();
                         if (e.hold) {
-                          act(
+                          await act(
                             (t) => setLineHold(t, h.id, e.unit, false),
                             {
                               action: 'Released hold',
                               ref: h.id,
                             },
-                            'Hold released'
+                            'Hold released', { ask: { title: 'Release the hold on this line?', yes: 'Yes, release it' } }
                           );
                         } else {
                           m(e);
@@ -1079,8 +1073,8 @@ function SaleDetail({ id, onClose }) {
         title={`Money received for ${no}`}
         from="in"
         max={y}
-        onSave={(e) =>
-          act(
+        onSave={async (e) =>
+          await act(
             (t) =>
               recordPayment(t, {
                 kind: 'in',
@@ -1092,7 +1086,7 @@ function SaleDetail({ id, onClose }) {
               ref: h.id,
               detail: inr(e.amount),
             },
-            'Payment received · cash updated'
+            'Payment received · cash updated', { ask: { title: `Save ${inr(+e.amount || 0)} as received?`, lines: [['Bill', c.billNo(h.id)], ['Date', fmtDate(e.date)]], yes: 'Yes, the money is received' } }
           ) && c(false)
         }
       />
@@ -1104,15 +1098,15 @@ function SaleDetail({ id, onClose }) {
         label="Why (e.g. disputed — panel line)"
         okText="Hold"
         hint="Only a note for you: it is not counted as late."
-        onOk={(e) =>
-          act(
+        onOk={async (e) =>
+          await act(
             (t) => setLineHold(t, h.id, p.unit, true, e),
             {
               action: 'Put line on hold',
               ref: h.id,
               detail: e,
             },
-            'Line on hold'
+            'Line on hold', { ask: { title: 'Put this line on hold?', lines: [['Reason', e]], yes: 'Yes, hold it' } }
           ) && m(null)
         }
       />
@@ -1137,11 +1131,11 @@ function SaleDetail({ id, onClose }) {
             <>
               <Button
                 variant="secondary"
-                onClick={() => act((e) => confirmPriceNote(e, asReturn.id), { action: 'Confirmed: price reduction', ref: asReturn.id }, 'Marked as a real price reduction') && setAsReturn(null)}
+                onClick={async () => await act((e) => confirmPriceNote(e, asReturn.id), { action: 'Confirmed: price reduction', ref: asReturn.id }, 'Marked as a real price reduction', { ask: { title: 'It is a real price reduction?', text: 'The goods did not come back.', yes: 'Yes' } }) && setAsReturn(null)}
               >
                 No, only the price was reduced
               </Button>
-              <Button onClick={() => change('convertNote', { id: asReturn.id, reason: 'Goods came back — changed to a sales return' }, { ref: asReturn.id, okMessage: 'Sales return made · the unit is back in stock' }) && setAsReturn(null)}>Yes, make it a sales return</Button>
+              <Button onClick={async () => await change('convertNote', { id: asReturn.id, reason: 'Goods came back — changed to a sales return' }, { ref: asReturn.id, okMessage: 'Sales return made · the unit is back in stock' }) && setAsReturn(null)}>Yes, make it a sales return</Button>
             </>
           }
         >
@@ -1155,8 +1149,8 @@ function SaleDetail({ id, onClose }) {
         <RetypeDialog
           s={h}
           onClose={() => setRetype(false)}
-          onSave={(tax, reason) =>
-            change('reissueSale', { id: h.id, tax, reason }, { ref: h.id, summary: `${TAX_LABELS[h.tax]} → ${TAX_LABELS[tax]}`, okMessage: 'Re-issued in the correct series' }) && setRetype(false)
+          onSave={async (tax, reason) =>
+            await change('reissueSale', { id: h.id, tax, reason }, { ref: h.id, summary: `${TAX_LABELS[h.tax]} → ${TAX_LABELS[tax]}`, okMessage: 'Re-issued in the correct series' }) && setRetype(false)
           }
         />
       )}
@@ -1182,12 +1176,12 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
   let full = kind === 'credit' && +s.amount >= net - 0.5 && +s.amount > 0;
   let due = i.saleDue(e);
   let blockPending = kind === 'credit' && !note && due > 0.5 && !notPending;
-  let save = () => {
+  let save = async () => {
     if (note) {
-      return change('editNote', { id: note.id, ...s }, { ref: note.id, summary: `${inr(note.amount)} → ${inr(+s.amount)}`, okMessage: `${l} updated` }) && onClose();
+      return await change('editNote', { id: note.id, ...s }, { ref: note.id, summary: `${inr(note.amount)} → ${inr(+s.amount)}`, okMessage: `${l} updated` }) && onClose();
     }
     return (
-      act(
+      await act(
         (r) =>
           createNote(r, {
             kind: kind,
@@ -1200,7 +1194,7 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
           ref: e.id,
           detail: s.reason,
         },
-        `${l} saved`
+        `${l} saved`, { ask: { title: `Save this ${l.toLowerCase()} for ${inr(+s.amount || 0)}?`, lines: [['Bill', c.billNo(e.id)], ['Reason', s.reason]], yes: 'Yes, save it' } }
       ) && onClose()
     );
   };
@@ -1298,47 +1292,6 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
     </Sheet>
   );
 }
-/** Converting a proforma: which bill is it? The number series cannot be changed later without approval. */
-function TaxConfirm({ tax, taxOnly, total, onClose, onPick, low, admin }) {
-  let [reason, setReason] = useState('');
-  let options = [
-    ['margin', 'GST bill, on our profit', 'GST is inside the price'],
-    ['full', 'GST bill, on the full price', '18% goes on top of the price'],
-    ...(taxOnly ? [] : [['bos', 'Normal bill', 'Without GST lines']]),
-  ];
-  let blocked = low.length > 0 && (!admin || reason.trim().length < 4);
-  return (
-    <Sheet open onClose={onClose} title="Which bill?">
-      <p className="text-[13px] text-muted">Total {inr(total)}. After saving, the bill is locked.</p>
-      {low.length > 0 && (
-        <div className="mt-3 rounded-xl border border-neg/40 bg-neg-soft p-3 text-[12.5px]">
-          <b className="text-neg">Below the minimum price: {low.map((x) => `${x.serial} (min ${inr(x.floor)})`).join(', ')}</b>
-          {admin ? (
-            <Field label="Reason" required className="mt-2">
-              <Input value={reason} onChange={(e) => setReason(e.target.value)} />
-            </Field>
-          ) : (
-            <p className="mt-1">Make it as a new sale and send it for approval, or ask Hawas / Rifan to convert it.</p>
-          )}
-        </div>
-      )}
-      <div className="mt-3 grid gap-2">
-        {options.map(([k, label, sub]) => (
-          <button
-            key={k}
-            type="button"
-            disabled={blocked}
-            onClick={() => onPick(k, reason)}
-            className={cx('rounded-2xl border-2 p-4 text-left transition enabled:hover:border-brand disabled:opacity-50', tax === k ? 'border-brand bg-brand-soft/50' : 'border-line')}
-          >
-            <b className="block text-[15px]">{label}</b>
-            <span className="text-[12.5px] text-muted">{sub}</span>
-          </button>
-        ))}
-      </div>
-    </Sheet>
-  );
-}
 function RetypeDialog({ s, onClose, onSave }) {
   let [tax, setTax] = useState(s.tax === 'bos' ? 'margin' : 'bos');
   let [reason, setReason] = useState('');
@@ -1401,8 +1354,8 @@ export function SalesReturnForm({ s: e, onClose }) {
           </Button>
           <Button
             disabled={!picked.length}
-            onClick={() =>
-              act(
+            onClick={async () =>
+              await act(
                 (r) =>
                   createSalesReturn(r, {
                     invoice: e.id,
@@ -1412,7 +1365,7 @@ export function SalesReturnForm({ s: e, onClose }) {
                     refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || canRefund },
                   }),
                 { action: 'Sales return', ref: e.id, detail: f.reason },
-                'Sales return saved · units back in stock'
+                'Sales return saved · units back in stock', { ask: { title: `Take ${picked.length} item${picked.length === 1 ? '' : 's'} back from the buyer?`, lines: [['Bill', i.billNo(e.id)], ['Reason', f.reason], f.refundMode !== 'adjust' && ['Money given back', inr(+f.refund || canRefund)]], text: 'The items are in stock again.', yes: 'Yes, they are back' } }
               ) && onClose()
             }
           >
@@ -1483,167 +1436,6 @@ export function SalesReturnForm({ s: e, onClose }) {
     </Sheet>
   );
 }
-function ProformaDetail({ id, onClose, onConverted }) {
-  let { c: r, S, act, user } = useStore();
-  let [askTax, setAskTax] = useState(false);
-  let [editing, setEditing] = useState(false);
-  let del = useRemove('proformas', { onDone: onClose });
-  let s = (S.proformas || []).find((t) => t.id === id);
-  if (!s) {
-    return null;
-  }
-  let c = s.lines.reduce((e, t) => e + t.price, 0);
-  let l = s.lines.every((e) => ['in_stock', 'at_dealer'].includes(r.U(e.unit)?.status));
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={s.id}
-      sub={`Quotation · ${fmtDate(s.date)} · ${r.C(s.contact).name}`}
-      badge={
-        <Badge tone={s.status === 'draft' ? 'accent' : 'ok'}>
-          {s.status === 'draft' ? 'Draft · editable' : `Bill made: ${r.billNo(s.invoice)}`}
-        </Badge>
-      }
-      footer={
-        s.status === 'draft' &&
-        can(user, 'sales', 'full') && (
-          <>
-            <Button variant="ghost" className="mr-auto text-neg" onClick={() => del.ask(s.id)}>
-              Delete
-            </Button>
-            <Button variant="secondary" icon={PencilIcon} onClick={() => setEditing(true)}>
-              Edit prices
-            </Button>
-            <Button variant="ok" icon={CircleArrowRightIcon} disabled={!l} onClick={() => setAskTax(true)}>
-              Make the bill
-            </Button>
-            {askTax && (
-              <TaxConfirm
-                tax={s.tax}
-                taxOnly={user.role === 'billing'}
-                total={s.lines.reduce((a, x) => a + x.price, 0)}
-                low={belowFloor(S, { lines: s.lines.map((x) => ({ unit: x.unit, price: x.base ?? x.price })), tax: 'margin' })}
-                admin={isAdmin(user)}
-                onClose={() => setAskTax(false)}
-                onPick={(tax, floorReason) => {
-                  let e = '';
-                  setAskTax(false);
-                  if (
-                    act(
-                      (t) => {
-                        let pf = t.proformas.find((x) => x.id === s.id);
-                        // the quoted price is before tax: switch the lines to the chosen bill type
-                        pf.lines = pf.lines.map((x) => ({ unit: x.unit, price: x.base ?? x.price, ...(tax === 'full' ? { base: x.base ?? x.price } : {}) }));
-                        pf.tax = tax;
-                        e = convertProforma(t, s.id, user.id, TODAY, { byAdmin: isAdmin(user), floorReason });
-                      },
-                      { action: 'Converted proforma to invoice', ref: s.id, detail: TAX_LABELS[tax] },
-                      'Bill saved'
-                    )
-                  ) {
-                    onConverted(e);
-                  }
-                }}
-              />
-            )}
-          </>
-        )
-      }
-    >
-      <DefList
-        rows={[
-          ['Total', inr(c), true],
-          ['Tax', TAX_LABELS[s.tax]],
-          ['Note', s.note || '—'],
-        ]}
-      />
-      {!l && (
-        <div className="mt-3">
-          <Callout tone="warn">A unit on this proforma is no longer in stock.</Callout>
-        </div>
-      )}
-      <DataTable
-        dense
-        rows={s.lines}
-        rowKey={(e) => e.unit}
-        columns={[
-          {
-            key: 'i',
-            label: 'SKU',
-            mobile: 'title',
-            render: (e) => (
-              <span>
-                <b className="font-mono">{r.U(e.unit).sku || r.uname(r.U(e.unit))}</b>
-                <span className="block text-[12.5px] font-normal text-muted">{r.uname(r.U(e.unit))}</span>
-              </span>
-            ),
-          },
-          {
-            key: 's',
-            label: 'Serial',
-            mobile: 'sub',
-            render: (e) => r.U(e.unit).serial,
-          },
-          {
-            key: 'p',
-            label: 'Price',
-            num: true,
-            mobile: 'amount',
-            render: (e) => inr(e.price),
-          },
-        ]}
-      />
-      <Hint className="mt-3">
-        A proforma does not touch stock, profit or GST. It becomes a numbered, locked invoice when converted.
-      </Hint>
-      {editing && <ProformaPrices s={s} onClose={() => setEditing(false)} />}
-      {del.ui}
-    </Modal>
-  );
-}
-function ProformaPrices({ s, onClose }) {
-  let { c, act, user } = useStore();
-  let [lines, setLines] = useState(() => s.lines.map((x) => ({ unit: x.unit, price: String(x.base ?? x.price) })));
-  let [note, setNote] = useState(s.note || '');
-  return (
-    <Sheet
-      open
-      onClose={onClose}
-      title={`Edit ${s.id}`}
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() =>
-              act((t) => createProforma(t, { id: s.id, date: s.date, buyer: { ...c.C(s.contact) }, tax: s.tax, gstOnTop: true, lines, note, byAdmin: isAdmin(user) }, user.id), { action: 'Edited proforma', ref: s.id }, 'Proforma updated') && onClose()
-            }
-          >
-            Save
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        {lines.map((x, i) => (
-          <Field key={x.unit} label={`${c.uname(c.U(x.unit))} · ${c.U(x.unit)?.serial}`}>
-            <div className="flex gap-2">
-              <Input type="number" value={x.price} onChange={(e) => setLines(lines.map((y, n) => (n === i ? { ...y, price: e.target.value } : y)))} />
-              {lines.length > 1 && (
-                <Button variant="ghost" size="icon" icon={BanIcon} aria-label="Remove unit" onClick={() => setLines(lines.filter((_, n) => n !== i))} />
-              )}
-            </div>
-          </Field>
-        ))}
-        <Field label="Note">
-          <Input value={note} onChange={(e) => setNote(e.target.value)} />
-        </Field>
-      </div>
-    </Sheet>
-  );
-}
 export function SalesPage() {
   let { c: e, S: t, user, month, taxOk } = useStore();
   let [a, o] = useFilterParam('all');
@@ -1654,13 +1446,12 @@ export function SalesPage() {
   let [d, f] = useState('');
   let [p, m] = useState(false);
   let { isNew, setNew, openId, setOpenId, preset } = useOpenParams();
+  let isPf = /^PF[-/]/.test(openId);
   let del = useRemove('sales');
-  let delPf = useRemove('proformas');
   let x = e
     .sales()
     .filter((t) => taxOk(t) && periodMatch(e, month, l, t) && (!by || e.enteredBy(t) === by) && (!who || t.staff === who || t.lines.some((x) => e.P(e.U(x.unit)?.pb)?.staff === who)))
     .sort((e, t) => t.date.localeCompare(e.date));
-  let S = (t.proformas || []).filter((p) => !p.deleted).sort((e, t) => t.date.localeCompare(e.date));
   let C = {
     all: x,
     confirmed: x.filter((e) => e.status === 'confirmed'),
@@ -1669,93 +1460,6 @@ export function SalesPage() {
     due: x.filter((t) => e.saleDue(t) > 0),
     cancelled: t.sales.filter((e) => e.status === 'cancelled'),
   };
-  if (a === 'proforma') {
-    return (
-      <SalesActions setNew={setNew} setNewPf={m} user={user}>
-        <Card>
-          <DataTable
-            rows={S}
-            pick={delPf.pick}
-            exportName="proformas"
-            onRow={(e) => f(e.id)}
-            empty="No quotation yet"
-            columns={[
-              {
-                key: 'id',
-                label: 'Quotation',
-                mobile: 'sub',
-                render: (e) => <b className="text-brand">{e.id}</b>,
-              },
-              {
-                key: 'd',
-                label: 'Date',
-                mobile: 'sub',
-                render: (e) => fmtDate(e.date),
-              },
-              {
-                key: 'to',
-                label: 'For',
-                mobile: 'title',
-                render: (t) => <b>{e.C(t.contact).name}</b>,
-              },
-              {
-                key: 'n',
-                label: 'Items',
-                render: (e) => e.lines.length,
-              },
-              {
-                key: 't',
-                label: 'Total',
-                num: true,
-                mobile: 'amount',
-                render: (e) => inr(e.lines.reduce((e, t) => e + t.price, 0)),
-              },
-              {
-                key: 's',
-                label: 'Status',
-                mobile: 'badge',
-                render: (e) => (
-                  <Badge tone={e.status === 'draft' ? 'accent' : 'ok'}>
-                    {e.status === 'draft' ? 'Draft' : 'Bill made'}
-                  </Badge>
-                ),
-              },
-            ]}
-          />
-        </Card>
-        <Tabs
-          value={a}
-          onChange={o}
-          items={[
-            ['all', 'Back to the bills'],
-            ['proforma', 'Quotations', S.length],
-          ]}
-        />
-        {d && (
-          <ProformaDetail
-            id={d}
-            onClose={() => f('')}
-            onConverted={(e) => {
-              f('');
-              o('all');
-              setOpenId(e);
-            }}
-          />
-        )}
-        {p && <SaleForm open proforma onClose={() => m(false)} onSaved={(e) => f(e)} />}
-        {isNew && (
-          <SaleForm
-            open
-            onClose={() => setNew(false)}
-            onSaved={(e) => {
-              o('all');
-              setOpenId(e);
-            }}
-          />
-        )}
-      </SalesActions>
-    );
-  }
   let w = (C[a] || x).filter((t) =>
     textMatch(s, [
       t.id,
@@ -1767,6 +1471,21 @@ export function SalesPage() {
     ])
   );
   let T = (e) => w.reduce((t, n) => t + e(n), 0);
+  let tabs = (
+      <Tabs
+        value={a}
+        onChange={o}
+        items={[
+          ['all', 'All', C.all.length],
+          ['proforma', 'Proforma', (t.proformas || []).filter((x) => !['converted', 'cancelled'].includes(pfState(x))).length],
+          ['confirmed', 'Confirmed', C.confirmed.length],
+          ['shipped', 'Sent', C.shipped.length],
+          ['delivered', 'Delivered', C.delivered.length],
+          ...(seesDues(user) ? [['due', 'Payment due', C.due.length, 'neg']] : []),
+          ['cancelled', 'Cancelled', C.cancelled.length],
+        ]}
+      />
+  );
   return (
     <>
       <PageHeader
@@ -1813,9 +1532,9 @@ export function SalesPage() {
             >
               Excel, all details
             </Button>}
-            {can(user, 'sales', 'full') && canAdd(user, 'sales') && (
-              <Button variant="secondary" icon={FilePenLineIcon} onClick={() => m(true)} className="hidden sm:inline-flex">
-                Quotation
+            {canAdd(user, 'sales') && (
+              <Button variant="secondary" icon={FilePenLineIcon} onClick={() => m(true)}>
+                New proforma
               </Button>
             )}
             {canAdd(user, 'sales') && (
@@ -1826,7 +1545,13 @@ export function SalesPage() {
           </>
         }
       />
-      <Card>
+      {a === 'proforma' && (
+        <>
+          {tabs}
+          <ProformaList onOpen={f} />
+        </>
+      )}
+      {a !== 'proforma' && <Card>
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput
@@ -1839,19 +1564,7 @@ export function SalesPage() {
             {user.role !== 'staff' && <Select aria-label="Staff" value={who} onChange={(e) => setWho(e.target.value)} options={[['', 'All staff'], ...t.staff.map((x) => [x.id, x.name])]} className="sm:w-40" />}
             {user.role !== 'staff' && <ByFilter rows={t.sales} value={by} onChange={setBy} className="sm:w-48" />}
           </div>
-          <Tabs
-            value={a}
-            onChange={o}
-            items={[
-              ['all', 'All', C.all.length],
-              ['proforma', 'Quotations', S.filter((e) => e.status === 'draft').length],
-              ['confirmed', 'Confirmed', C.confirmed.length],
-              ['shipped', 'Sent', C.shipped.length],
-              ['delivered', 'Delivered', C.delivered.length],
-              ...(seesDues(user) ? [['due', 'Payment due', C.due.length, 'neg']] : []),
-              ['cancelled', 'Cancelled', C.cancelled.length],
-            ]}
-          />
+          {tabs}
           <DataTable
             rows={w}
             pick={del.pick}
@@ -1988,11 +1701,9 @@ export function SalesPage() {
           />
           {seesCost(user) && <Hint>“GST to pay” is the GST that is inside our profit on that bill (profit × 18 ÷ 118), or 18% of the price when the GST was put on top.</Hint>}
         </div>
-      </Card>
+      </Card>}
       {p && (
-        <SaleForm
-          open
-          proforma
+        <ProformaForm
           onClose={() => m(false)}
           onSaved={(e) => {
             o('proforma');
@@ -2000,38 +1711,33 @@ export function SalesPage() {
           }}
         />
       )}
+      {(d || isPf) && (
+        <ProformaDetail
+          id={d || openId}
+          onClose={() => (f(''), setOpenId(''))}
+          onBill={(no) => (f(''), setOpenId(no))}
+          onConverted={(no) => {
+            f('');
+            o('all');
+            setOpenId(no);
+          }}
+        />
+      )}
       {isNew && <SaleForm open preset={preset} onClose={() => setNew(false)} onSaved={(e) => setOpenId(e)} />}
-      {openId && <SaleDetail id={openId} onClose={() => setOpenId('')} />}
+      {openId && !isPf && <SaleDetail id={openId} onClose={() => setOpenId('')} onProforma={(id) => (setOpenId(''), f(id))} />}
     </>
   );
 }
-function SalesActions({ children, setNew, setNewPf, user }) {
-  return (
-    <>
-      <PageHeader
-        title="Quotations"
-        sub="Prices given to a buyer. They can be changed until the bill is made."
-        actions={
-          can(user, 'sales', 'full') && (
-            <>
-              <Button variant="secondary" icon={FilePenLineIcon} onClick={() => setNewPf(true)}>
-                New quotation
-              </Button>
-              <Button variant="ok" icon={PlusIcon} onClick={() => setNew(true)}>
-                New sale
-              </Button>
-            </>
-          )
-        }
-      />
-      {children}
-    </>
-  );
-}
-/** Ship a sale: the delivery challan is made, with its own remarks. */
+/** Goods leave: the remark for the delivery challan, then the popup. */
 function ShipSheet({ sale, onClose }) {
-  let { act } = useStore();
+  let { act, c } = useStore();
   let [f, setF] = useState({ remark: sale.remark || '', remarkPrint: sale.remarkPrint !== false });
+  let send = async () => {
+    let ok = await act((e) => shipSale(e, sale.id, TODAY, { challanRemark: f.remark, challanRemarkPrint: f.remarkPrint }), { action: 'Marked shipped', ref: sale.id }, 'Marked shipped · delivery challan made', {
+      ask: { title: `Send the goods of ${c.billNo(sale.id)}?`, lines: [['Buyer', c.C(sale.contact).name], ['Items', String(sale.lines.length)]], text: 'A delivery challan is made.', yes: 'Yes, they are sent' },
+    });
+    if (ok) onClose();
+  };
   return (
     <Sheet
       open
@@ -2042,7 +1748,7 @@ function ShipSheet({ sale, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={TruckIcon} onClick={() => act((e) => shipSale(e, sale.id, TODAY, { challanRemark: f.remark, challanRemarkPrint: f.remarkPrint }), { action: 'Marked shipped', ref: sale.id }, 'Marked shipped · delivery challan made') && onClose()}>
+          <Button icon={TruckIcon} onClick={send}>
             Mark shipped
           </Button>
         </>

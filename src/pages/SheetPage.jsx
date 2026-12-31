@@ -163,7 +163,7 @@ function BringIn({ model, start, late, onDone }) {
     setBusy(true);
     let done;
     const skip = n.expenses.filter((x) => out.has(x.key)).map((x) => ({ key: x.key, text: `${x.cat} · ${x.desc}`, amount: x.amount }));
-    const ok = act((s) => void (done = applyMaster(s, model, { start, acct: how === 'Bank' ? '' : accountForMode(s, how)?.id, skip }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { undo: false });
+    const ok = await act((s) => void (done = applyMaster(s, model, { start, acct: how === 'Bank' ? '' : accountForMode(s, how)?.id, skip }, user)), { action: first ? 'Brought in the Money Master sheet' : 'Brought in new rows of the Money Master sheet', ref: fmtDate(start), detail: list.map(([k, a, b]) => plural(k, a, b)).join(', ') }, null, { ask: { title: 'Bring these entries in?', lines: list.map(([k, a, b]) => plural(k, a, b)), backup: 'Money Master sheet', yes: 'Yes, bring them in' }, undo: false });
     if (ok) {
       const saved = await saveNow();
       setOut(new Set());
@@ -385,12 +385,12 @@ function OpeningTab() {
   const owner = user.role === 'owner';
   const [sending, setSending] = useState(false); // change of a final position: reason + code from the e-mail
   const [closing, setClosing] = useState(false);
-  const save = () => final ? setSending(true) : act((s) => applyOpening(s, { date, rows: list }, user), { action: 'Saved the opening position', ref: fmtDate(date), detail: `${checked.length} rows · money ${inr(t.money)} · invested ${inr(t.invested)}` }, 'Opening position saved') && setRows(null);
+  const save = async () => final ? setSending(true) : await act((s) => applyOpening(s, { date, rows: list }, user), { action: 'Saved the opening position', ref: fmtDate(date), detail: `${checked.length} rows · money ${inr(t.money)} · invested ${inr(t.invested)}` }, 'Opening position saved', { ask: { title: 'Save the opening position?', lines: [['On', fmtDate(date)], ['Money', inr(t.money)], ['Invested', inr(t.invested)]], backup: 'Opening position', yes: 'Yes, save' } }) && setRows(null);
   return (
     <div className="flex flex-col gap-5">
       {final ? (
         <Callout tone="ok" title="The opening position is final">
-          Marked by {final.by} on {fmtDateTime(final.at)}. {owner ? 'You can still change it with a reason and the code from the e-mail.' : 'Only Hawas can change it, with the code from the e-mail.'}
+          Marked by {final.by} on {fmtDateTime(final.at)}. {owner ? 'You can still change it with a reason and the code from the e-mail.' : 'Only the owner can change it, with the code from the e-mail.'}
         </Callout>
       ) : (
         owner && !rows && saved.length > 0 && (
@@ -469,7 +469,7 @@ function OpeningTab() {
           footer={
             <>
               <Button variant="secondary" onClick={() => setClosing(false)}>Cancel</Button>
-              <Button icon={CheckIcon} onClick={() => act((s) => (s.settings.openingFinal = { at: new Date().toISOString(), by: user.name }), { action: 'Marked the opening position as final', detail: `left after all this ${inr(t.rest)}` }, 'The opening position is final') && setClosing(false)}>Mark as final</Button>
+              <Button icon={CheckIcon} onClick={async () => await act((s) => (s.settings.openingFinal = { at: new Date().toISOString(), by: user.name }), { action: 'Marked the opening position as final', detail: `left after all this ${inr(t.rest)}` }, 'The opening position is final', { ask: { title: 'Mark the opening position as final?', lines: [['Left after all this', inr(t.rest), true]], text: 'Later changes need the code from the e-mail.', yes: 'Yes, it is final' } }) && setClosing(false)}>Mark as final</Button>
             </>
           }
         >

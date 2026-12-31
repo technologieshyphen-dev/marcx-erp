@@ -24,7 +24,7 @@ const WIDTH = [16, 18, 20, 14, 14, 30, 18, 18, 14, 24, 14, 12, 44, 40, 34, 14, 2
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const readSystem = async (r) => (await r.storage.read('system')) || {};
 
-const HIDE = new Set(['pass', 'invite', 'history', 'versions']);
+const HIDE = new Set(['pass', 'invite', 'sessions', 'out', 'devices', 'passkeys', 'history', 'versions']);
 /** Every filled field of a record as "field: value", with names in place of ids. */
 function details(state, c, rec) {
   const name = (list, id) => (state[list] || []).find((x) => x.id === id)?.name;
@@ -52,7 +52,7 @@ function rowOf(state, c, copy, { id, at, user, askedBy, reason, what }) {
   const items = of('units').map((u) => `${c.uname(u)} · ${u.serial || 'no serial'} · ${u.cond || ''} · ${inr(u.price)}${u.status ? ` · ${String(u.status).replace('_', ' ')}` : ''}`);
   const pays = [...of('pay'), ...(copy.collection === 'receipts' ? [x] : [])].map((p) => [p.id, fmtDate(p.date), inr(p.amount), c.acctOf(p), p.utr || p.ref || '', p.status === 'cancelled' ? 'cancelled' : ''].filter(Boolean).join(' · '));
   const docs = of('docs').map((d) => `${docLabel(d)}${d.name ? ` (${d.name})` : ''}${d.byName ? ` · by ${d.byName}` : ''}`);
-  const json = JSON.stringify(rows, (k, v) => (['pass', 'invite'].includes(k) ? undefined : v));
+  const json = JSON.stringify(rows, (k, v) => (['pass', 'invite', 'sessions', 'out', 'devices', 'passkeys'].includes(k) ? undefined : v));
   const person = copy.collection === 'investors' ? x : (state.investors || []).find((p) => p.id === x.who);
   return {
     id,

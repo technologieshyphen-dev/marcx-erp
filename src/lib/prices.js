@@ -264,6 +264,12 @@ export function priceTable(e, { shown = 'both', owner = true, rows = priceRows(e
   const split = (i) => (i.variant && i.model.toLowerCase().endsWith(i.variant.toLowerCase()) ? [i.model.slice(0, -i.variant.length).trim(), i.model.slice(-i.variant.length)] : [i.model, i.variant || '']);
   return [cut(head), ...rows.map((r) => cut([r.item.sku, categoryOf(r.item.cat).label, r.item.brand, ...split(r.item), ...SELL_FIELDS.map((k) => r[k] || ''), r.item.off ? 'No' : 'Yes', r.rec?.notes || '', r.stock, r.rec?.from || '']))];
 }
+/** Lines of an import with another price, and lines where only the note or “Active” is new. */
+export const splitChanges = (changed) => {
+  const words = PRICE_FIELDS.map((k) => COLUMN[k]);
+  const priced = changed.filter((x) => x.changes.some((c) => words.includes(c.label)));
+  return { priced, rest: changed.filter((x) => !priced.includes(x)) };
+};
 /**
  * "Download template": the owner's own file (30 December 2026) with the brands of today: two lines of explanation, the columns,
  * a grey example that is never imported, yellow cells to fill, and the "SKU guide". → sheets for downloadXlsx

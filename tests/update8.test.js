@@ -7,7 +7,7 @@ import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays } from '../src/lib/format.js';
 import { holdProblem, holds, pfState } from '../src/lib/holds.js';
 import { DATA_VERSION } from '../src/lib/migrate.js';
-import { setPrice } from '../src/lib/prices.js';
+import { checkImport, readPriceTable, setPrice, splitChanges } from '../src/lib/prices.js';
 import { cancelProforma, convertProforma, extendProforma, markSent, pfAdvance, pfOpen, pfTotal, receiveAdvance, refundAdvance, releaseHold, saveProforma } from '../src/lib/proforma.js';
 import { removeMany } from '../src/lib/remove.js';
 import { salaryPaid } from '../src/lib/salary.js';
@@ -186,6 +186,16 @@ test('SKU change: 17 of 18, clean names, everything else the same to the last si
 });
 
 // ---- payroll and roles ---------------------------------------------------------------------------------------------------
+test('Import: a line with the same prices and another note is not counted as a price change', () => {
+  const s = createEmptyData({ company: 'T' }, { name: 'O', username: 'o', pass: 'x' });
+  s.items.push({ id: 'I1', sku: 'BLU-AC-1T-3S', cat: 'AC', brand: 'Blue Star', model: '1 ton 3 star' }, { id: 'I2', sku: 'DAI-AC-1T-3S', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star' });
+  setPrice(s, { item: 'I1', retailMin: 21000, retail: 22000 }, 'Owner');
+  const head = ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Retail min', 'Retail max', 'Wholesale min', 'Wholesale max', 'Active (Yes/No)', 'Notes'];
+  const plan = checkImport(s, readPriceTable([head, ['BLU-AC-1T-3S', '', '', '', '', '', '', '', '', 'Yes', 'Old SKU: blu1/3'], ['DAI-AC-1T-3S', '', '', '', '', 22000, 22500, '', '', 'Yes', 'x']]));
+  const { priced, rest } = splitChanges(plan.changed);
+  assert.deepEqual([priced.map((x) => x.sku), rest.map((x) => x.sku)], [['DAI-AC-1T-3S'], ['BLU-AC-1T-3S']]);
+});
+
 test('16 C: a salary is never paid twice, and only the owner undoes an approval, with a reason, before it is paid', () => {
   const s = shop(1);
   Object.assign(s.settings, { openingDate: addDays(TODAY, -120), payrollFrom: '' });

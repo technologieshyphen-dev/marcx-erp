@@ -7,7 +7,7 @@ import { saveTeams } from '../lib/actions.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
-import { PRICE_LABELS, SELL_FIELDS, applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, rangeText, readPriceTable } from '../lib/prices.js';
+import { PRICE_LABELS, SELL_FIELDS, applyImport, checkImport, priceRows, priceTable, priceTemplate, pricedToday, rangeText, readPriceTable, splitChanges } from '../lib/prices.js';
 import { brandList } from '../lib/sku.js';
 import { wordsIn } from '../lib/stocklist.js';
 import { downloadXlsx, readTable } from '../lib/xlsx.js';
@@ -52,7 +52,9 @@ const newPrices = (p) => [['Retail', p.retailMin, p.retail], ['Wholesale', p.who
 /** What the file would change. Nothing is saved until "Confirm import". */
 function ImportPreview({ file, plan, onClose, onSave }) {
   const { added, changed, same, errors } = plan;
-  const first = errors.length ? 'errors' : changed.length ? 'changed' : 'added';
+  const { priced, rest } = splitChanges(changed);
+  const lists = { errors, changed: priced, rest, added };
+  const first = errors.length ? 'errors' : priced.length ? 'changed' : added.length ? 'added' : rest.length ? 'rest' : 'changed';
   const [tab, setTab] = useState(first);
   const n = added.length + changed.length;
   return (
@@ -76,12 +78,12 @@ function ImportPreview({ file, plan, onClose, onSave }) {
       <div className="grid gap-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="New SKUs" value={added.length} tone="ok" onClick={() => setTab('added')} />
-          <Stat label="Price changes" value={changed.length} onClick={() => setTab('changed')} />
+          <Stat label="Price changes" value={priced.length} onClick={() => setTab('changed')} />
           <Stat label="Mistakes" value={errors.length} tone={errors.length ? 'neg' : 'muted'} valueTone={errors.length ? 'text-neg' : ''} onClick={() => setTab('errors')} />
           <Stat label="Already the same" value={same} tone="muted" />
         </div>
         {errors.length > 0 && n > 0 && <Callout tone="warn">The {errors.length === 1 ? 'line' : `${errors.length} lines`} with a mistake {errors.length === 1 ? 'is' : 'are'} left out. Correct {errors.length === 1 ? 'it' : 'them'} in the file and import it again, the other lines will not be saved twice.</Callout>}
-        <Tabs value={tab} onChange={setTab} items={[['errors', 'Mistakes', errors.length, 'neg'], ['changed', 'Price changes', changed.length], ['added', 'New SKUs', added.length]]} />
+        <Tabs value={tab} onChange={setTab} items={[['errors', 'Mistakes', errors.length, 'neg'], ['changed', 'Price changes', priced.length], ['added', 'New SKUs', added.length], ...(rest.length ? [['rest', 'Only the note', rest.length]] : [])]} />
         <ul className="divide-y divide-line rounded-2xl border border-line text-[13.5px]">
           {tab === 'errors' &&
             errors.map((x, i) => (
@@ -90,8 +92,8 @@ function ImportPreview({ file, plan, onClose, onSave }) {
                 <span className="block text-neg">{x.text}</span>
               </li>
             ))}
-          {tab === 'changed' &&
-            changed.map((x) => (
+          {['changed', 'rest'].includes(tab) &&
+            lists[tab].map((x) => (
               <li key={x.item} className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
                 <span className="min-w-0">
                   <b className="block break-words font-mono">{x.sku}</b>
@@ -120,7 +122,7 @@ function ImportPreview({ file, plan, onClose, onSave }) {
                 <span className="num text-muted">{newPrices(x.prices) || 'no price yet'}</span>
               </li>
             ))}
-          {!{ errors, changed, added }[tab].length && <li className="px-4 py-8 text-center text-muted">{tab === 'errors' ? 'No mistake in the file' : 'None'}</li>}
+          {!lists[tab].length && <li className="px-4 py-8 text-center text-muted">{tab === 'errors' ? 'No mistake in the file' : 'None'}</li>}
         </ul>
       </div>
     </Modal>
@@ -236,7 +238,8 @@ function PriceList() {
   const confirm = async () => {
     let out;
     const { plan, rows, file } = res;
-    const ok = await act((s) => (out = applyImport(s, checkImport(s, rows), user.name)), { action: 'Prices from Excel', ref: file, detail: `${plan.changed.length} changed, ${plan.added.length} new${plan.errors.length ? `, ${plan.errors.length} left out` : ''}`, prices: true }, 'Prices saved', { ask: { title: 'Save these prices?', lines: [['New SKUs', String(plan.added.length), true], ['Price changes', String(plan.changed.length), true], plan.errors.length > 0 && ['Left out, with a mistake', String(plan.errors.length)]], effect: false, money: false, backup: 'Prices from Excel', yes: 'Yes, confirm the import' } });
+    const { priced, rest } = splitChanges(plan.changed);
+    const ok = await act((s) => (out = applyImport(s, checkImport(s, rows), user.name)), { action: 'Prices from Excel', ref: file, detail: `${priced.length} changed, ${plan.added.length} new${plan.errors.length ? `, ${plan.errors.length} left out` : ''}`, prices: true }, 'Prices saved', { ask: { title: 'Save these prices?', lines: [['New SKUs', String(plan.added.length), true], ['Price changes', String(priced.length), true], rest.length > 0 && ['Only the note or “Active”', String(rest.length)], plan.errors.length > 0 && ['Left out, with a mistake', String(plan.errors.length)]], effect: false, money: false, backup: 'Prices from Excel', yes: 'Yes, confirm the import' } });
     if (ok && out) setRes(null);
   };
   return (
@@ -314,7 +317,7 @@ function PriceList() {
                 onRow={owner ? open : undefined}
                 hide={[...(whole ? [] : ['wholesaleMin', 'wholesale']), ...(retail ? [] : ['retailMin', 'retail'])]}
                 columns={[
-                  { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px]">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
+                  { key: 'm', label: 'SKU', mobile: 'title', render: (r) => (<span><b className="block font-mono text-[13.5px] md:whitespace-nowrap">{r.item.sku}</b><span className="text-[13px] font-normal text-muted">{r.item.brand} {r.item.model}</span></span>) },
                   { key: 's', label: 'In stock', num: true, mobile: 'badge', render: (r) => (r.stock ? <Badge tone="ok">{r.stock} in stock</Badge> : <span className="text-muted">no stock</span>) },
                   ...SELL_FIELDS.map((k) => ({ key: k, label: PRICE_LABELS[k], num: true, mobile: 'none', className: k === 'wholesaleMin' && retail ? 'border-l border-line' : '', render: (r) => (r[k] ? <b className={k.endsWith('Min') ? 'font-medium' : ''}>{inr(r[k])}</b> : '—') })),
                   { key: 'p', label: '', mobile: 'sub', className: 'md:hidden', render: (r) => <PhonePrices r={r} retail={retail} whole={whole} /> },

@@ -28,7 +28,8 @@ export function lastSaleNo(e, prefix) {
     const m = own.exec(s.id);
     if (m) last = Math.max(last, +m[1]);
   }
-  for (const s of [...(e.sales || []), ...(e.purchases || [])]) {
+  // purchases have their own numbers (MX-…) now: their sheet remark uses up no sale number
+  for (const s of [...(e.sales || []), ...(buySeries(e) ? [] : e.purchases || [])]) {
     const n = sheetNo(s);
     if (n?.prefix === prefix) last = Math.max(last, n.no);
   }

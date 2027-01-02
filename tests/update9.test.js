@@ -8,6 +8,7 @@ import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays } from '../src/lib/format.js';
 import { buildReports } from '../src/lib/monthreport.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
+import { lastSaleNo, nextSaleName, setBuySeries, setSaleSeries } from '../src/lib/series.js';
 import { createEmptyData } from '../src/lib/setup.js';
 import { NEW_SPLIT, shareOut } from '../src/lib/split.js';
 import { authorizeOp, redactFor } from '../server/policy.js';
@@ -233,4 +234,12 @@ test('a staff login that sells opens its pages, also when somebody else bought t
   const c = eng(redactFor(s, seller));
   assert.ok(c.stockUnits().length > 0);
   assert.doesNotThrow(() => [c.alerts(), c.staffPerf(c.curPeriod()), c.stockUnits().map(c.unitAge), c.stockAgeing(), c.fastMovers(90)]);
+});
+
+test('Settings: the next sale number does not jump because of a sheet number on a purchase bill', () => {
+  const { s } = shop(5000);
+  setSaleSeries(s, { prefix: 'MRC', next: 442 });
+  setBuySeries(s, 451);
+  s.purchases[0].remark = 'mrc-449';
+  assert.deepEqual([lastSaleNo(s, 'MRC'), nextSaleName(s)], [441, 'MRC-442']);
 });

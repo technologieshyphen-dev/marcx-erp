@@ -6,10 +6,16 @@ export const ROLES = {
     desc: 'Everything: users, settings, approvals, partners and investors, and only this login can delete',
   },
   admin: {
-    label: 'Partner / Admin',
+    label: 'Admin',
     short: 'Admin',
     tone: 'brand',
     desc: 'Adds and corrects entries, sees all prices and the profit. Cannot delete, and has no logins, security, “Live”, bill numbers, month rule or partner accounts',
+  },
+  partner: {
+    label: 'Partner (view only)',
+    short: 'Partner',
+    tone: 'warn',
+    desc: 'Sees sales, purchases, stock, profit, investments, Cash & Bank, dues and reports. Changes nothing, except what you tick. No staff salaries, no ID photos, no logins, no settings',
   },
   accountant: {
     label: 'Accountant / CA',
@@ -27,7 +33,7 @@ export const ROLES = {
     label: 'Staff',
     short: 'Staff',
     tone: 'muted',
-    desc: 'Only their own work: their purchases, sellers and files, the purchase price list, their attendance, leave and salary. No stock, no sales (unless “Sales” is ticked), nothing of the company or of others',
+    desc: 'Only their own work: their purchases, sellers and files, the purchase price list, their attendance, leave and salary. No stock, no sales, nothing of the company or of others',
   },
   billing: {
     label: 'Billing – GST bills only',
@@ -36,10 +42,10 @@ export const ROLES = {
     desc: 'Makes GST bills only, and sees the ones of today. No old prices, buyers, profit or partners',
   },
   investor: {
-    label: 'Partner / investor (own account only)',
+    label: 'Investor',
     short: 'Investor',
     tone: 'warn',
-    desc: 'Reads only their own account: money put in, profit share, payments. Nothing else',
+    desc: 'Sees only their own account: money put in and taken out, profit share, payments. View only',
   },
 };
 const ACCESS_FULL = 'full';
@@ -135,11 +141,10 @@ export const PERMISSIONS = {
   staff: {
     home: ACCESS_OWN,
     purchases: ACCESS_OWN,
-    sales: ACCESS_OWN, // only when “Sales” is ticked for the login, see can()
     bills: ACCESS_OWN,
     prices: ACCESS_OWN,
-    contacts: ACCESS_VIEW,
-    custdocs: ACCESS_VIEW,
+    contacts: ACCESS_OWN, // the sellers they added or bought from
+    custdocs: ACCESS_OWN,
     mymoney: ACCESS_OWN,
     attendance: ACCESS_OWN,
     hr: ACCESS_OWN,
@@ -158,6 +163,26 @@ export const PERMISSIONS = {
     followups: ACCESS_OWN,
     custdocs: ACCESS_VIEW,
   },
+  // Sees how the business is doing and changes nothing. The owner may tick a few actions for one login (PARTNER_ACTIONS).
+  partner: {
+    home: ACCESS_VIEW,
+    today: ACCESS_VIEW,
+    stock: ACCESS_VIEW,
+    items: ACCESS_VIEW,
+    purchases: ACCESS_VIEW,
+    sales: ACCESS_VIEW,
+    returns: ACCESS_VIEW,
+    dues: ACCESS_VIEW,
+    contacts: ACCESS_VIEW, // the account of a dealer or seller; no ID numbers, no ID photos
+    receipts: ACCESS_VIEW,
+    payments: ACCESS_VIEW,
+    banking: ACCESS_VIEW,
+    expenses: ACCESS_VIEW,
+    credit: ACCESS_VIEW,
+    reports: ACCESS_VIEW,
+    partners: ACCESS_VIEW,
+    investors: ACCESS_VIEW,
+  },
   investor: {
     home: ACCESS_OWN,
     investors: ACCESS_OWN,
@@ -167,26 +192,28 @@ export const PERMISSIONS = {
 // month rule and the accounts of partners and investors are for the owner alone.
 PERMISSIONS.admin = Object.fromEntries(Object.entries(PERMISSIONS.owner).filter(([area]) => !['investors', 'users'].includes(area)));
 /** They see the whole book, so they sign in with a code as well, and are signed out after 30 minutes without use. */
-export const STRONG_ROLES = ['owner', 'admin', 'accountant'];
+export const STRONG_ROLES = ['owner', 'admin', 'partner', 'accountant'];
 /** Roles that may approve change requests and see everything. */
 export const ADMIN_ROLES = ['owner', 'admin'];
 export const isAdmin = (u) => !!u && ADMIN_ROLES.includes(u.role);
 export const isOwner = (u) => u?.role === 'owner';
-/** Who put money in, what they get, their history: only the owner. Everybody else gets the sums without names (server/policy.js). */
-export const seesInvestors = isOwner;
+/** Partner (view only): reads the whole business, and changes nothing but what the owner ticked. */
+export const isPartner = (u) => u?.role === 'partner';
+/** Who put money in, what they get, their history: the owner, and a partner to read. Everybody else gets the sums without names (server/policy.js). */
+export const seesInvestors = (u) => isOwner(u) || isPartner(u);
 /**
  * Old prices: what we paid before, what an item was sold for, who bought it, the profit on an item, dues.
  * Only the owner and the admins (and an accountant, whose login only the owner can make: he works with the whole book).
  * Every other login gets them neither on the screen nor from the server (server/policy.js). What somebody
  * entered today stays readable for him until midnight, so that he can finish the bill and send it.
  */
-export const seesPast = (u) => isAdmin(u) || u?.role === 'accountant';
+export const seesPast = (u) => isAdmin(u) || isPartner(u) || u?.role === 'accountant';
 export const seesDues = seesPast;
 export const seesCost = seesPast;
+/** A figure about the whole company (how much stock, how many bills, what was bought or sold in all): never for staff, office or billing. */
+export const seesTotals = seesPast;
 /** Staff see only their own work: their purchases, sellers and files. Not the stock, not the bills of others, no sum of the company. */
 export const ownWorkOnly = (u) => u?.role === 'staff';
-/** Staff buy; selling is ticked by the owner for one login (Users & roles, “May add new entries in”). */
-const sellsHere = (u) => u?.role !== 'staff' || (Array.isArray(u.adds) && u.adds.includes('sales'));
 /** May this login open the page a link leads to? Used for alerts, which are worked out from what the login has. */
 const LINK_AREA = { profit: 'partners', dues: 'dues', party: 'dues', banking: 'banking', payments: 'payments', receipts: 'receipts', expenses: 'expenses', credit: 'credit', reports: 'reports', gst: 'gst', investors: 'investors', payroll: 'payroll', returns: 'returns', settings: 'settings', users: 'users', audit: 'audit', sheet: 'settings' };
 export const mayOpen = (u, path) => {
@@ -196,7 +223,7 @@ export const mayOpen = (u, path) => {
 /** Which selling price a login sees, everywhere: the owner chooses it in Users & roles. */
 export const PRICE_SHOWN = [['retail', 'Retail only'], ['wholesale', 'Wholesale only'], ['both', 'Both']];
 /** 'retail' | 'wholesale' | 'both', '' for an investor. The owner and the admins see both. (`wholesale`: the tick of older logins) */
-export const priceShown = (u) => (isAdmin(u) ? 'both' : !u || u.role === 'investor' ? '' : PRICE_SHOWN.some(([k]) => k === u.priceShown) ? u.priceShown : u.wholesale === true ? 'both' : 'retail');
+export const priceShown = (u) => (isAdmin(u) || isPartner(u) ? 'both' : !u || u.role === 'investor' ? '' : PRICE_SHOWN.some(([k]) => k === u.priceShown) ? u.priceShown : u.wholesale === true ? 'both' : 'retail');
 export const seesWholesale = (u) => ['wholesale', 'both'].includes(priceShown(u));
 export const seesRetail = (u) => ['retail', 'both'].includes(priceShown(u));
 /** Pages whose "New / Add" button the owner can switch on or off for each login. */
@@ -211,16 +238,23 @@ export const ADD_AREAS = [
 ];
 /** Where this role can add when nothing is chosen for the login. */
 export const roleAdds = (role) => ADD_AREAS.map(([a]) => a).filter((a) => PERMISSIONS[role]?.[a] === 'full' || (role === 'staff' && a === 'purchases'));
-/** The ticks that make sense for a role. */
-export const addAreasFor = (role) => ADD_AREAS.filter(([a]) => (role === 'staff' ? ['purchases', 'sales', 'payments'].includes(a) : PERMISSIONS[role]?.[a]));
+/** What the owner may allow a partner who otherwise only looks. Nothing is ticked at first. */
+export const PARTNER_ACTIONS = [
+  ['expenses', 'May add an expense'],
+  ['receipts', 'May record money from a dealer'],
+  ['payments', 'May record money paid to a seller'],
+];
+/** The ticks that make sense for a role. Staff buy; they never sell. */
+export const addAreasFor = (role) => (role === 'partner' ? PARTNER_ACTIONS : ADD_AREAS.filter(([a]) => (role === 'staff' ? ['purchases', 'payments'].includes(a) : PERMISSIONS[role]?.[a])));
 /** May this login enter something new there? */
 export const canAdd = (u, area) => {
   if (!u || u.role === 'investor') return false;
   if (area === 'investors') return isOwner(u);
   if (isAdmin(u)) return true;
+  if (isPartner(u)) return Array.isArray(u.adds) && u.adds.includes(area) && PARTNER_ACTIONS.some(([a]) => a === area);
   // paying a seller later than with the bill: only when it is ticked, and only for the own purchases
   if (ownWorkOnly(u) && area === 'payments') return Array.isArray(u.adds) && u.adds.includes('payments');
-  if (ownWorkOnly(u) && !['purchases', 'sales'].includes(area)) return false;
+  if (ownWorkOnly(u) && area !== 'purchases') return false; // staff make no sale, no proforma, no sales return
   if (!PERMISSIONS[u.role]?.[area]) return false; // a page the role cannot open
   return (Array.isArray(u.adds) ? u.adds : roleAdds(u.role)).includes(area);
 };
@@ -228,7 +262,6 @@ export const can = (e, t, n = 'view') => {
   if (!e) {
     return false;
   }
-  if (t === 'sales' && !sellsHere(e)) return false;
   let r = PERMISSIONS[e.role]?.[t];
   if (n !== 'view' && Array.isArray(e.adds) && !isAdmin(e) && ADD_AREAS.some(([a]) => a === t) && !e.adds.includes(t)) return false;
   return r ? n === 'view' || (n === 'own' && r === 'own') || r === 'full' : false;
@@ -295,6 +328,9 @@ export const passwordProblem = (e) =>
     : !/[A-Za-z]/.test(e) || !/\d/.test(e)
       ? 'Use letters and numbers'
       : '';
+
+/** The 4 digits that open the app on one phone. */
+export const pinProblem = (v) => (!/^\d{4}$/.test(String(v || '')) ? 'The PIN has 4 digits' : /^(\d)\1{3}$/.test(v) || '0123456789'.includes(v) || '9876543210'.includes(v) ? 'This PIN is too easy. Choose another one' : '');
 
 /** May correct or void money records here: directly (admins) or as a request that the owner or an admin approves. */
 export const canAsk = (user, area) => can(user, area, 'full') || (user?.role === 'ops' && can(user, area));

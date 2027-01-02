@@ -219,7 +219,7 @@ test('sheet: only from the first day on; expenses can be left out, or deleted la
   assert.deepEqual(old.map((p) => p.sheet), ['mrc-2']);
   assert.equal([...s.sales, ...s.expenses, ...s.advances, ...s.receipts].some((x) => x.date < START), false);
   assert.equal(s.capital.every((x) => x.date >= START), true);
-  assert.deepEqual(s.items.map((i) => i.sku).sort(), ['DAI-AC-1T-3S', 'LLY-AC-1.5T-5S', 'SNY-TV-43-S25M2'], 'only items that are used');
+  assert.deepEqual(s.items.map((i) => i.sku).sort(), ['DAI-1/3', 'LOYD-1.5/5', 'SNY-43-S25M2'], 'only items that are used');
   let cmp = check(m, s);
   assert.equal(cmp.ok, true, JSON.stringify(cmp.rows));
   assert.deepEqual(cmp.left.map((x) => x.amount), [6000]);

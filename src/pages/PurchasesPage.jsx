@@ -15,7 +15,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { startVia } from '../components/money.jsx';
-import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
+import { ContactPicker, No, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
 import { PayStatus, PurchaseStatus, UnitStatus } from '../components/status.jsx';
 import {
   Badge,
@@ -42,10 +42,11 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, FundField, WhoField } from '../components/entry.jsx';
 import { billName, buyName, nextBuyName, oldBuyNo } from '../lib/series.js';
-import { can, canAdd, canAsk, isOwnOnly, ownWorkOnly, seesCost, seesDues, seesInvestors } from '../lib/access.js';
+import { asIs, shown } from '../lib/names.js';
+import { can, canAdd, canAsk, isOwnOnly, ownWorkOnly, seesCost, seesDues, seesInvestors, seesTotals } from '../lib/access.js';
 import { createPurchase, docLabel, kycNeed, rangeFor, receivePurchase, recordPayment, teamForStaff } from '../lib/actions.js';
 import { KYC_TYPES, maskId, normalizeId, showPan } from '../lib/kyc.js';
-import { MOBILE_RE } from '../lib/format.js';
+import { MOBILE_RE, byNo } from '../lib/format.js';
 import { StagedFiles, filesProblem } from '../components/capture.jsx';
 import { AiMark, ReadWithAi, aiOn, readFile } from '../components/ai.jsx';
 import { APPLE, BuyRate, NewItemForm } from '../components/prices.jsx';
@@ -188,7 +189,7 @@ function KnownSeller({ id, onRepeat }) {
   let bills = c
     .purchases()
     .filter((p) => p.contact === id)
-    .sort((a, b) => b.date.localeCompare(a.date) || String(b.enteredAt || '').localeCompare(String(a.enteredAt || '')) || b.id.localeCompare(a.id));
+    .sort((a, b) => b.date.localeCompare(a.date) || String(b.enteredAt || '').localeCompare(String(a.enteredAt || '')) || byNo(b.id, a.id));
   let last = bills[0];
   let unit = last && c.U(last.lines.at(-1));
   // A staff login has only its own bills; of the others' the server tells how many, when and which item, without a price.
@@ -227,7 +228,7 @@ function KnownSeller({ id, onRepeat }) {
             <li key={p.id} className="flex items-start gap-3 px-3 py-2">
               <span className="min-w-0 flex-1">
                 <b>{fmtDate(p.date)}</b> <span className="text-muted">{c.billNo(p.id)}</span>
-                <span className="block text-muted">{p.lines.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial || ''})`).join(', ')}</span>
+                <span className="block text-muted">{p.lines.map((u) => `${c.uname(c.U(u))} (${c.tag(u)})`).join(', ')}</span>
               </span>
               {p.total != null && <b className="num">{inr(p.total)}</b>}
             </li>
@@ -659,7 +660,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
                         No serial number
                       </label>
                       {e.noSerial && (
-                        <Field label="Why is there no serial number?" required hint="The item gets a temporary number like TMP-26-0001. Add the real one later from the Stock room.">
+                        <Field label="Why is there no serial number?" required hint="The bill and the stock list say “No serial yet”. Add the real one later from the Stock room.">
                           <Input value={e.noSerialReason} onChange={(ev) => d(t, { noSerialReason: ev.target.value })} placeholder="Sticker removed" />
                           <div className="mt-1.5 flex flex-wrap gap-1.5">
                             {['Sticker removed', 'Cannot be read', 'Will add later'].map((x) => (
@@ -795,7 +796,7 @@ function PurchaseDetail({ id, onClose }) {
       open
       onClose={onClose}
       title={buyName(d)}
-      sub={[fmtDate(d.date), m.name, m.phone || 'no mobile', oldBuyNo(d) && `old number ${d.id}`].filter(Boolean).join(' · ')}
+      sub={[fmtDate(d.date), m.name, m.phone || 'no mobile'].filter(Boolean).join(' · ')}
       badge={
         <>
           <PurchaseStatus pb={d} />
@@ -840,7 +841,7 @@ function PurchaseDetail({ id, onClose }) {
                       action: 'Marked goods received',
                       ref: d.id,
                     },
-                    'Goods received — items are in the Stock room', { ask: { title: `Are the goods of ${S.purchases.find((x) => x.id === d.id)?.sheet || d.id} here?`, text: 'Then they are in stock.', yes: 'Yes, received' } }
+                    'Goods received — items are in the Stock room', { ask: { title: `Are the goods of ${buyName(d)} here?`, text: 'Then they are in stock.', yes: 'Yes, received' } }
                   )
                 }
               >
@@ -873,6 +874,7 @@ function PurchaseDetail({ id, onClose }) {
                   ['Balance to pay seller', <span className={p ? 'text-neg' : ''}>{inr(p)}</span>],
                 ]
               : []),
+            ...(oldBuyNo(d) ? [['Old number', <span className="text-muted">{asIs(d.id)}</span>]] : []),
             ['Bought by', n.staffName(d.staff)],
             ['Counts in', n.pName(n.pOf(d))],
             ...(d.team ? [['Team', teamsOf(S.settings).find((t) => t.id === d.team)?.name || '—']] : []),
@@ -913,9 +915,9 @@ function PurchaseDetail({ id, onClose }) {
             columns={[
               {
                 key: 'id',
-                label: 'Stock no',
+                label: 'Item no',
                 mobile: 'sub',
-                render: (e) => <span className="font-mono text-[12px]">{e.id}</span>,
+                render: (e) => <b className="whitespace-nowrap text-brand">{n.mx(e)}</b>,
               },
               {
                 key: 'item',
@@ -960,7 +962,7 @@ function PurchaseDetail({ id, onClose }) {
           <div className="mt-2 flex flex-wrap gap-2">
             {d.lines.map((uid) => (
               <Button key={uid} size="sm" variant="ghost" onClick={() => setQcUnit(n.U(uid))}>
-                {n.U(uid)?.qc ? '✓ Checklist' : 'Checklist'} · {n.U(uid)?.serial}
+                {n.U(uid)?.qc ? '✓ Checklist' : 'Checklist'}{d.lines.length > 1 ? ` · ${n.mx(uid)}` : ''}
               </Button>
             ))}
           </div>
@@ -977,6 +979,7 @@ function PurchaseDetail({ id, onClose }) {
                 key: 'id',
                 label: 'No',
                 mobile: 'title',
+                render: (e) => <No id={e.id} />,
               },
               {
                 key: 'date',
@@ -1066,7 +1069,7 @@ function FundSheet({ pb, onClose }) {
 function EditPurchase({ pb, onClose }) {
   let { c, S, user } = useStore();
   let change = useChange();
-  let [f, setF] = useState(() => ({ date: pb.date, staff: pb.staff, notes: pb.notes || '', reason: '', lines: pb.lines.map((id) => ({ unit: id, price: String(c.U(id).price ?? ''), serial: c.U(id).serial, cond: c.U(id).cond })) }));
+  let [f, setF] = useState(() => ({ date: pb.date, staff: pb.staff, notes: pb.notes || '', reason: '', lines: pb.lines.map((id) => ({ unit: id, price: String(c.U(id).price ?? ''), serial: c.U(id).noSerial ? '' : c.U(id).serial, cond: c.U(id).cond })) }));
   let line = (i, x) => setF({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...x } : l)) });
   let total = f.lines.reduce((a, l) => a + (+l.price || 0), 0);
   return (
@@ -1083,7 +1086,7 @@ function EditPurchase({ pb, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={async () => await change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated', ask: { amount: total, lines: [['Bill', buyName(pb)], ['Bill total', Math.abs(total - pb.total) > 0.5 ? `${inr(pb.total)} → ${inr(total)}` : inr(total), true], f.reason && ['Reason', f.reason]].filter(Boolean) } }) && onClose()}>Save change</Button>
+          <Button onClick={async () => await change('editPurchase', { id: pb.id, ...f, lines: f.lines.map((l) => (c.U(l.unit)?.noSerial && !l.serial.trim() ? { ...l, serial: undefined } : l)) }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated', ask: { amount: total, lines: [['Bill', buyName(pb)], ['Bill total', Math.abs(total - pb.total) > 0.5 ? `${inr(pb.total)} → ${inr(total)}` : inr(total), true], f.reason && ['Reason', f.reason]].filter(Boolean) } }) && onClose()}>Save change</Button>
         </>
       }
     >
@@ -1098,9 +1101,9 @@ function EditPurchase({ pb, onClose }) {
         </div>
         {f.lines.map((l, i) => (
           <div key={l.unit} className="rounded-2xl border border-line p-3">
-            <b className="mb-2 block text-[13px]">{c.uname(c.U(l.unit))}</b>
+            <b className="mb-2 block text-[13px]">{c.mx(l.unit)} {c.uname(c.U(l.unit))}</b>
             <div className="grid grid-cols-2 gap-3">
-              <Field label={c.U(l.unit)?.noSerial ? 'Serial / IMEI (temporary number now)' : 'Serial / IMEI'} className="col-span-2">
+              <Field label={c.U(l.unit)?.noSerial ? 'Serial / IMEI (no serial yet)' : 'Serial / IMEI'} className="col-span-2">
                 <Input className="font-mono" value={l.serial} onChange={(e) => line(i, { serial: e.target.value.toUpperCase() })} />
               </Field>
               <Field label="Condition">
@@ -1156,7 +1159,7 @@ export function PurchasesPage() {
       e.staffName(t.staff),
       e.enteredBy(t),
       t.remark,
-      ...t.lines.map((t) => `${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.skuWords(e.U(t))}`),
+      ...t.lines.map((t) => `${e.mx(t)} ${e.uname(e.U(t))} ${e.U(t)?.serial} ${e.U(t)?.tempId || ''} ${e.skuWords(e.U(t))}`),
     ])
   );
   let S = (e) => x.reduce((t, n) => t + e(n), 0);
@@ -1173,7 +1176,7 @@ export function PurchasesPage() {
               onClick={() =>
                 downloadExcel('marcx-imei-register', [
                   [
-                    'Stock no',
+                    'Item number',
                     'SKU',
                     'Category',
                     'Brand',
@@ -1197,12 +1200,12 @@ export function PurchasesPage() {
                       let r = e.U(n);
                       let i = e.SL(r.sale);
                       return [
-                        r.id,
+                        e.mx(r),
                         r.sku,
                         r.cat,
                         r.brand,
                         r.model,
-                        r.serial,
+                        e.sn(r),
                         r.cond,
                         buyName(t),
                         t.date,
@@ -1213,7 +1216,7 @@ export function PurchasesPage() {
                         e.staffName(t.staff),
                         r.price,
                         r.status,
-                        i?.id || '',
+                        i ? e.billNo(i.id) : '',
                         i ? e.C(i.contact).name : '',
                       ];
                     })
@@ -1290,6 +1293,7 @@ export function PurchasesPage() {
             {!g && <ByFilter rows={t.purchases} value={by} onChange={setBy} className="sm:w-48" />}
           </div>
           <Tabs
+            quiet={!g && !seesTotals(user)}
             value={i}
             onChange={a}
             items={[
@@ -1312,7 +1316,7 @@ export function PurchasesPage() {
                 key: 'id',
                 label: 'Bill no',
                 mobile: 'sub',
-                render: (t) => <span className="whitespace-nowrap font-semibold text-brand">{buyName(t)}{oldBuyNo(t) && <span className="block text-[11.5px] font-normal text-muted">old {t.id}</span>}</span>,
+                render: (t) => <No id={t.id} now={shown(buyName(t))} />,
               },
               {
                 key: 'date',
@@ -1341,7 +1345,7 @@ export function PurchasesPage() {
                 mobile: 'title',
                 render: (t) => (
                   <div className="max-w-[260px] md:min-w-[140px]">
-                    <span className="line-clamp-1 md:line-clamp-2">{t.lines.map((t) => e.uname(e.U(t))).join(', ')}</span>
+                    <span className="line-clamp-1 md:line-clamp-2">{t.lines.map((u) => (t.lines.length > 1 ? `${e.mx(u)} ${e.uname(e.U(u))}` : e.uname(e.U(u)))).join(', ')}</span>
                     <span className="text-[11.5px] text-muted md:hidden">{e.C(t.contact).name}</span>
                   </div>
                 ),
@@ -1396,7 +1400,7 @@ export function PurchasesPage() {
                   ),
               },
             ]}
-            foot={[
+            foot={seesDues(user) && [
               `${x.length} bills`,
               '',
               '',
@@ -1412,10 +1416,12 @@ export function PurchasesPage() {
             ]}
             footMobile={
               <div className="flex justify-between">
+                {seesDues(user) && (
                 <span>
                   {x.length}
                   {' bills'}
                 </span>
+                )}
                 {seesDues(user) && (
                   <span className="num">
                     {'Total '}

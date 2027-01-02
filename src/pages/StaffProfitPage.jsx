@@ -128,7 +128,7 @@ function OnePerson({ r, words, onClose, filter }) {
               onRow={(x) => go(bill(x.pb.id))}
               empty="Everything is sold"
               columns={[
-                { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{c.uname(x.u)}</b><span className="block text-[12px] text-muted">{x.u.serial}</span></span> },
+                { key: 'n', label: 'Item', mobile: 'title', render: (x) => <span><b>{c.uname(x.u)}</b><span className="block text-[12px] text-muted">{c.tag(x.u)}</span></span> },
                 { key: 'd', label: 'Bought on', mobile: 'sub', render: (x) => fmtDate(x.pb.date) },
                 { key: 'a', label: 'Days in stock', num: true, mobile: 'badge', render: (x) => <Badge tone={x.days > 15 ? 'warn' : 'muted'}>{x.days} days</Badge> },
                 { key: 'p', label: 'Purchase price', num: true, mobile: 'amount', render: (x) => inr(x.u.price) },

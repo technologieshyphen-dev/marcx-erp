@@ -1,7 +1,7 @@
 // Attendance pieces: the Check in / Check out card, one month of days, asking for leave.
 import { CalendarPlusIcon, LogInIcon, LogOutIcon } from 'lucide-react';
 import { useState } from 'react';
-import { askLeave, dayOf, leaveBalance, leaveTypes, officeTimes, withdrawLeave, workDays } from '../lib/attendance.js';
+import { askLeave, dayOf, leaveBalance, leaveTypes, withdrawLeave, workDays } from '../lib/attendance.js';
 import { TODAY, clock, fmtDate } from '../lib/format.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
@@ -25,26 +25,26 @@ export function CheckCard() {
   const [busy, setBusy] = useState(false);
   const st = c.byId(S.staff, user.staffId);
   if (!st || st.office) return null;
-  const o = officeTimes(S.settings);
   const d = dayOf(S, st, TODAY);
   const press = async (action) => {
     setBusy(true);
     try {
-      const { record } = await api.attendance(action);
+      await api.attendance(action);
       await syncNow();
-      toast(action === 'in' ? `Checked in at ${clock(record.in)}` : `Checked out at ${clock(record.out)}`);
+      toast(action === 'in' ? 'Checked in' : 'Checked out');
     } catch (e) {
       toast(e.message, 'neg');
     } finally {
       setBusy(false);
     }
   };
-  const text = !d.in ? (d.holiday ? `Holiday today: ${d.holiday.name}` : d.off ? 'Weekly day off' : d.leave >= 1 ? 'You are on leave today' : `Office from ${clock(o.start)}. After ${clock(o.grace)} it counts as half a day.`) : d.out ? `In ${clock(d.in)}, out ${clock(d.out)}${d.auto ? ' (checked out by the system)' : ''}` : `In since ${clock(d.in)}${d.mark === 'half' ? '. Half day, because it was after ' + clock(o.grace) : ''}`;
+  // the office times work in the background (a late check in is half a day); here stands no time
+  const text = d.in ? '' : d.holiday ? `Holiday today: ${d.holiday.name}` : d.off ? 'Weekly day off' : d.leave >= 1 ? 'You are on leave today' : '';
   return (
     <section aria-label="Attendance today" className="flex flex-wrap items-center gap-4 rounded-2xl border border-line bg-surface p-4 shadow-card sm:p-5">
       <div className="min-w-0 flex-1">
         <h2 className="text-[15.5px] font-bold">Attendance today</h2>
-        <p className="mt-0.5 text-[13.5px] text-muted">{text}</p>
+        {text && <p className="mt-0.5 text-[13.5px] text-muted">{text}</p>}
       </div>
       {!d.in ? (
         <Button size="lg" variant="ok" icon={LogInIcon} disabled={busy} onClick={() => press('in')} className="w-full sm:w-auto sm:min-w-[170px]">

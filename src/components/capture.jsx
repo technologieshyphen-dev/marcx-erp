@@ -297,7 +297,7 @@ export const filesProblem = (files) => {
  * Files waiting to be saved. value: [{ key, type, typeName, file, unclear }]
  * Every file gets its own "What is this?"; an Aadhaar photo goes through the cover editor when that type is chosen.
  */
-export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, suggest, hint, onRead }) {
+export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, suggest, first = '', hint, onRead }) {
   const { toast, user } = useStore();
   const [busy, setBusy] = useState(false);
   const [mask, setMask] = useState(null); // { key, type, source }
@@ -313,7 +313,7 @@ export function StagedFiles({ value, onChange, max = 15, kycOnFile, only, sugges
     if (latest.current.length + files.length > max) return toast(`${max} files at most`, 'neg');
     setBusy(true);
     for (const f of files) {
-      const base = { key: newKey(), type: only?.length === 1 ? only[0] : '', typeName: '', source: f };
+      const base = { key: newKey(), type: only?.length === 1 ? only[0] : latest.current.some((x) => x.type === first) ? '' : first, typeName: '', source: f };
       try {
         update([...latest.current, { ...base, file: await prepareFile(f, { strict: true }) }]);
       } catch (e) {

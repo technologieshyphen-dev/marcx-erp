@@ -1,6 +1,5 @@
 import {
   BellRingIcon,
-  BuildingComplexIcon,
   CalculatorIcon,
   CalendarRangeIcon,
   LockIcon,
@@ -26,7 +25,7 @@ import {
   cx,
 } from '../components/ui.jsx';
 import { MailLogCard, MailsCard } from '../components/mails.jsx';
-import { BillNumberCard, BottomPagesCard, HolidayCard, LiveCard, OfficeTimesCard, PurchaseNumberCard, ReportSettingsCard, VisibilityCard } from '../components/settings.jsx';
+import { BillNumberCard, BottomPagesCard, HolidayCard, LiveCard, OfficeTimesCard, ReportSettingsCard, VisibilityCard } from '../components/settings.jsx';
 import { isAdmin } from '../lib/access.js';
 import { isLive } from '../lib/live.js';
 import { addPeriodRule, removePeriodRule, saveSettings } from '../lib/actions.js';
@@ -34,11 +33,12 @@ import { StartRealCard } from '../components/realStart.jsx';
 import { BankNoteCard, MoneyPoolCard } from '../components/money.jsx';
 import { BrandCodesCard } from '../components/sku.jsx';
 import { ResetDemoCard } from '../components/remove.jsx';
+import { CompanyCard } from '../components/company.jsx';
 import { StorageCard } from '../components/storage.jsx';
 import { AiCard } from '../components/ai.jsx';
 import { AssistantsCard } from '../components/assistants.jsx';
 import { WhatsAppCard } from '../components/whatsapp.jsx';
-import { STATE_CODES, TODAY, fmtDate, isDemoPhone } from '../lib/format.js';
+import { TODAY, fmtDate } from '../lib/format.js';
 import { periodName, periodOf, periodSpan, shiftPeriod } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
@@ -83,7 +83,7 @@ export function SettingsPage() {
   const SECTIONS = [
     { id: 'live', label: 'Live & approvals', show: admin, cards: [<LiveCard key="live" />] },
     { id: 'reports', label: 'Month & reports', wide: true, cards: [<ReportSettingsCard key="rep" />, <PeriodRulesCard key="rule" />] },
-    { id: 'bills', label: 'Bills', cards: [<PurchaseNumberCard key="buyno" />, <BillNumberCard key="no" />,
+    { id: 'bills', label: 'Bills', cards: [<BillNumberCard key="no" />,
           <Card key="sell" title="Selling and GST" sub="Rules for every sale" icon={CalculatorIcon}>
             <div className="grid grid-cols-2 gap-3">
               {l('minProfit', 'Minimum profit per item ₹', 'A sale with less needs a reason and an approval', 'number')}
@@ -104,42 +104,7 @@ export function SettingsPage() {
     { id: 'money', label: 'Money', wide: true, cards: [<MoneyPoolCard key="money" />, <BankNoteCard key="note" />] },
     { id: 'menu', label: 'Bottom bar', wide: true, cards: [<BottomPagesCard key="bar" />] },
     { id: 'company', label: 'Company', cards: [
-        <Card key="company" title="Company" sub="Prints on every invoice, voucher and challan" icon={BuildingComplexIcon}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {l('company', 'Legal name')}
-            {l('brand', 'Brand / short name')}
-            {l('phone', 'Phone', isDemoPhone(i.phone) ? 'This is the number of the demo. It is not printed; enter the real one' : '')}
-            {l('cin', 'CIN')}
-            <div className="sm:col-span-2">{l('address', 'Address')}</div>
-            <Field label="GST number of the company" required hint={i.gstin ? 'Printed on every bill' : 'Needed before the first GST bill'}>
-              <Input
-                value={i.gstin}
-                onChange={(e) =>
-                  c({
-                    gstin: e.target.value.toUpperCase().slice(0, 15),
-                  })
-                }
-                className="font-mono"
-                placeholder="32ABCDE1234F1Z5"
-              />
-            </Field>
-            <Field label="State" hint="IGST when buyer state differs">
-              <Select
-                value={i.state}
-                onChange={(e) =>
-                  c({
-                    state: e.target.value,
-                  })
-                }
-                options={STATE_CODES.map((e) => e[1])}
-              />
-            </Field>
-            {l('pan', 'PAN')}
-            {l('email', 'Email', '', 'email')}
-            <div className="sm:col-span-2">{l('bank', 'Bank details (on invoices)')}</div>
-            {l('upi', 'UPI ID')}
-          </div>
-        </Card>,
+        <CompanyCard key="company" />,
           <Card key="calc" title="Calculations" icon={CalculatorIcon}>
             <div className="flex flex-col gap-3">
               <Field
@@ -264,7 +229,7 @@ export function SettingsPage() {
   );
 }
 const SETTING_WORDS = {
-  company: 'Legal name', brand: 'Brand', phone: 'Phone', cin: 'CIN', address: 'Address', gstin: 'GST number', state: 'State', pan: 'PAN', email: 'E-mail', bank: 'Bank details', upi: 'UPI', costBasis: 'Cost basis', paidLeave: 'Paid leave days', weeklyOff: 'Day off', payrollFrom: 'Live payroll from', openingDate: 'Books start on',
+  costBasis: 'Cost basis', paidLeave: 'Paid leave days', weeklyOff: 'Day off', payrollFrom: 'Live payroll from', openingDate: 'Books start on',
   minProfit: 'Minimum profit ₹', retypeAbove: 'Type again from ₹', ewayAbove: 'E-way bill above ₹', gstCycle: 'GST returns', kycAbove: 'Seller ID above ₹', proformaDays: 'Proforma valid (days)', minCash: 'Money now below ₹', stockDays: 'In stock longer than', pendDays: 'Price pending', recvDays: 'Not received', shipDays: 'Not delivered', sellerDays: 'Seller unpaid', expenseLimit: 'Expense approval above ₹', billRequiredAbove: 'Original bill above ₹', locations: 'Stock locations',
 };
 const short = (v) => (v === '' || v == null ? 'nothing' : Array.isArray(v) ? v.join(', ') : String(v)).slice(0, 80);
@@ -290,7 +255,7 @@ function SecurityToggles({ mailOff }) {
   };
   return (
     <>
-      <Toggle checked={!!S.settings.twoStep && !mailOff} disabled={!owner} onChange={(v) => owner && flip('twoStep', v, 'Two-step sign-in', v ? '' : 'Without the code, a stolen password is enough to open the whole book.')} label="Two-step sign-in for owner, admins & CA" hint="A 6-digit code is e-mailed after the password. On a phone they chose to remember it is asked again after 30 days" />
+      <Toggle checked={!!S.settings.twoStep && !mailOff} disabled={!owner} onChange={(v) => owner && flip('twoStep', v, 'Two-step sign-in', v ? '' : 'Without the code, a stolen password is enough to open the whole book.')} label="Two-step sign-in for owner, admins, partners & CA" hint="A 6-digit code is e-mailed after the password. On a phone they chose to remember it is not asked again while the phone is used" />
       <Toggle checked={S.settings.loginList === true} disabled={!owner} onChange={(v) => owner && flip('loginList', v, 'Names on the sign-in page', v ? 'Anyone who opens the site can read the names of your logins.' : '')} label="Show login cards on the sign-in page" hint="Off is safer: anyone who opens the site can read the names. Passwords are never shown." />
       {!owner && <Hint>Only the owner can change these.</Hint>}
     </>

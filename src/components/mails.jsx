@@ -1,12 +1,76 @@
 // Settings → E-mails: the account they come from, where the codes go, a switch for each kind, and the log of every e-mail.
 import { MailCheckIcon, MailIcon, MailXIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { fmtDateTime } from '../lib/format.js';
+import { fmtDateTime, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
-import { ALWAYS_ON, MAIL_TYPES, mailLabel, mailOn } from '../lib/mails.js';
+import { ALWAYS_ON, INVESTOR_MAILS, MAIL_TYPES, investorMail, mailLabel, mailOn } from '../lib/mails.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, SearchInput, Select, Toggle } from './ui.jsx';
+
+/**
+ * "E-mail will go to …" with "Do not send this time", for the window before an entry of a partner or investor is saved.
+ * skip: a ref; its value is read when the entry is saved.
+ */
+export function MailLine({ who, kind, skip }) {
+  const { S } = useStore();
+  const [off, setOff] = useState(!!skip.current);
+  const at = investorMail(S, who, kind);
+  if (!at.to) return at.why ? <p className="mt-3 rounded-xl border border-line px-3.5 py-2.5 text-[13.5px] font-semibold">{at.why}</p> : null;
+  return (
+    <div className="mt-3 rounded-xl border border-line px-3.5 py-2.5 text-[13.5px]">
+      <p className={off ? 'text-muted line-through' : 'font-semibold'}>
+        E-mail will go to <span className="break-all">{at.to}</span>
+      </p>
+      <label className="mt-1 flex min-h-10 cursor-pointer items-center gap-3">
+        <input type="checkbox" className="h-5 w-5 shrink-0" checked={off} onChange={(e) => (setOff(e.target.checked), (skip.current = e.target.checked))} /> Do not send this time
+      </label>
+    </div>
+  );
+}
+
+/** Every e-mail of one partner or investor: date, amount, Sent / Failed / Not sent, and "Send again" for the owner. */
+export function InvestorMailLog({ list, empty }) {
+  const { user, confirm, syncNow, toast } = useStore();
+  const again = (m) =>
+    confirm({
+      title: `Send this e-mail again to ${m.name}?`,
+      lines: [['To', m.to], ['About', m.subject]],
+      money: false,
+      yes: 'Yes, send it',
+      run: async () => {
+        try {
+          const r = await api.mailAgain(m.id);
+          toast(`E-mail sent to ${r.sentTo}`);
+        } finally {
+          await syncNow();
+        }
+      },
+    });
+  if (!list.length) return <Empty text={empty} />;
+  return (
+    <ul className="divide-y divide-line rounded-xl border border-line">
+      {list.map((m) => (
+        <li key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 text-[13.5px]">
+          {m.ok ? <MailCheckIcon className="h-[18px] w-[18px] shrink-0 text-ok" /> : <MailXIcon className={`h-[18px] w-[18px] shrink-0 ${m.skipped ? 'text-muted' : 'text-neg'}`} />}
+          <span className="min-w-0 flex-1 basis-[200px]">
+            <b className="block">{m.subject}</b>
+            <span className="text-[12.5px] text-muted">
+              {[fmtDateTime(m.at), m.to, !m.ok && !m.skipped && m.error].filter(Boolean).join(' · ')}
+            </span>
+          </span>
+          {m.amount > 0 && <b className="num">{inr(m.amount)}</b>}
+          <Badge tone={m.ok ? 'ok' : m.skipped ? 'muted' : 'neg'}>{m.ok ? 'Sent' : m.skipped ? m.error || 'Not sent (owner choice)' : 'Failed'}</Badge>
+          {!m.ok && user.role === 'owner' && INVESTOR_MAILS.includes(m.kind) && (
+            <Button size="sm" variant="secondary" icon={MailIcon} onClick={() => again(m)}>
+              {m.skipped ? 'Send it now' : 'Send again'}
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function MailsCard() {
   const { S, act, user, confirm, syncNow, toast, health } = useStore();
@@ -90,7 +154,7 @@ export function MailLogCard() {
   const [kind, setKind] = useState('');
   const all = S.mails || [];
   const kinds = [...new Set(all.map((m) => mailLabel(m.kind)))].sort();
-  const bad = all.filter((m) => !m.ok).length;
+  const bad = all.filter((m) => !m.ok && !m.skipped).length;
   const rows = all.filter((m) => (!kind || (kind === '!' ? !m.ok : mailLabel(m.kind) === kind)) && textMatch(q, [m.to, m.name, m.subject, m.error, mailLabel(m.kind)]));
   return (
     <Card title="E-mails that were sent" sub={all.length ? `${all.length} in the list${bad ? `, ${bad} not sent` : ', all sent'}` : ''}>
@@ -109,7 +173,7 @@ export function MailLogCard() {
               { key: 'to', label: 'To', mobile: 'title', render: (m) => (<span><b className="font-semibold">{m.name || m.to}</b>{m.name && <span className="block text-[12px] text-muted [overflow-wrap:anywhere]">{m.to}</span>}</span>) },
               { key: 'k', label: 'Kind', render: (m) => mailLabel(m.kind) },
               { key: 's', label: 'Subject', render: (m) => m.subject },
-              { key: 'ok', label: '', mobile: 'badge', render: (m) => (<Badge tone={m.ok ? 'ok' : 'neg'}>{m.ok ? <MailCheckIcon className="h-3.5 w-3.5" /> : <MailXIcon className="h-3.5 w-3.5" />} {m.ok ? 'Sent' : `Not sent${m.error ? `: ${m.error}` : ''}`}</Badge>) },
+              { key: 'ok', label: '', mobile: 'badge', render: (m) => (<Badge tone={m.ok ? 'ok' : m.skipped ? 'muted' : 'neg'}>{m.ok ? <MailCheckIcon className="h-3.5 w-3.5" /> : <MailXIcon className="h-3.5 w-3.5" />} {m.ok ? 'Sent' : m.skipped ? m.error : `Not sent${m.error ? `: ${m.error}` : ''}`}</Badge>) },
             ]}
           />
         ) : (

@@ -237,7 +237,7 @@ test('API 9: the series starts by itself, purchases are MX-1, MX-2 in a new book
   assert.equal(id, 'MX-1');
   const s = await data();
   assert.equal(P(s, 'MX-1').enteredBy, 'USR1');
-  assert.ok(await waitFor(() => [...drive.files.values()].some((f) => f.name === 'PV MX-1.pdf')), 'the voucher is in the folder');
+  assert.ok(await waitFor(() => [...drive.files.values()].some((f) => f.name === 'Voucher MX-1.pdf')), 'the voucher is in the folder');
   const c = await api.call('POST', '/sync', { v: DATA_VERSION, ops: [], meta: { settings: { ...s.settings, purchaseNo: { prefix: 'MX', next: 9 } }, settingsWas: s.settings } }, tok.rifan);
   assert.equal(c.status, 403, 'only the owner sets the number');
 });
@@ -265,7 +265,7 @@ test('API 10.1: nobody but the owner deletes or cancels, by no way', async () =>
   const [row] = await rowsOf('Purchases');
   assert.deepEqual([row.What, row.Who, row['Asked by'], row.Reason, row.Number, row.Name, row.Amount, row['Entered by']], ['Deleted', 'Hawas', 'Asha', 'Wrong entry', 'MX-1', 'Raju', 20000, 'Hawas']);
   assert.match(row.Items, /Daikin 1.5 ton 3 star · SX\d+ · Used/);
-  assert.match(row.Payments, /PM\/.*5,000/);
+  assert.match(row.Payments, /^P-1 .*5,000/);
   assert.match(row['All details'], /remark: With remote/);
   assert.ok(JSON.parse(row['Full copy']).some((r) => r.collection === 'pay' && r.record.amount === 5000), 'everything needed to put it back');
   assert.ok(row['Entered on']);
@@ -354,12 +354,13 @@ test('API 11 and 12: the investor gets an e-mail for money in, money out, profit
   await waitFor(() => drive.mails.length >= at + 6);
   const got = drive.mails.slice(at);
   const find = (re) => got.find((m) => re.test(subject(m)));
-  const money = find(/We received your money: ₹50,000/);
+  const money = find(/You invested: ₹50,000/);
   assert.equal(money.to, 'inv@example.com');
-  assert.match(money.text, /Payment method: Cash/);
-  assert.match(money.text, /New balance of your account: ₹50,000/);
-  assert.match(find(/paid back: ₹10,000/).text, /New balance of your account: ₹40,000/);
-  assert.match(find(/profit was paid: ₹640/).text, /New balance of your account: ₹40,000/);
+  assert.match(money.text, /You invested ₹50,000 on \d\d-\w{3}-\d\d \(Cash\)\./);
+  assert.match(money.text, /Your total in MARCX is now ₹50,000\./);
+  assert.match(money.text, /നിങ്ങൾ ₹50,000 നിക്ഷേപിച്ചു \(Cash\)/, 'and in Malayalam');
+  assert.match(find(/You took out: ₹10,000/).text, /Your total in MARCX is now ₹40,000\./);
+  assert.match(find(/profit was paid: ₹640/).text, /Your total in MARCX is now ₹40,000\./);
   assert.ok(find(/commission was paid: ₹75/));
   const share = got.filter((m) => m.to === 'par@example.com');
   assert.equal(share.length, 2);

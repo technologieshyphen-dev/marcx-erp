@@ -267,7 +267,7 @@ test('API: files get a type each, also on a sale; the type is changed later; sta
   const name = (id) => drive.files.get(id).name;
   const folder = (id) => drive.files.get(drive.files.get(id).parents[0]).name;
   assert.match(name(inv.id), /^Courier slip/);
-  assert.match(folder(inv.id), /^INV-/);
+  assert.match(folder(inv.id), /^MX-\d+ - /);
   st = await save(token, st, (x) => {
     A.addDocument(x, { pb, type: 'photo', file: a }, hawas);
     A.addDocument(x, { sale: x.sales[0].id, type: 'other', typeName: 'Courier slip', file: inv }, hawas);
@@ -384,5 +384,5 @@ test('API: reset all demo data — owner, code and RESET; backup first; users, s
   const b = body.backups.find((x) => x.kind === 'start');
   assert.equal(b.ok && b.records.purchases, st.purchases.length);
   const next = await save(token, now, (x) => buy(x, [line({ serial: 'AFTER1' })]));
-  assert.match(next.purchases[0].id, /0001$/);
+  assert.equal(next.purchases[0].id, 'MX-1');
 });

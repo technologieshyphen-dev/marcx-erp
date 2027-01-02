@@ -211,7 +211,7 @@ function ThisMonth() {
       </div>
       {split && <SplitForm onClose={() => setSplit(false)} />}
       {stmt && <CapitalStatement who={stmt} onClose={() => setStmt(null)} />}
-      {pay && <PayProfitSheet name={pay.p.name} what={`Profit of ${periodName(month)}`} open={pay.toPay} run={(s, f) => payPartner(s, { ...f, who: pay.p.id, period: month })} onClose={() => setPay(null)} />}
+      {pay && <PayProfitSheet name={pay.p.name} who={pay.p.id} kind="share" what={`Profit of ${periodName(month)}`} open={pay.toPay} run={(s, f) => payPartner(s, { ...f, who: pay.p.id, period: month })} onClose={() => setPay(null)} />}
       <Behind list={list} onClose={() => setList(null)} />
       <PromptDialog
         open={reopen}

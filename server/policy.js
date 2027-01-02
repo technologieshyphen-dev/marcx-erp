@@ -3,16 +3,18 @@
 // Read:  only the owner and the admins (and the accountant) get the whole book. Decided by the role, never by a name.
 //        A staff login gets only its own work, put together from nothing (staffBook): its purchases with their items,
 //        sellers, files and payments, its salary and leave, the purchase price list. Nothing of others, no stock.
+//        A partner (view only) gets the whole business without the salaries of people, ID photos, logins and the log.
 //        Office and billing get a trimmed copy: no old purchase price, no sold price, no buyer, no dues, no profit,
 //        no partners / investors, no other people's salaries. What they entered today stays readable for
 //        them until midnight in India, so that they can finish the bill and send it.
 // Write: money records (invoices, notes, returns, bills, payments, capital, closings) can only be
 //        changed or voided by an admin. Others create change requests instead.
-import { ADD_AREAS, canAdd, isAdmin, isOwner, ownWorkOnly, priceShown, seesPast, seesWholesale } from '../src/lib/access.js';
+import { ADD_AREAS, canAdd, isAdmin, isOwner, isPartner, ownWorkOnly, priceShown, seesPast } from '../src/lib/access.js';
 import { deletedBy, forOwner } from '../src/lib/approvals.js';
 import { SHAREABLE_DOCS } from '../src/lib/actions.js';
 import { attendanceOf } from '../src/lib/attendance.js';
 import { createEngine } from '../src/lib/engine.js';
+import { advanceCandidates } from '../src/lib/salary.js';
 import { TODAY, indiaDate, indiaHour } from '../src/lib/format.js';
 import { holds, pfState } from '../src/lib/holds.js';
 import { canOpenKyc, isKycType, maskId } from '../src/lib/kyc.js';
@@ -61,8 +63,8 @@ function investorOwn(state, user) {
   if (!p) return null;
   const ids = eng.withParts(p.id);
   if (p.kind === 'partner') return { kind: 'partner', ids, putIn: eng.putIn(ids), months: eng.partnerShares(p.id).map(({ period, share, pct, paid, toPay, closed }) => ({ period, share, pct, paid: paid || 0, toPay: toPay || 0, closed })) };
-  const shares = eng.groupOf(p) === 'investor' ? eng.writtenShares(p.id).map(({ key, period, from, to, share, pct, how, profit, expenses, items, closed, paid, toPay, ofMoney, money, waiting }) => ({ key, period, from, to, share, pct, how, profit, expenses, closed, paid, toPay, ofMoney, money, waiting: !!waiting, items: (items || []).map(({ date, type, name, serial, part, price, cost, own, fair, profit: pr }) => ({ date, type, name, serial, part, price, cost, own, fair, profit: pr })) })) : [];
-  return { kind: 'investor', ids, putIn: eng.putIn(ids), shares, stock: eng.fundedBy(p.id).flatMap((pb) => pb.lines.map((u) => eng.U(u)).filter((u) => u && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status)).map((u) => ({ name: eng.uname(u), serial: u.serial, date: pb.date, price: (+u.price || 0) * eng.fundPart(pb, p.id) }))) };
+  const shares = eng.groupOf(p) === 'investor' ? eng.writtenShares(p.id).map(({ key, period, from, to, share, pct, how, profit, expenses, items, closed, paid, toPay, ofMoney, money, waiting }) => ({ key, period, from, to, share, pct, how, profit, expenses, closed, paid, toPay, ofMoney, money, waiting: !!waiting, items: (items || []).map(({ date, type, mx, name, serial, part, price, cost, own, fair, profit: pr }) => ({ date, type, name: [mx, name].filter(Boolean).join(' '), serial, part, price, cost, own, fair, profit: pr })) })) : [];
+  return { kind: 'investor', ids, putIn: eng.putIn(ids), shares, stock: eng.fundedBy(p.id).flatMap((pb) => pb.lines.map((u) => eng.U(u)).filter((u) => u && ['in_stock', 'at_dealer', 'incoming', 'damaged'].includes(u.status)).map((u) => ({ name: `${eng.mx(u)} ${eng.uname(u)}`, serial: eng.sn(u), date: pb.date, price: (+u.price || 0) * eng.fundPart(pb, p.id) }))) };
 }
 
 /** Team of a purchase = team of the staff member who bought it. */
@@ -93,11 +95,9 @@ export function canSeePurchase(state, user, pbId) {
   if (seesPast(user) || user.role === 'ops') return true;
   return isOwnPurchase(user, (state.purchases || []).find((p) => p.id === pbId));
 }
-/** The people a staff login has to do with: the sellers of its purchases, whom it entered itself, and the buyers of its own sales. */
+/** The people a staff login has to do with: the sellers of its purchases and whom it entered itself. */
 function ownContacts(state, user) {
-  const of = (list) => (list || []).map((x) => x.contact);
-  const sells = canAdd(user, 'sales');
-  return new Set([...of((state.purchases || []).filter((p) => isOwnPurchase(user, p))), ...(sells ? [...of((state.sales || []).filter((x) => x.enteredBy === user.id)), ...of((state.proformas || []).filter((x) => x.enteredBy === user.id))] : []), ...(state.contacts || []).filter((k) => k.enteredBy === user.id).map((k) => k.id)]);
+  return new Set([...(state.purchases || []).filter((p) => isOwnPurchase(user, p)).map((p) => p.contact), ...(state.contacts || []).filter((k) => k.enteredBy === user.id).map((k) => k.id)]);
 }
 /** …and what was paid for it? Only the admins and the CA; the others for a bill they entered today. */
 export function canSeeBill(state, user, collection, id) {
@@ -105,8 +105,8 @@ export function canSeeBill(state, user, collection, id) {
   if (seesPast(user)) return true;
   if (user.role === 'billing' && collection === 'purchases') return false;
   const r = (state[collection] || []).find((x) => x.id === id);
-  // staff: their own bills, on any day
-  if (ownWorkOnly(user)) return !!r && (collection === 'purchases' ? isOwnPurchase(user, r) : ['sales', 'proformas', 'receipts'].includes(collection) && canAdd(user, 'sales') && r.enteredBy === user.id);
+  // staff: their own purchases, on any day. They make no sales and see none
+  if (ownWorkOnly(user)) return !!r && collection === 'purchases' && isOwnPurchase(user, r);
   return freshOwn(user, r) && (user.role !== 'billing' || r.tax !== 'bos');
 }
 
@@ -163,8 +163,50 @@ function withoutInvestors(base) {
     purchases: (base.purchases || []).map((x) => strip(x, ['fund'])),
     expenses: (base.expenses || []).map((x) => (x.who ? { ...strip(x, ['who', 'span']), desc: x.cat, remarks: '' } : x)),
     bin: (base.bin || []).filter((b) => !secret.has(b.kind) && !(b.rows || []).some((y) => y.record?.who)),
-    changes: (base.changes || []).filter((c) => !['setFund', 'reopenShare', 'expenseToDrawing', 'voidCapital'].includes(c.action) && !(forOwner(c.action) && deletedBy(c).some((x) => secret.has(x.collection)))),
+    changes: (base.changes || []).filter((c) => !['setFund', 'reopenShare', 'expenseToDrawing', 'voidCapital', 'editCapital'].includes(c.action) && !(forOwner(c.action) && deletedBy(c).some((x) => secret.has(x.collection)))),
     audit: (base.audit || []).filter((l) => !l.people && !ABOUT_PEOPLE.test(l.action || '')),
+  };
+}
+
+/** Salaries and advances of everybody, added up for each day and account: the profit and Money now stay right, and nobody's pay is in it. */
+function paidOutTogether(list, prefix, by) {
+  const out = new Map();
+  for (const x of list || []) {
+    if (x.status === 'cancelled') continue;
+    const key = by(x);
+    const row = out.get(key) || { id: `${prefix}${out.size + 1}`, staff: '', date: x.date, mode: x.mode, acct: x.acct || '', amount: 0, ...(x.period ? { period: x.period } : {}), ...(x.periodOverride ? { periodOverride: x.periodOverride } : {}) };
+    row.amount = Math.round((row.amount + (+x.amount || 0)) * 100) / 100;
+    out.set(key, row);
+  }
+  return [...out.values()];
+}
+/**
+ * Partner (view only): sales, purchases, stock, profit, investments, money, dues and reports as they are. Not in it: what a single
+ * person earns, ID photos and numbers, the logins, the settings of the company mail, the log and the recycle bin.
+ */
+function partnerBook(state, base, user) {
+  const day = (x) => [x.date, x.acct, x.mode, x.period, x.periodOverride].join('|');
+  const pay = new Set(advanceCandidates(state).map((r) => r.x.id));
+  return {
+    ...base,
+    settings: strip(base.settings || {}, ['mails', 'codeMails', 'approvalMail', 'whatsapp', 'priceSheet', 'moneySheet', 'sheetSkip', 'incentive', 'bankNotes']),
+    users: publicUsers(state, user),
+    staff: (state.staff || []).map((x) => ({ id: x.id, name: x.name, office: x.office, team: x.team || '', designation: x.designation || '', joined: x.joined, left: x.left })),
+    // a salary advance that was typed in as an expense: the amount, without the name
+    expenses: (base.expenses || []).map((x) => (pay.has(x.id) ? { ...x, desc: 'Salary advance', remarks: '', bill: null, spentBy: '' } : x)),
+    salPay: paidOutTogether(state.salPay, 'SAL', day),
+    advances: paidOutTogether(state.advances, 'ADV', day),
+    leaves: [],
+    letters: [],
+    salarySheets: [],
+    attendance: [],
+    contacts: (state.contacts || []).map(publicContact),
+    docs: visibleDocs(state, user),
+    changes: (state.changes || []).filter((c) => c.by === user.id),
+    audit: [],
+    bin: [],
+    mails: [],
+    waLog: [],
   };
 }
 
@@ -178,6 +220,7 @@ function redact(state, user) {
   // logins are for the owner alone: the others know who somebody is, nothing more
   if (isAdmin(user)) return { ...withoutInvestors(base), users: publicUsers(state, user) };
   if (user.role === 'accountant') return { ...withoutInvestors(base), users: publicUsers(state, user), bin: [] };
+  if (isPartner(user)) return partnerBook(state, base, user);
   if (user.role === 'investor') {
     const keep = {
       version: state.version,
@@ -259,11 +302,9 @@ const reservedFor = (state, own) => {
 };
 
 /** Settings a staff login needs to work: the company on its own papers, the days and the rules of its salary, the codes for a new SKU. */
-const STAFF_SETTINGS = ['company', 'brand', 'tagline', 'address', 'phone', 'email', 'gstin', 'state', 'live', 'importUntil', 'openingFinal', 'openingDate', 'startedOn', 'periodRules', 'payrollFrom', 'advancesMoved', 'paidLeave', 'weeklyOff', 'holidays', 'leaveTypes', 'attendance', 'brandCodes', 'teams', 'kycAbove', 'bottomNav', 'purchaseNo', 'ai'];
-const SELLER_SETTINGS = ['saleNo', 'normalSeries', 'ewayAbove', 'billRequiredAbove', 'proformaDays', 'locations', 'upi'];
-/** The running numbers it gives itself: purchases, payments, temporary serials, requests; with “Sales” also those of a sale. */
-const STAFF_COUNTERS = /^(MX|TMP-\d\d|MX-\d\d|U\/.*|PB\/.*|PM\/.*|CR\/.*)$/;
-const SELLER_COUNTERS = /^(PF-\d\d|INV\/.*|BOS\/.*|DC\/.*|PR\/.*)$/;
+const STAFF_SETTINGS = ['company', 'brand', 'tagline', 'address', 'phone', 'email', 'gstin', 'state', 'live', 'importUntil', 'openingFinal', 'openingDate', 'startedOn', 'periodRules', 'payrollFrom', 'advancesMoved', 'paidLeave', 'weeklyOff', 'holidays', 'leaveTypes', 'attendance', 'brandCodes', 'teams', 'kycAbove', 'bottomNav', 'purchaseNo', 'numbers', 'ai'];
+/** The running numbers it gives itself: bills, payments, inside codes of items without a serial, requests. */
+const STAFF_COUNTERS = /^(MX|P|CR|TMP-\d\d|MX-\d\d|U\/.*|PB\/.*|PM\/.*|CR\/.*)$/;
 const LIVE_UNIT = ['in_stock', 'at_dealer'];
 /** What it must not know of its own item: where it is now, which dealer has it, on which bill it was sold. */
 const UNIT_PLACE = ['dealer', 'sentOn', 'challan', 'location', 'returnedFrom'];
@@ -275,11 +316,8 @@ const UNIT_PLACE = ['dealer', 'sentOn', 'challan', 'location', 'returnedFrom'];
 function staffBook(state, user) {
   const out = { version: state.version, ack: state.ack };
   for (const [k, v] of Object.entries(state)) if (Array.isArray(v)) out[k] = [];
-  const sells = canAdd(user, 'sales');
-  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
-  out.settings = pick(state.settings, [...STAFF_SETTINGS, ...(sells ? SELLER_SETTINGS : [])]);
-  const prefix = state.settings?.saleNo?.prefix;
-  out.n = Object.fromEntries(Object.entries(state.n || {}).filter(([k]) => STAFF_COUNTERS.test(k) || (sells && (k === prefix || SELLER_COUNTERS.test(k)))));
+  out.settings = Object.fromEntries(STAFF_SETTINGS.filter((k) => state.settings?.[k] !== undefined).map((k) => [k, state.settings[k]]));
+  out.n = Object.fromEntries(Object.entries(state.n || {}).filter(([k]) => STAFF_COUNTERS.test(k)));
   out.users = publicUsers(state, user, { names: false });
   out.staff = (state.staff || []).filter((x) => x.id === user.staffId);
   for (const c of PAYROLL) out[c] = (state[c] || []).filter((r) => r.staff === user.staffId && !!user.staffId);
@@ -290,40 +328,25 @@ function staffBook(state, user) {
   const myBuys = new Set(buys.map((p) => p.id));
   out.purchases = buys.map((p) => strip(p, ['fund']));
   out.purchaseReturns = (state.purchaseReturns || []).filter((r) => myBuys.has(r.pb));
-
-  // its sales, when the owner ticked “Sales” for it
-  const sales = sells ? (state.sales || []).filter((x) => x.enteredBy === user.id) : [];
-  const mySales = new Set(sales.map((x) => x.id));
-  out.sales = sales.map((x) => strip(x, ['exp', 'comm', 'floor']));
-  out.notes = (state.notes || []).filter((n) => mySales.has(n.invoice));
-  out.proformas = sells ? ownProformas(state, user) : [];
-  const myPf = new Set(out.proformas.map((p) => p.id));
-  if (sells) out.reserved = reservedFor(state, out.proformas);
-
+  // its items: that one is sold, never on which bill, to whom or for how much
   out.units = (state.units || [])
-    .filter((u) => myBuys.has(u.pb) || (sells && (u.status === 'in_stock' || mySales.has(u.sale))))
-    .map((u) => {
-      const own = myBuys.has(u.pb);
-      const x = { ...strip(u, UNIT_PLACE), dealer: '', sale: u.sale ? (mySales.has(u.sale) ? u.sale : 'sold') : '', ...(u.status === 'at_dealer' ? { status: 'in_stock' } : {}) };
-      return own ? x : { ...x, price: null, pb: '' };
-    });
+    .filter((u) => myBuys.has(u.pb))
+    .map((u) => ({ ...strip(u, UNIT_PLACE), dealer: '', sale: u.sale ? 'sold' : '', ...(u.status === 'at_dealer' ? { status: 'in_stock' } : {}) }));
   // “In stock” and no number
   out.inStock = Object.fromEntries((state.units || []).filter((u) => u.item && LIVE_UNIT.includes(u.status)).map((u) => [u.item, true]));
 
   const people = ownContacts(state, user);
   out.contacts = (state.contacts || []).filter((k) => people.has(k.id)).map((k) => strip(publicContact(k), OLD_BALANCE));
   out.docs = [...visibleDocs(state, user), ...kycMarks(state, people)];
-  out.pay = (state.pay || []).filter((p) => myBuys.has(p.doc) || mySales.has(p.doc) || (p.pf && myPf.has(p.pf)));
-  out.receipts = sells ? (state.receipts || []).filter((r) => r.enteredBy === user.id) : [];
+  out.pay = (state.pay || []).filter((p) => myBuys.has(p.doc));
   out.accounts = (state.accounts || []).map((a) => strip(a, ['opening', 'openingDate', 'counted', 'handle']));
-  out.changes = (state.changes || []).filter((c) => c.by === user.id).map((c) => strip(sells || !/^sale/.test(c.action || '') ? c : oldRequest(c), ['decidedById']));
+  out.changes = (state.changes || []).filter((c) => c.by === user.id).map((c) => strip(/^(sale|giveDiscount|paidLess|creditNote)/.test(c.action || '') ? oldRequest(c) : c, ['decidedById']));
 
-  // SKU list and the purchase price: the retail price of the list. Wholesale only for a login that sells at it.
+  // SKU list and the purchase price: the retail price of the list
   out.items = (state.items || []).filter((i) => !i.deleted).map((i) => strip(i, ['buy']));
   const st = out.staff[0];
   const team = user.team || st?.team || '';
-  const hide = ['history', 'notes', 'min', 'max', ...(sells && seesWholesale(user) ? [] : ['wholesale', 'wholesaleMin'])];
-  out.priceList = (state.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && !r.staff && (!r.team || r.team === team)).map((r) => ({ ...strip(r, hide), by: '' }));
+  out.priceList = (state.priceList || []).filter((r) => !r.hidden && r.status !== 'cancelled' && !r.staff && (!r.team || r.team === team)).map((r) => ({ ...strip(r, ['history', 'notes', 'min', 'max', 'wholesale', 'wholesaleMin']), by: '' }));
   out.sellerBills = sellerBills({ ...state, purchases: buys });
   out.mine = st ? { kind: 'staff', attendance: attendanceOf(state, st, createEngine(state).curPeriod()) } : null;
   return out;
@@ -352,7 +375,7 @@ const oldRequest = (c) => ({ id: c.id, at: c.at, by: c.by, byName: c.byName, act
 const WRITABLE = {
   accountant: null, // all collections (money rules below still apply)
   ops: ['contacts', 'items', 'units', 'purchases', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'staff', 'leaves', 'letters', 'salPay', 'advances', 'expenses', 'purchaseReturns', 'docs', 'jobs', 'followups'],
-  staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves', 'docs', 'sales', 'proformas', 'receipts'],
+  staff: ['contacts', 'items', 'units', 'purchases', 'pay', 'leaves', 'docs'],
   billing: ['contacts', 'units', 'sales', 'notes', 'proformas', 'pay', 'receipts', 'followups', 'docs'],
 };
 
@@ -360,7 +383,7 @@ const WRITABLE = {
 const LOCKED_FIELDS = {
   sales: ['contact', 'date', 'tax', 'exp', 'comm', 'by', 'pos', 'floor'],
   purchases: ['contact', 'date', 'total', 'lines', 'staff', 'by'],
-  units: ['price', 'pb', 'serial', 'item'],
+  units: ['price', 'pb', 'serial', 'item', 'mx'],
   expenses: ['amount', 'date', 'cat', 'mode', 'acct'],
   contacts: OLD_BALANCE,
 };
@@ -398,9 +421,8 @@ export function mergeHidden(collection, existing, incoming, user) {
     if (existing.status === 'at_dealer' && incoming.status === 'in_stock') Object.assign(out, { dealer: '', sentOn: '' });
   }
   if (collection === 'units' && ownWorkOnly(user)) {
-    const sold = incoming.status === 'sold' && incoming.sale && incoming.sale !== 'sold' && existing.status === 'in_stock';
     const came = existing.status === 'incoming' && incoming.status === 'in_stock';
-    for (const k of ['status', 'sale', 'dealer', 'sentOn', 'challan', 'location', 'returnedFrom', 'pb']) if (!(sold && ['status', 'sale'].includes(k)) && !(came && k === 'status')) k in existing ? (out[k] = existing[k]) : delete out[k];
+    for (const k of ['status', 'sale', 'dealer', 'sentOn', 'challan', 'location', 'returnedFrom', 'pb']) if (!(came && k === 'status')) k in existing ? (out[k] = existing[k]) : delete out[k];
   }
   if (collection === 'contacts') for (const k of ['idno', 'pan']) if (existing[k] && (!incoming[k] || /•/.test(incoming[k]))) out[k] = existing[k];
   if (collection === 'sales') {
@@ -426,6 +448,7 @@ export function authorizeOp(user, op, existing, ctx = {}) {
     if (op.op !== 'create') throw httpError(403, 'The audit log is append-only');
     return;
   }
+  if (isPartner(user)) partnerMay(user, op, existing);
   // logins are made and changed on their own page only: owner, with the code from the company mailbox (server/logins.js)
   if (c === 'users') throw httpError(403, 'Logins are changed in Users & roles, by the owner, with the code from the e-mail');
   if (c === 'bin' || c === 'mails' || c === 'waLog') throw httpError(403, 'This list is written by the server only');
@@ -442,8 +465,6 @@ export function authorizeOp(user, op, existing, ctx = {}) {
     const area = areaOf(c, rec);
     // money paid together with a new purchase belongs to that purchase
     const withBill = c === 'pay' && (ctx.batch || []).some((o) => o.op === 'create' && ['purchases', 'sales'].includes(o.collection) && (o.id ?? o.record?.id) === rec.doc);
-    // the advance on a proforma belongs to selling
-    if (ownWorkOnly(user) && rec.pf && ['pay', 'receipts'].includes(c) && canAdd(user, 'sales')) return;
     if (area && !withBill && !canAdd(user, area)) throw httpError(403, `Your login cannot add ${ADD_AREAS.find(([a]) => a === area)[1].toLowerCase()} — ask the owner`);
   }
   if (settings.openingFinal && op.op !== 'delete') {
@@ -469,10 +490,10 @@ export function authorizeOp(user, op, existing, ctx = {}) {
   // a lower price after the bill takes off the profit: the owner or an Admin says yes to it
   if (c === 'notes' && fresh && rec.kind === 'credit' && !rec.units?.length) throw httpError(403, 'Only the owner or an Admin gives a discount. Use “Ask for approval”');
 
+  if (isPartner(user)) return; // partnerMay() has looked at it
   const allowed = WRITABLE[user.role];
   if (allowed && !allowed.includes(c)) throw httpError(403, `Your role cannot change ${c}`);
   if (ownWorkOnly(user)) ownWork(user, c, rec, existing, ctx.own, fresh);
-  if (user.role === 'staff' && c === 'sales' && !fresh) throw httpError(403, 'A saved sale is changed by the office');
   if (user.role === 'staff' && c === 'leaves') {
     const mine = rec.staff === user.staffId && (!existing || existing.staff === user.staffId);
     if (!mine || (fresh ? rec.status !== 'asked' : !(existing.status === 'asked' && rec.status === 'withdrawn'))) throw httpError(403, 'Ask for leave in your own name — the owner or an admin approves it');
@@ -522,26 +543,36 @@ function ownWork(user, c, rec, existing, own, fresh) {
   if (!own) return;
   const bought = (id) => own.purchases.has(id) || own.newBuys.has(id);
   if (fresh) {
-    if (c === 'pay' && rec.doc && !(bought(rec.doc) || own.sales.has(rec.doc) || own.newSales.has(rec.doc))) no('bills');
+    if (c === 'pay' && !(rec.kind === 'out' && bought(rec.doc))) no('bills');
     if (c === 'units' && !own.newBuys.has(rec.pb)) no('purchases');
     if (c === 'docs' && rec.pb && !bought(rec.pb)) no('purchases');
     return;
   }
   if (c === 'purchases' && !isOwnPurchase(user, existing)) no('purchases');
-  if (c === 'units' && !own.purchases.has(existing.pb) && !(canAdd(user, 'sales') && rec.sale && own.newSales.has(rec.sale))) no('purchases');
+  if (c === 'units' && !own.purchases.has(existing.pb)) no('purchases');
   if (c === 'contacts' && !own.contacts.has(existing.id)) no('sellers');
-  if (c === 'proformas' && existing.enteredBy !== user.id) no('proformas');
-  if (c === 'pay' && !own.payable.has(existing.pf)) no('payments');
+  if (c === 'pay') no('payments');
 }
-/** For ownWork(): worked out once for a save, from the stored book and the new sales in the same save. */
+/**
+ * A partner looks and changes nothing. What the owner ticked for him is the only way in: a new expense, a new receipt with its
+ * postings, a new payment to a seller. Never a change of something that is saved.
+ */
+function partnerMay(user, op, existing) {
+  const c = op.collection;
+  const rec = op.record || {};
+  const no = () => {
+    throw httpError(403, 'Your login is view only');
+  };
+  if (op.op !== 'create' || existing) no();
+  const area = areaOf(c, rec) || (c === 'pay' && rec.kind === 'in' && !rec.type ? 'receipts' : c === 'changes' && rec.action === 'giveDiscount' ? 'receipts' : '');
+  if (!area || !canAdd(user, area) || rec.who) no(); // money for a partner or investor is the owner's
+}
+/** For ownWork(): worked out once for a save, from the stored book and the new purchases in the same save. */
 export function ownScope(state, user, ops) {
   const made = (list) => new Set(ops.filter((o) => o.collection === list && o.op === 'create').map((o) => o.id ?? o.record?.id));
   return {
     purchases: new Set((state.purchases || []).filter((p) => isOwnPurchase(user, p)).map((p) => p.id)),
     contacts: ownContacts(state, user),
-    payable: new Set(ownProformas(state, user).map((p) => p.id)),
-    sales: new Set((state.sales || []).filter((x) => x.enteredBy === user.id).map((x) => x.id)),
-    newSales: made('sales'),
     newBuys: made('purchases'),
   };
 }

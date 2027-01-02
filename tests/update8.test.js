@@ -163,7 +163,7 @@ test('19: a login that sells at the list offers the list price', () => {
 
 // ---- the SKU change ------------------------------------------------------------------------------------------------------
 test('SKU change: 17 of 18, clean names, everything else the same to the last sign', () => {
-  assert.deepEqual([cleanBrand('daikin', 'DAI-AC-1T-3S'), cleanBrand('VOLTAS', 'VOL-AC-1T-3S'), cleanModel('AC', '1.5 ton 3star'), cleanModel('AC', '1TON3STAR'), cleanModel('TV', 'Bravia  S25M2')], ['Daikin', 'Voltas', '1.5 ton 3 star', '1 ton 3 star', 'Bravia S25M2']);
+  assert.deepEqual([cleanBrand('daikin', 'DAI-1/3'), cleanBrand('VOLTAS', 'VOL-1/3'), cleanModel('AC', '1.5 ton 3star'), cleanModel('AC', '1TON3STAR'), cleanModel('TV', 'Bravia  S25M2')], ['Daikin', 'Voltas', '1.5 ton 3 star', '1 ton 3 star', 'Bravia S25M2']);
   const s = shop(0 + 1);
   const old = [['daik1.5/3', 'AC', 'daikin', '1.5 ton 3star'], ['VOL1/3', 'AC', 'VOLTAS', '1TON3STAR'], ['tvS25m2', 'TV', 'Sony', 'Bravia S25M2']];
   s.items = [];
@@ -176,8 +176,8 @@ test('SKU change: 17 of 18, clean names, everything else the same to the last si
   const plan = skuPlan(s);
   assert.equal(plan.find((r) => r.old === 'tvS25m2').need, 'the size, e.g. 55 inch');
   const done = changeSkus(s, plan.filter((r) => !r.next.includes('??')).map(({ id, next }) => ({ id, sku: next })));
-  assert.deepEqual(done.map((r) => [r.old, r.sku]).sort(), [['VOL1/3', 'VOL-AC-1T-3S'], ['daik1.5/3', 'DAI-AC-1.5T-3S']]);
-  assert.deepEqual([s.units[0].sku, s.units[0].brand, s.units[0].model, s.items[0].codes], ['DAI-AC-1.5T-3S', 'Daikin', '1.5 ton 3 star', ['daik1.5/3']]);
+  assert.deepEqual(done.map((r) => [r.old, r.sku]).sort(), [['VOL1/3', 'VOL-1/3'], ['daik1.5/3', 'DAI-1.5/3']]);
+  assert.deepEqual([s.units[0].sku, s.units[0].brand, s.units[0].model, s.items[0].codes], ['DAI-1.5/3', 'Daikin', '1.5 ton 3 star', ['daik1.5/3']]);
   assert.equal(s.items[2].sku, 'tvS25m2', 'it waits for the size');
   const rest = (x) => JSON.stringify({ ...x, items: 0, units: x.units.map(({ sku, brand, model, cat, ...u }) => u) });
   assert.equal(rest(s), rest(before));
@@ -188,12 +188,12 @@ test('SKU change: 17 of 18, clean names, everything else the same to the last si
 // ---- payroll and roles ---------------------------------------------------------------------------------------------------
 test('Import: a line with the same prices and another note is not counted as a price change', () => {
   const s = createEmptyData({ company: 'T' }, { name: 'O', username: 'o', pass: 'x' });
-  s.items.push({ id: 'I1', sku: 'BLU-AC-1T-3S', cat: 'AC', brand: 'Blue Star', model: '1 ton 3 star' }, { id: 'I2', sku: 'DAI-AC-1T-3S', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star' });
+  s.items.push({ id: 'I1', sku: 'BLU-1/3', cat: 'AC', brand: 'Blue Star', model: '1 ton 3 star' }, { id: 'I2', sku: 'DAI-1/3', cat: 'AC', brand: 'Daikin', model: '1 ton 3 star' });
   setPrice(s, { item: 'I1', retailMin: 21000, retail: 22000 }, 'Owner');
   const head = ['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Retail min', 'Retail max', 'Wholesale min', 'Wholesale max', 'Active (Yes/No)', 'Notes'];
-  const plan = checkImport(s, readPriceTable([head, ['BLU-AC-1T-3S', '', '', '', '', '', '', '', '', 'Yes', 'Old SKU: blu1/3'], ['DAI-AC-1T-3S', '', '', '', '', 22000, 22500, '', '', 'Yes', 'x']]));
+  const plan = checkImport(s, readPriceTable([head, ['BLU-1/3', '', '', '', '', '', '', '', '', 'Yes', 'Old SKU: blu1/3'], ['DAI-1/3', '', '', '', '', 22000, 22500, '', '', 'Yes', 'x']]));
   const { priced, rest } = splitChanges(plan.changed);
-  assert.deepEqual([priced.map((x) => x.sku), rest.map((x) => x.sku)], [['DAI-AC-1T-3S'], ['BLU-AC-1T-3S']]);
+  assert.deepEqual([priced.map((x) => x.sku), rest.map((x) => x.sku)], [['DAI-1/3'], ['BLU-1/3']]);
 });
 
 test('16 C: a salary is never paid twice, and only the owner undoes an approval, with a reason, before it is paid', () => {
@@ -217,9 +217,9 @@ test('17: what a staff login may open', () => {
   for (const page of ['stock', 'items', 'sales', 'staffprofit', 'partners', 'investors', 'banking', 'today', 'dues', 'receipts', 'payments', 'expenses', 'credit', 'reports', 'gst', 'docs', 'exports', 'settings', 'users', 'audit', 'bin', 'returns', 'alerts', 'followups']) assert.equal(can(st, page), false, page);
   for (const page of ['home', 'purchases', 'bills', 'custdocs', 'prices', 'contacts', 'mymoney', 'attendance', 'hr', 'payroll', 'approvals']) assert.equal(can(st, page), true, page);
   assert.deepEqual([canAdd(st, 'purchases'), canAdd(st, 'sales'), canAdd(st, 'payments')], [true, false, false]);
-  assert.deepEqual(addAreasFor('staff').map(([a]) => a), ['purchases', 'sales', 'payments']);
+  assert.deepEqual(addAreasFor('staff').map(([a]) => a), ['purchases', 'payments'], 'there is no tick for sales');
   assert.equal(canAdd({ ...st, adds: ['purchases', 'payroll', 'expenses'] }, 'payroll'), false);
-  assert.deepEqual([canAdd({ ...st, adds: ['sales'] }, 'sales'), can({ ...st, adds: ['sales'] }, 'sales')], [true, true]);
+  assert.deepEqual([canAdd({ ...st, adds: ['sales'] }, 'sales'), can({ ...st, adds: ['sales'] }, 'sales')], [false, false]);
 });
 
 // ---- the server ----------------------------------------------------------------------------------------------------------
@@ -266,7 +266,7 @@ after(async () => {
   await drive?.close();
 });
 
-test('API 17: the old “Sales” tick of a staff login is taken off once; what the owner ticks later stays', async () => {
+test('API 17: the old “Sales” tick of a staff login is taken off, and cannot be put on again', async () => {
   const bala = async () => (await data(tok.owner)).users.find((u) => u.id === 'U1').adds;
   assert.deepEqual(await bala(), ['purchases', 'expenses']);
   const s = await data(tok.owner);
@@ -274,7 +274,7 @@ test('API 17: the old “Sales” tick of a staff login is taken off once; what 
   const c = await api.call('POST', '/codes', { purpose: 'users' }, tok.owner);
   const saved = await api.call('POST', '/users/save', { user: { ...s.users.find((u) => u.id === 'U1'), team: 'retail', adds: ['purchases', 'sales'] }, challenge: c.body.challenge, code: drive.mails.at(-1).code }, tok.owner);
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
-  assert.deepEqual(await bala(), ['purchases', 'sales']);
+  assert.deepEqual(await bala(), ['purchases']);
 });
 
 test('API 17: nothing of others or of the company is in the data of a staff login', async () => {
@@ -350,7 +350,7 @@ test('API 19: what is on hold cannot be sold by a phone that does not know it; a
   const mail = await api.call('POST', '/mail/proforma', { id: made.out, to: 'buyer@example.com' }, tok.owner);
   assert.equal(mail.status, 200, JSON.stringify(mail.body));
   assert.equal(drive.mails.at(-1).to, 'buyer@example.com');
-  assert.match(drive.mails.at(-1).text, /filename="PF-\d\d-0001\.pdf"/);
+  assert.match(drive.mails.at(-1).text, /filename="PF-1[^"]*\.pdf"/);
   const after = (await data(tok.owner)).proformas[0];
   assert.deepEqual([after.status, after.sentBy], ['sent', 'E-mail']);
   assert.equal((await api.call('POST', '/mail/proforma', { id: made.out, to: 'x@example.com' }, tok.asha)).status, 403);

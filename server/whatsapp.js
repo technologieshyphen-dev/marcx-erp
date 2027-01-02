@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, daysBetween, fmtDate, indiaDate, inr } from '../src/lib/format.js';
+import { shownIn } from '../src/lib/names.js';
 import { billName, buyName } from '../src/lib/series.js';
 import { WA_EXAMPLE, WA_KEYS, WA_TEMPLATES, waCompile, waFill, waNumber, waOn, waProblem, waState, waText, waValue } from '../src/lib/whatsapp.js';
 import { config } from './config.js';
@@ -217,7 +218,7 @@ export function messagesFor(state, ops) {
       // money taken together with a new bill is on that bill's message already
       if (waOn(s, 'bill') && (ops || []).some((q) => q.op === 'create' && q.collection === 'sales' && (state.pay || []).some((p) => p.rcpt === x.id && p.doc === q.id))) continue;
       const k = c.C(x.contact);
-      out.push({ id: `WA-payment-${x.id}`, key: 'payment', phone: k.phone, name: k.name, ref: x.id, values: { name: k.name, company, receipt: x.id, date: fmtDate(x.date), amount: inr(x.amount), balance: inr(c.dealerLines(x.contact).reduce((a, l) => a + l.due, 0)) } });
+      out.push({ id: `WA-payment-${x.id}`, key: 'payment', phone: k.phone, name: k.name, ref: x.id, values: { name: k.name, company, receipt: shownIn(state, x.id), date: fmtDate(x.date), amount: inr(x.amount), balance: inr(c.dealerLines(x.contact).reduce((a, l) => a + l.due, 0)) } });
     }
   }
   const sent = new Set((state.waLog || []).map((x) => x.id));

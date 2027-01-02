@@ -7,6 +7,8 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { printTable } from '../components/capital.jsx';
 import { PayStatus, SaleStatus } from '../components/status.jsx';
+import { No } from '../components/shared.jsx';
+import { shown } from '../lib/names.js';
 import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, PageHeader, Sheet, Stat, Tabs } from '../components/ui.jsx';
 import { can, canAdd, isAdmin, ownWorkOnly, seesCost, seesDues } from '../lib/access.js';
 import { EnteredBy, EntryDate } from '../components/entry.jsx';
@@ -281,8 +283,8 @@ export function PartyPage() {
             rows={B.sales}
             onRow={docRow((s) => `/sales?open=${encodeURIComponent(s.id)}`)}
             columns={[
-              { key: 'id', label: 'Bill', mobile: 'sub', render: (s) => <b className="text-brand">{c.billNo(s.id)}</b> },
-              { key: 'it', label: 'Items', mobile: 'title', render: (s) => s.lines.map((l) => c.uname(c.U(l.unit))).join(', ') },
+              { key: 'id', label: 'Bill', mobile: 'sub', render: (s) => <No id={s.id} now={shown(c.billNo(s.id))} /> },
+              { key: 'it', label: 'Items', mobile: 'title', render: (s) => s.lines.map((l) => `${c.mx(l.unit)} ${c.uname(c.U(l.unit))}`).join(', ') },
               { key: 'd', label: 'Date', render: (s) => fmtDate(s.date) },
               { key: 'n', label: 'Value', num: true, mobile: 'amount', render: (s) => inr(c.saleNet(s)) },
               { key: 'r', label: 'Received', num: true, render: (s) => inr(c.docPaid(s.id)) },
@@ -308,7 +310,7 @@ export function PartyPage() {
             rows={B.bills}
             onRow={docRow((b) => `/purchases?open=${encodeURIComponent(b.id)}`)}
             columns={[
-              { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <b className="text-brand">{c.billNo(b.id)}</b> },
+              { key: 'id', label: 'Bill', mobile: 'sub', render: (b) => <No id={b.id} now={shown(c.billNo(b.id))} /> },
               { key: 'd', label: 'Date', render: (b) => fmtDate(b.date) },
               { key: 'i', label: 'Items', mobile: 'title', render: (b) => b.lines.map((u) => c.uname(c.U(u))).join(', ') },
               ...(dues ? [{ key: 'n', label: 'Value', num: true, mobile: 'amount', render: (b) => inr(c.pbNet(b)) },
@@ -323,11 +325,11 @@ export function PartyPage() {
             empty="No returns"
             onRow={(r) => openRef(r.id)}
             columns={[
-              { key: 'id', label: 'No', mobile: 'sub', render: (r) => <b>{r.id}</b> },
+              { key: 'id', label: 'No', mobile: 'sub', render: (r) => <No id={r.id} /> },
               { key: 'k', label: 'Kind', mobile: 'title', render: (r) => r.kindL },
               { key: 'd', label: 'Date', render: (r) => fmtDate(r.date) },
               { key: 'a', label: 'For bill', render: (r) => c.billNo(r.against) },
-              { key: 'u', label: 'Items', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
+              { key: 'u', label: 'Items', render: (r) => r.units.map((u) => `${c.mx(u)} ${c.uname(c.U(u))}`).join(', ') },
               { key: 'v', label: 'Value', num: true, mobile: 'amount', render: (r) => inr(r.amount) },
             ]}
           />
@@ -338,10 +340,10 @@ export function PartyPage() {
             empty="No credit or debit notes"
             onRow={(r) => openRef(r.id)}
             columns={[
-              { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <b>{n.id}</b> },
+              { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <No id={n.id} /> },
               { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{noteWord(n)}</Badge> },
               { key: 'd', label: 'Date', render: (n) => fmtDate(n.date) },
-              { key: 'i', label: 'For bill', mobile: 'title', render: (n) => c.billNo(n.invoice) },
+              { key: 'i', label: 'For bill', mobile: 'title', render: (n) => [n.item && c.mx(n.item), c.billNo(n.invoice)].filter(Boolean).join(' · ') },
               { key: 'r', label: 'Reason', render: (n) => <span className="text-muted">{n.reason}</span> },
               { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (n) => inr(n.amount) },
             ]}
@@ -354,7 +356,7 @@ export function PartyPage() {
             onRow={(r) => (r.rcpt && (S.receipts || []).some((x) => x.id === r.rcpt) ? setRid(r.rcpt) : r.go && nav(r.go))}
             columns={[
               { key: 'd', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
-              { key: 't', label: 'Type', mobile: 'title', render: (r) => r.type },
+              { key: 't', label: 'Type', mobile: 'title', render: (r) => <span><b>{r.type}</b>{r.what && <span className="block text-[12px] text-muted">{r.what}</span>}</span> },
               { key: 'ref', label: 'Number', render: (r) => r.ref },
               { key: 'm', label: 'How', mobile: 'sub', render: (r) => [r.mode, r.utr].filter(Boolean).join(' · ') },
               { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (r) => inr(r.debit || r.credit) },

@@ -1,5 +1,6 @@
 import { DownloadIcon, PlusIcon, TagsIcon } from 'lucide-react';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import {
   Badge,
   Button,
@@ -19,8 +20,8 @@ import { addItem, restoreRecord } from '../lib/actions.js';
 import { APPLE } from '../components/prices.jsx';
 import { BrandCodesCard, SkuChangeCard, SkuField, skuState } from '../components/sku.jsx';
 import { CATEGORIES, brandCode, categoryOf } from '../lib/catalog.js';
-import { isNewSku } from '../lib/sku.js';
-import { inr } from '../lib/format.js';
+import { codesOf, isNewSku } from '../lib/sku.js';
+import { fmtDate, inr } from '../lib/format.js';
 import { pricesFor, rangeText } from '../lib/prices.js';
 import { textMatch } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
@@ -56,14 +57,14 @@ function ItemForm({ item, onClose }) {
         <Field label="Category">
           <Select value={f.cat} onChange={(e) => set({ cat: e.target.value, brand: APPLE.includes(e.target.value) && !f.brand ? 'Apple' : f.brand })} options={CATEGORIES.map((e) => [e.key, e.label])} />
         </Field>
-        <Field label="Brand" hint={f.brand ? `Code ${brandCode(f.brand, S.settings.brandCodes)}, see Brand codes` : ''}>
+        <Field label="Brand" hint={f.brand ? `Code ${brandCode(f.brand, S.settings.brandCodes)}, see SKU in Settings` : ''}>
           <Input value={f.brand} onChange={(e) => set({ brand: e.target.value })} placeholder="Daikin" />
         </Field>
         <Field label="Model / spec" className="sm:col-span-2">
           <Input value={f.model} onChange={(e) => set({ model: e.target.value })} placeholder={categoryOf(f.cat).hint} />
         </Field>
         <SkuField t={f} onChange={(v) => set({ sku: v })} className="sm:col-span-2" />
-        {item?.codes?.length > 0 && <Hint className="sm:col-span-2">Old code: {item.codes.join(', ')}. The search still finds it.</Hint>}
+        {codesOf(item).length > 1 && <Hint className="sm:col-span-2">Old code: {codesOf(item).slice(1).join(', ')}. It is accepted in the search and in the price file{item.codesTill ? ` until ${fmtDate(item.codesTill)}` : ''}.</Hint>}
         <Hint className="sm:col-span-2">Colour, condition and serial number are not in the SKU, they belong to each piece. Prices are on the page Prices.</Hint>
       </div>
     </Modal>
@@ -72,7 +73,8 @@ function ItemForm({ item, onClose }) {
 export function ItemsPage() {
   let { S, c: t, user, act } = useStore();
   let del = useRemove('items');
-  let [r, i] = useState('');
+  let [query] = useSearchParams();
+  let [r, i] = useState(query.get('q') || ''); // opened from the search
   let [a, o] = useState('');
   let [s, c] = useState(undefined);
   let [d, f] = useState('items');
@@ -82,7 +84,7 @@ export function ItemsPage() {
   let h = (t) => S.units.filter((e) => e.item === t && e.status === 'sold').length;
   let gone = S.items.filter((e) => e.deleted);
   let g = S.items
-    .filter((e) => (d === 'deleted' ? e.deleted : !e.deleted) && (!a || e.cat === a) && textMatch(r, [e.sku, ...(e.codes || []), e.brand, e.model, e.cat, e.hsn]))
+    .filter((e) => (d === 'deleted' ? e.deleted : !e.deleted) && (!a || e.cat === a) && textMatch(r, [...codesOf(e), e.brand, e.model, e.cat, e.hsn]))
     .sort((e, t) => e.cat.localeCompare(t.cat) || e.sku.localeCompare(t.sku));
   return (
     <>
@@ -168,7 +170,7 @@ export function ItemsPage() {
                     <span className="inline-flex items-center gap-1.5">
                       <TagsIcon className="h-3.5 w-3.5 text-brand" />
                       <b className="font-mono">{e.sku}</b>
-                      {!isNewSku(e.sku) && <Badge tone="warn">old format</Badge>}
+                      {!isNewSku(e.sku) && <Badge tone="warn">to fix</Badge>}
                       {e.off && <Badge tone="muted">not active</Badge>}
                     </span>
                   ),
@@ -242,7 +244,7 @@ export function ItemsPage() {
               ]}
               footMobile={`${g.length} items`}
             />
-            <Hint>Every SKU is BRAND-CATEGORY-MODEL-VARIANT: DAI-AC-1.5T-5S, SNY-TV-65-S25M2, APL-IPH-17-256.</Hint>
+            <Hint>Every SKU is short: DAI-1.5/5, SNY-65-S25M2, APL-IPH17-256. Two items never have the same one.</Hint>
           </div>
         </Card>
         </>

@@ -16,7 +16,9 @@ import {
 } from '../components/ui.jsx';
 import { SharePdfButton } from '../components/receipts.jsx';
 import { maskId } from '../lib/kyc.js';
-import { amountInWords, companyPhone, finYear, fmtDate, inr, inr2, stateCode } from '../lib/format.js';
+import { amountInWords, fmtDate, inr, inr2, stateCode, byNo } from '../lib/format.js';
+import { bankLines, companyLines } from '../lib/company.js';
+import { asIs } from '../lib/names.js';
 import { downloadPdf } from '../sync/client.js';
 import { textMatch, useOpenParams } from '../lib/hooks.js';
 import { oldBuyNo } from '../lib/series.js';
@@ -29,20 +31,14 @@ function DocHeader({ title, subtitle, no, date, extra }) {
   return (
     <div className="flex flex-col gap-4 border-b-2 border-ink pb-4 sm:flex-row sm:items-start sm:justify-between">
       <div>
-        <Logo paper size="xl" className="-ml-1" />
+        {a_settings.logo ? <img src={a_settings.logo} alt={a_settings.brand || a_settings.company} className="h-14 max-w-[200px] object-contain object-left" /> : <Logo paper size="xl" className="-ml-1" />}
         <div className="mt-2 text-[11.5px] leading-relaxed text-ink/80">
           <b className="text-ink">{a_settings.company}</b>
-          <br />
-          {[a_settings.address, [companyPhone(a_settings) && `Ph ${companyPhone(a_settings)}`, a_settings.email].filter(Boolean).join(' · ')].filter(Boolean).map((line) => (
+          {companyLines(a_settings).map((line) => (
             <span key={line} className="block">
               {line}
             </span>
           ))}
-          <b>GSTIN:</b> {a_settings.gstin || <span className="text-neg">not entered (Settings)</span>}
-          {' · State: '}
-          {a_settings.state}
-          {' ('}
-          {stateCode(a_settings.state)})
         </div>
       </div>
       <div className="sm:text-right">
@@ -52,8 +48,6 @@ function DocHeader({ title, subtitle, no, date, extra }) {
           <b>No:</b> {no}
           <br />
           <b>Date:</b> {fmtDate(date)}
-          <br />
-          <b>FY:</b> {finYear(date)}
           {extra}
         </div>
       </div>
@@ -73,10 +67,14 @@ function DocParty({ label, k, extra }) {
         </>
       )}
       {k.state}
-      {' ('}
-      {stateCode(k.state)})<br />
-      {'Mobile: '}
-      {k.phone}
+      {stateCode(k.state) && ` (${stateCode(k.state)})`}
+      {k.phone && (
+        <>
+          <br />
+          {'Mobile: '}
+          {k.phone}
+        </>
+      )}
       {k.gstin && (
         <>
           <br />
@@ -145,13 +143,15 @@ function DocFooter({ note }) {
   return (
     <div className="mt-6 grid gap-4 text-[11.5px] sm:grid-cols-2">
       <div className="text-ink/80">
-        <b>Bank:</b> {S.settings.bank}
-        <br />
-        <b>UPI:</b> {S.settings.upi}
+        {bankLines(S.settings).map((l) => (
+          <span key={l} className="block">
+            {l}
+          </span>
+        ))}
         {note && <p className="mt-2 text-muted">{note}</p>}
       </div>
       <div className="flex flex-col items-end justify-end">
-        <div className="h-12" />
+        {S.settings.seal ? <img src={S.settings.seal} alt="Signature" className="mb-1 h-14 max-w-[180px] object-contain" /> : <div className="h-12" />}
         <div className="border-t border-ink pt-1 font-semibold">
           {'For '}
           {S.settings.company}
@@ -159,6 +159,17 @@ function DocFooter({ note }) {
         </div>
       </div>
     </div>
+  );
+}
+/** One item on a paper, like on the PDF: name, MX number, serial, condition. */
+function DocItem({ u, more }) {
+  let { c } = useStore();
+  return (
+    <>
+      <b>{c.uname(u)}</b>
+      <br />
+      <span className="text-[11px]">{[c.mx(u), u?.noSerial ? 'No serial yet' : u?.serial, more].filter(Boolean).join(' · ')}</span>
+    </>
   );
 }
 /** GST bill (margin scheme or full price) or a simple Normal bill without tax lines. */
@@ -171,21 +182,13 @@ function InvoiceDoc({ s: e }) {
   let full = e.tax === 'full';
   let rows = e.lines.map((l, i) => ({ i, u: t.U(l.unit) || {}, l, base: full ? (l.base ?? l.price / 1.18) : l.price }));
   let tax = full ? rows.reduce((a, x) => a + x.l.price - x.base, 0) : 0;
-  let item = (x) => (
-    <>
-      <b>{t.uname(x.u)}</b>
-      <br />
-      <span className="font-mono text-[10.5px]">{x.u.serial}</span>
-      {' · '}
-      {x.u.cond}
-    </>
-  );
+  let item = (x) => <DocItem u={x.u} more={x.u.cond} />;
   return (
     <>
       <DocHeader
         title={normal ? 'Bill' : 'Tax invoice'}
         subtitle={normal ? '' : full ? 'GST on full price' : 'Margin scheme – Rule 32(5)'}
-        no={normal ? t.billNo(e.id) : e.id}
+        no={normal || t.billNo(e.id) === e.id ? t.billNo(e.id) : asIs(e.id)}
         date={e.date}
         extra={
           !normal && (
@@ -282,7 +285,7 @@ function PurchaseBillDoc({ pb }) {
           oldBuyNo(pb) ? (
             <>
               <br />
-              <b>Old number:</b> {pb.id}
+              <span className="text-muted">Old number: {asIs(pb.id)}</span>
             </>
           ) : null
         }
@@ -314,19 +317,18 @@ function PurchaseBillDoc({ pb }) {
       </div>
       <div className="mt-4 overflow-x-auto">
         <DocTable
-          num={[4]}
-          head={['#', 'Item', 'Serial / IMEI', 'HSN · condition', 'Price']}
+          num={[3]}
+          head={['#', 'Item', 'HSN · condition', 'Price']}
           rows={pb.lines.map((e, n) => {
             let r = c.U(e);
             return [
               n + 1,
-              c.uname(r),
-              <span className="font-mono">{r.serial}</span>,
+              <DocItem u={r} />,
               `${r.hsn} · ${r.cond}`,
               inr2(r.price),
             ];
           })}
-          foot={['', 'Total', '', '', inr2(pb.total)]}
+          foot={['', 'Total', '', inr2(pb.total)]}
         />
       </div>
       <p className="mt-3 text-[12px]">
@@ -351,7 +353,6 @@ function PurchaseBillDoc({ pb }) {
   );
 }
 function ChallanDoc({ no, date, to, units, reason, remark, print }) {
-  let { c } = useStore();
   return (
     <>
       <DocHeader title="Delivery challan" subtitle={reason} no={no} date={date} />
@@ -360,16 +361,15 @@ function ChallanDoc({ no, date, to, units, reason, remark, print }) {
       </div>
       <div className="mt-4 overflow-x-auto">
         <DocTable
-          head={['#', 'Item', 'Serial / IMEI', 'HSN', 'Qty']}
-          num={[4]}
+          head={['#', 'Item', 'HSN', 'Qty']}
+          num={[3]}
           rows={units.map((e, t) => [
             t + 1,
-            c.uname(e),
-            <span className="font-mono">{e.serial}</span>,
+            <DocItem u={e} more={e.cond} />,
             e.hsn,
             1,
           ])}
-          foot={['', 'Total', '', '', units.length]}
+          foot={['', 'Total', '', units.length]}
         />
       </div>
       <p className="mt-3 text-[11.5px] text-muted">
@@ -397,7 +397,7 @@ function NoteDoc({ n: e }) {
         extra={
           <>
             <br />
-            <b>Against bill:</b> {n.tax === 'bos' ? c.billNo(n.id) : n.id}
+            <b>Against bill:</b> {c.billNo(n.id)}
             {' ('}
             {fmtDate(n.date)})
           </>
@@ -416,11 +416,7 @@ function NoteDoc({ n: e }) {
                   let i = c.U(e);
                   return [
                     r + 1,
-                    <>
-                      <b>{c.uname(i)}</b>
-                      {' · '}
-                      <span className="font-mono">{i.serial}</span>
-                    </>,
+                    <DocItem u={i} />,
                     inr2(n.lines.find((t) => t.unit === e)?.price || 0),
                   ];
                 })
@@ -473,9 +469,7 @@ function PurchaseReturnDoc({ r: e }) {
             let x = c.U(u);
             return [
               i + 1,
-              <>
-                <b>{c.uname(x)}</b> · <span className="font-mono">{x?.serial}</span>
-              </>,
+              <DocItem u={x} />,
               inr2(x?.price || 0),
             ];
           })}
@@ -522,7 +516,7 @@ function ProformaDoc({ p }) {
           rows={lines.map((l, i) => {
             let u = c.U(l.unit);
             let it = c.item(l.item || u?.item) || u || {};
-            return [i + 1, [it.sku, `${it.brand || ''} ${it.model || ''}`.trim(), u?.serial].filter(Boolean).join(' · '), n(l), inr2(each(l)), inr2(each(l) * n(l))];
+            return [i + 1, u ? <DocItem u={u} /> : `${it.brand || ''} ${it.model || ''}`.trim(), n(l), inr2(each(l)), inr2(each(l) * n(l))];
           })}
           foot={['', 'Total', lines.reduce((a, l) => a + n(l), 0), '', inr2(net)]}
         />
@@ -697,7 +691,7 @@ function listDocuments(e, t) {
         no: t.challan,
         date: t.sentOn,
         type: 'Delivery challan',
-        sub: `At dealer · ${t.id}`,
+        sub: `At dealer · ${e.mx(t)}`,
         party: e.C(t.dealer),
         amt: t.price,
       })
@@ -708,7 +702,7 @@ function listDocuments(e, t) {
       no: e.billNo(t.id),
       date: t.date,
       type: 'Purchase voucher',
-      sub: oldBuyNo(t) ? `Old number ${t.id}` : 'Purchase bill',
+      sub: oldBuyNo(t) ? asIs(`Old number ${t.id}`) : 'Purchase bill',
       party: e.C(t.contact),
       amt: t.total,
       cancelled: t.status === 'cancelled',
@@ -761,7 +755,7 @@ function listDocuments(e, t) {
       amt: pfTotal(t),
     })
   );
-  return n.sort((e, t) => (t.date || '').localeCompare(e.date || '') || t.no.localeCompare(e.no));
+  return n.sort((e, t) => (t.date || '').localeCompare(e.date || '') || byNo(t.no, e.no));
 }
 export function DocsPage() {
   let { c: e, S, toast } = useStore();
@@ -810,8 +804,8 @@ export function DocsPage() {
       <Card>
         <div className="flex flex-col gap-3">
           {!S.settings.gstin && (
-            <Callout tone="warn" title="The GST number of the company is missing">
-              Enter it once in Settings — it prints on every document automatically.
+            <Callout tone="warn" title="The GST number of the company is not entered">
+              No GST bill can be made before. The owner enters it in Settings → Company; then it prints on every paper.
             </Callout>
           )}
           <SearchInput value={i} onChange={a} placeholder="Search document no, party, phone…" />

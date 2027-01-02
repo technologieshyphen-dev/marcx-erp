@@ -1,11 +1,12 @@
 // Pieces of the Profit page that other pages use too: which list stands behind each line, paying a profit share.
 import { discountsGiven } from '../lib/actions.js';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CAPITAL_KINDS } from '../lib/capital.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { periodName, periodSpan } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { EntryDate } from './entry.jsx';
+import { MailLine } from './mails.jsx';
 import { AccountField, startVia } from './money.jsx';
 import { Button, Field, Input, Sheet } from './ui.jsx';
 
@@ -31,7 +32,7 @@ export function behindTotal(c, S, id) {
     const list = id === 'dealers' ? c.dealersOwe() : c.weOwe();
     return { title: id === 'dealers' ? 'Dealers owe us' : 'Still to pay sellers', sub: date, rows: list.map((x) => ({ key: x.k.id, label: x.k.name, sub: x.lines.map((l) => [l.bill, l.what].filter(Boolean).join(' · ')).slice(0, 3).join(', ') + (x.lines.length > 3 ? ' …' : ''), amount: x.due, go: `/dues?f=${id}&who=${enc(x.k.id)}` })), page: [`/dues?f=${id}`, 'Every line'] };
   }
-  if (id === 'stock') return { title: 'Stock at purchase price', sub: date, rows: units((u) => ['in_stock', 'at_dealer', 'damaged'].includes(u.status)).map((u) => ({ key: u.id, label: c.uname(u), sub: `${u.serial} · ${WHERE[u.status]} · bought ${fmtDate(c.P(u.pb)?.date)}`, amount: c.unitCost(u), go: `/stock?unit=${enc(u.id)}` })), page: ['/stock', 'Stock room'] };
+  if (id === 'stock') return { title: 'Stock at purchase price', sub: date, rows: units((u) => ['in_stock', 'at_dealer', 'damaged'].includes(u.status)).map((u) => ({ key: u.id, label: c.uname(u), sub: `${c.tag(u)} · ${WHERE[u.status]} · bought ${fmtDate(c.P(u.pb)?.date)}`, amount: c.unitCost(u), go: `/stock?unit=${enc(u.id)}` })), page: ['/stock', 'Stock room'] };
   if (id === 'ordered') return { title: 'Paid to sellers, goods not received yet', sub: date, rows: c.purchases().filter((p) => p.status === 'ordered' && c.pbPaid(p) > 0).map((p) => ({ key: p.id, label: c.C(p.contact).name, sub: c.billNo(p.id), amount: c.pbPaid(p), go: `/purchases?open=${enc(p.id)}` })) };
   if (id === 'sellerRefund') return { title: 'Sellers must pay us back', sub: date, rows: c.purchases().filter((p) => p.status !== 'ordered' && c.pbPaid(p) - c.pbNet(p) > 0.5).map((p) => ({ key: p.id, label: c.C(p.contact).name, sub: c.billNo(p.id), amount: c.pbPaid(p) - c.pbNet(p), go: `/purchases?open=${enc(p.id)}` })) };
   if (id === 'kuri') return { title: 'Payments that are not a business expense', sub: date, rows: S.expenses.filter((x) => x.exclude && (!x.status || x.status === 'ok')).map((x) => ({ key: x.id, label: x.desc, sub: fmtDate(x.date), amount: x.amount, go: `/expenses?open=${enc(x.id)}` })) };
@@ -63,10 +64,11 @@ export function behindMonth(c, S, period, id) {
 }
 
 /** "Mark paid": pays the profit of a partner or investor out of an account. Saves with `run(state, form)`. */
-export function PayProfitSheet({ name, what, open, run, onClose }) {
+export function PayProfitSheet({ name, who, kind = 'profit', what, open, run, onClose }) {
+  const skip = useRef(false);
   const { S, c, act, user } = useStore();
   const [f, setF] = useState({ amount: String(open), date: TODAY, remark: '', ...startVia(S, user, 'capital') });
-  const save = async () => await act((s) => run(s, f), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid. The e-mail with the entry number goes out if an address is entered', { ask: { title: `Pay ${what} to ${name}?`, amount: +f.amount, lines: [['To', name], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It cannot be edited later, only taken back with a new entry.' } }) && onClose();
+  const save = async () => await act((s) => run(s, { ...f, noMail: skip.current }), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid', { ask: { title: `Pay ${what} to ${name}?`, amount: +f.amount, lines: [['To', name], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It cannot be edited later, only taken back with a new entry.', extra: who && <MailLine who={who} kind={kind} skip={skip} /> } }) && onClose();
   return (
     <Sheet
       open

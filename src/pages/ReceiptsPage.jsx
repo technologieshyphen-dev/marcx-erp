@@ -1,3 +1,4 @@
+import { No } from '../components/shared.jsx';
 import { DownloadIcon, HandIcon, ImagesIcon, ListOrderedIcon, PlusIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -288,7 +289,7 @@ export function ReceiptsPage() {
               key: 'id',
               label: 'Receipt',
               mobile: 'title',
-              render: (e) => <b>{e.id}</b>,
+              render: (e) => <No id={e.id} />,
             },
             {
               key: 'd',

@@ -11,7 +11,7 @@ import { EXCEL_NAME, buildWorkbook } from './excel.js';
 import { codeMail, companyMail, mailAvailable, maskEmail, sendMail } from './mail.js';
 import { Repo, sanitize } from './repo.js';
 import { getStorage, resetStorage } from './storage.js';
-import { can, canAdd, isAdmin, ownWorkOnly, seesDues, seesPast } from '../src/lib/access.js';
+import { can, canAdd, isAdmin, isPartner, ownWorkOnly, seesDues, seesPast } from '../src/lib/access.js';
 import { pfState } from '../src/lib/holds.js';
 import { markSent } from '../src/lib/proforma.js';
 import { createEmptyData } from '../src/lib/setup.js';
@@ -23,7 +23,8 @@ import { SHAREABLE_DOCS, changeDocType, docLabel, docParty, renameDocument, repl
 import { createEngine } from '../src/lib/engine.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
-import { TODAY, refreshToday } from '../src/lib/format.js';
+import { TODAY, addDays, fmtDate, refreshToday } from '../src/lib/format.js';
+import { shortenSkus } from '../src/lib/sku.js';
 import { periodOf } from '../src/lib/periods.js';
 import { assertRoom, dailyJob, downloadBackup, listBackups, restoreTest, runBackup, storageStatus, systemAlerts, writeRegisters } from './backup.js';
 import { arrange, arrangeStatus } from './arrange.js';
@@ -35,12 +36,13 @@ import { readData, signData } from './auth.js';
 import { markAttendance } from '../src/lib/attendance.js';
 import { approvalMails, isLive } from '../src/lib/live.js';
 import { applyOpening, openingTotals } from '../src/lib/opening.js';
+import { startNumbers } from '../src/lib/names.js';
 import { hasOldTemps, renameTemps, startBuySeries, startSaleSeries } from '../src/lib/series.js';
 import { REQUESTS, deletedBy, isDelete } from '../src/lib/approvals.js';
 import { changedFields } from '../src/lib/changes.js';
 import { mailOn } from '../src/lib/mails.js';
 import { deletedSheet, keepCopies, makeDeletedSheet } from './deleted.js';
-import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailPeople, mailRequests, proformaMail, salaryMail, sendLogged, staffMail } from './notify.js';
+import { advanceMail, decideByMail, decideOne, decidePage, hasPeople, mailAgain, mailPeople, mailRequests, proformaMail, salaryMail, sendLogged, staffMail } from './notify.js';
 import * as wa from './whatsapp.js';
 import { aiStatus, aiToken, readPhoto } from './ai.js';
 import { kickPriceSync, makePriceSheet, sheetStatus, syncPrices, unlinkPriceSheet } from './pricesheet.js';
@@ -191,7 +193,7 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
   if (ofPurchase) {
     if (!canSeePurchase(state, user, ofPurchase)) throw httpError(403, 'Your role cannot open this document');
     if (kind !== 'checklist' && !today('purchases', ofPurchase)) throw httpError(403, onlyAdmins);
-  } else if (!['payslip', 'advance'].includes(kind) && (user.role === 'investor' || (user.role === 'staff' && !(['sale', 'challan', 'proforma', 'receipt'].includes(kind) && canAdd(user, 'sales'))))) throw httpError(403, 'Your role cannot open this document');
+  } else if (!['payslip', 'advance'].includes(kind) && (user.role === 'investor' || user.role === 'staff')) throw httpError(403, 'Your role cannot open this document');
   else if (!seesPast(user) && !['payslip', 'advance', 'account', 'statement'].includes(kind)) {
     const ofSale = ['sale', 'challan'].includes(kind) ? id : kind === 'note' ? (state.notes || []).find((n) => n.id === id)?.invoice : kind === 'payment' ? paid?.doc : '';
     const ok = kind === 'receipt' ? today('receipts', id) : kind === 'proforma' ? redactFor(state, user).proformas.some((x) => x.id === id) || link : kind === 'approval' ? (state.units || []).some((u) => u.id === id && u.sentOn === TODAY) || link : !!ofSale && today('sales', ofSale);
@@ -235,27 +237,38 @@ async function makePdf(state, user, kind, id, from, to, { link = false } = {}) {
 }
 
 /**
+ * Once: one series MX for purchases and sales, short numbers for the rest (lib/names.js).
  * Bills that carry the sheet's MRC numbers: new sales go on with that series, new purchases with MX-444 …
  * Temporary serials are called TMP-26-0001 (they were MX-26-0001). Done once, it changes no bill, date or amount.
  */
-const needsSeries = (state) => !state.settings?.purchaseNo || !state.settings.staffSales || hasOldTemps(state) || (!state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] })));
+const needsSeries = (state) => !state.settings?.purchaseNo || !state.settings.numbers || state.settings.staffSales !== 'never' || !state.settings.shortSkus || hasOldTemps(state) || (!state.settings?.saleNo?.prefix && !!startSaleSeries(structuredClone({ settings: state.settings, n: state.n || {}, sales: state.sales || [], purchases: state.purchases || [] })));
 function beginSeries(s) {
-  // Staff buy, they do not sell unless the owner ticks it for a login. The old default had put that tick on every staff login: taken off once.
-  if (!s.settings.staffSales) {
-    s.settings.staffSales = 'ticked';
+  // Staff buy, they never sell. Logins of before may still carry the old tick for it.
+  if (s.settings.staffSales !== 'never') {
+    s.settings.staffSales = 'never';
     const off = (s.users || []).filter((u) => u.role === 'staff' && Array.isArray(u.adds) && u.adds.includes('sales'));
     for (const u of off) u.adds = u.adds.filter((a) => a !== 'sales');
-    if (off.length) s.audit.unshift(logLine({ name: 'System' }, 'Sales switched off for staff', off.map((u) => u.username).join(', '), 'The owner can tick “May add new entries in: Sales” for one login in Users & roles.'));
+    if (off.length) s.audit.unshift(logLine({ name: 'System' }, 'Sales switched off for staff', off.map((u) => u.username).join(', '), 'Sales are made by the owner and Admin only.'));
   }
   const next = startSaleSeries(s);
   if (next) s.audit.unshift(logLine({ name: 'System' }, 'Bill numbers go on from the sheet', next, 'The next sale bill gets this number. It can be changed in Settings before that bill is made.'));
   const buy = startBuySeries(s);
   if (buy) s.audit.unshift(logLine({ name: 'System' }, 'Purchase numbers go on from the sheet', buy, 'The next purchase bill gets this number. The owner can change it in Settings.'));
   const temps = renameTemps(s);
+  const one = startNumbers(s);
+  if (one) s.audit.unshift(logLine({ name: 'System' }, 'One series for all bills', one, 'Purchases and sales take the next MX number. Every item keeps the number of its purchase. Receipts are R-, payments to sellers P-, returns RET-, discounts D-, partner and investor money INV-. Old numbers stay in the book and are still found.'));
+  if (!s.settings.shortSkus) {
+    const done = shortenSkus(s);
+    s.settings.shortSkus = { since: TODAY, till: addDays(TODAY, 90) };
+    if (done.length) s.audit.unshift(logLine({ name: 'System' }, 'Short SKUs', `${done.length} items`, `${done.map((x) => `${x.old} → ${x.sku}`).join(' · ')}. Bills, stock and prices stay with the item. The old codes are accepted until ${fmtDate(s.settings.shortSkus.till)}.`));
+  }
   if (temps) s.audit.unshift(logLine({ name: 'System' }, 'Temporary serial numbers renamed', 'TMP-26-…', `${temps} item(s): MX-26-0001 is called TMP-26-0001 now, the digits stay. MX- is only for purchase bills.`));
 }
 
 const GOOGLE_SCOPES = 'openid email https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.send';
+
+/** The name of a file for the browser: letters of every language in filename*, plain ones for old programs. */
+const fileHeader = (how, name) => `${how}; filename="${String(name).normalize('NFKD').replace(/[^\w .()-]+/g, '-')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 
 function redirectUri(req) {
   const proto = String(req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')).split(',')[0].trim();
@@ -464,8 +477,13 @@ const routes = [
     const user = await currentUser(req, r);
     let got = await r.loadState();
     if (needsSeries(got.state)) {
-      await r.mutate('System', beginSeries).catch((e) => console.error('[series]', e.message));
-      got = await r.loadState();
+      // A full copy goes to Google Drive first. Without it nothing is renamed; the next time somebody opens the app it is tried again.
+      const entered = got.state.purchases?.length || got.state.sales?.length;
+      const copy = entered ? await runBackup(r, 'before', { why: 'new numbers and short SKUs' }) : { ok: true };
+      if (copy.ok) {
+        await r.mutate('System', beginSeries).catch((e) => console.error('[series]', e.message));
+        got = await r.loadState();
+      }
     }
     return { state: sanitize(got.state, user), rev: got.rev, updatedAt: got.updatedAt, ...(ownWorkOnly(user) ? {} : { updatedBy: got.updatedBy }) };
   }],
@@ -498,7 +516,7 @@ const routes = [
   ['POST', '/known', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!canAdd(user, 'purchases') && !canAdd(user, 'sales')) throw httpError(403, 'Not allowed');
+    if (!canAdd(user, 'purchases')) throw httpError(403, 'Not allowed');
     const { state } = await r.loadState();
     const phone = String(body.phone || '').replace(/\D/g, '').slice(-10);
     const k = phone.length === 10 && (state.contacts || []).find((x) => !x.deleted && String(x.phone || '').replace(/\D/g, '').slice(-10) === phone);
@@ -675,7 +693,7 @@ const routes = [
   ['POST', '/ai/read', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (user.role === 'investor') throw httpError(403, 'Not allowed');
+    if (user.role === 'investor' || (isPartner(user) && !['expenses', 'receipts', 'payments'].some((a) => canAdd(user, a)))) throw httpError(403, 'Not allowed');
     const buffer = Buffer.from(String(body.data || ''), 'base64');
     if (!buffer.length || buffer.length > MAX_PHOTO) throw httpError(400, 'Send one photo');
     const { state } = await r.loadState();
@@ -727,7 +745,7 @@ const routes = [
     const { state } = await r.loadState();
     const q = new URL(req.url, 'http://local').searchParams;
     const out = await makePdf(state, user, params.kind, params.id, q.get('from') || '', q.get('to') || '');
-    return { file: { name: `${out.name.replace(/[^\w .-]+/g, '-')}.pdf`, mime: 'application/pdf', buffer: out.buffer } };
+    return { file: { name: `${out.name}.pdf`, mime: 'application/pdf', buffer: out.buffer } };
   }],
   // A link the buyer / dealer can open without signing in (one document, expires).
   ['POST', '/pdf/share', async ({ req, body }) => {
@@ -747,7 +765,7 @@ const routes = [
     const by = (state.users || []).find((u) => u.id === t.by);
     if (!by?.active) throw httpError(410, 'This link has expired');
     const out = await makePdf(state, by, t.k, t.i, t.f, t.t, { link: true });
-    return { inline: { buffer: out.buffer, mime: 'application/pdf' } };
+    return { inline: { name: `${out.name}.pdf`, buffer: out.buffer, mime: 'application/pdf' } };
   }],
 
   // Once, by the super admin: trial entries go to the archive, the real book starts empty (server/start.js).
@@ -776,7 +794,9 @@ const routes = [
     await checkCode(r, user, body, 'remove');
     // First the copy in the Google Sheet. Without it nothing is deleted.
     const copies = await keepCopies(r, (await r.loadState()).state, user, [args]);
+    const quiet = new Set((Array.isArray(body.quiet) ? body.quiet : []).map(String)); // "Do not send this time"
     const done = await r.mutate(user.name, (s) => {
+      for (const x of [...(s.capital || []), ...(s.expenses || [])]) if (quiet.has(x.id) && x.who) x.noMail = true;
       const out = removeMany(s, args, user);
       s.audit.unshift(logLine(user, out.some((d) => d.how === 'delete') ? 'Deleted records' : 'Cancelled records', `${out.length} record${out.length === 1 ? '' : 's'}`, `${String(args.reason).trim()} · ${removalLog(out)} · e-mail code checked · copy ${copies.ids[0] || ''}`));
       return out;
@@ -805,6 +825,15 @@ const routes = [
     if (user.role !== 'owner') throw httpError(403, 'Only the owner can open this');
     const settings = (await r.meta())?.settings;
     return { on: await mailAvailable(), from: await companyMail(), codes: await codeTo(user, 'login', settings), deletes: await codeTo(user, 'remove', settings) };
+  }],
+  // The mail about an entry of a partner or investor once more: it failed, or it was left out.
+  ['POST', '/mail/again', async ({ req, body }) => {
+    const r = await repo();
+    const user = await currentUser(req, r);
+    if (user.role !== 'owner') throw httpError(403, 'Only the owner can do this');
+    const done = await mailAgain(r, String(body.id || ''));
+    if (!done.ok) throw httpError(502, `The e-mail could not be sent: ${done.error}`);
+    return { sentTo: maskEmail(done.to) };
   }],
   // A slip again, or for the first time because the e-mail address was added later.
   ['POST', '/mail/slip', async ({ req, body }) => {
@@ -1012,7 +1041,8 @@ const routes = [
   ['GET', '/reports', async ({ req }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!can(user, 'reports')) throw httpError(403, 'Your role cannot open the reports');
+    // the saved files hold the salaries too
+    if (!can(user, 'reports') || isPartner(user)) throw httpError(403, 'Your role cannot open the saved reports');
     return listReports(r);
   }],
   ['POST', '/reports', async ({ req, body }) => {
@@ -1028,14 +1058,15 @@ const routes = [
   ['POST', '/reports/file', async ({ req, body }) => {
     const r = await repo();
     const user = await currentUser(req, r);
-    if (!isAdmin(user) && user.role !== 'accountant') throw httpError(403, 'Your role cannot download the month report');
+    if (!isAdmin(user) && !isPartner(user) && user.role !== 'accountant') throw httpError(403, 'Your role cannot download the month report');
     const D = /^\d{4}-\d{2}-\d{2}$/;
     const when = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || '')) ? body.period : D.test(body.from || '') && D.test(body.to || '') && body.from <= body.to ? { from: body.from, to: body.to } : null;
     if (!when) throw httpError(400, 'Choose the month or the days');
     const { state } = await r.loadState();
     // the staff profit is for the owner, and for the partners only when he allows it
     const hidden = user.role === 'owner' || (user.role === 'admin' && state.settings.staffProfitPartners) ? [] : ['staff'];
-    if (user.role !== 'owner') hidden.push('capital'); // partners and investors
+    if (user.role !== 'owner' && !isPartner(user)) hidden.push('capital'); // partners and investors
+    if (isPartner(user)) hidden.push('payroll');
     const wanted = (Array.isArray(body.only) && body.only.length ? body.only.map(String) : chosenReports(state.settings)).filter((id) => !hidden.includes(id));
     if (!wanted.length) throw httpError(403, 'Only the owner can open this report');
     const rep = await makeReport(user.role === 'owner' ? state : redactFor(state, user), when, wanted);
@@ -1049,6 +1080,7 @@ const routes = [
     const { state } = await r.loadState();
     const d = (state.docs || []).find((x) => x.id === params.id && x.status !== 'removed');
     if (!d || !visibleDocs(state, user).some((x) => x.id === d.id) || !canUseDeal(state, user, { ...d, contact: docParty(state, d) })) throw httpError(404, 'File not found or not yours to change');
+    if (isPartner(user)) throw httpError(403, 'Your login is view only');
     if (isKycType(d.type) && !canOpenKyc(user)) throw httpError(403, 'Only the owner, an admin or the CA can change ID files');
     if (isKycType(body.type) && user.role === 'billing') throw httpError(403, 'Your role cannot add seller ID');
     if (AADHAAR_TYPES.includes(body.type) && !d.masked && !body.file?.masked) throw httpError(400, 'Cover the first 8 digits and the QR code first');
@@ -1073,6 +1105,7 @@ const routes = [
     const { state } = await r.loadState();
     const d = (state.docs || []).find((x) => x.id === params.id && x.status !== 'removed');
     if (!d || !visibleDocs(state, user).some((x) => x.id === d.id) || !canUseDeal(state, user, { ...d, contact: docParty(state, d) })) throw httpError(404, 'File not found or not yours to change');
+    if (isPartner(user)) throw httpError(403, 'Your login is view only');
     if (isKycType(d.type) && !canOpenKyc(user)) throw httpError(403, 'Only the owner, an admin or the CA can change ID files');
     let drop = '';
     try {
@@ -1175,6 +1208,7 @@ const routes = [
     const mine = visibleDocs(state, user);
     const ids = (body.docs || []).map(String);
     const docs = ids.map((id) => mine.find((d) => d.id === id)).filter(Boolean);
+    if (isPartner(user)) throw httpError(403, 'Your login is view only');
     if (!docs.length || docs.length !== ids.length) throw httpError(403, 'Some files are not yours to share');
     if (docs.some((d) => !SHAREABLE_DOCS.includes(d.type))) throw httpError(403, "Seller ID and other private files are never shared");
     const days = Math.min(Math.max(+body.days || 7, 1), 30);
@@ -1269,13 +1303,14 @@ export async function handle(req, res) {
       if (out && out.file) {
         res.statusCode = 200;
         res.setHeader('Content-Type', out.file.mime);
-        res.setHeader('Content-Disposition', `attachment; filename="${out.file.name}"`);
+        res.setHeader('Content-Disposition', fileHeader('attachment', out.file.name));
         res.setHeader('Cache-Control', 'no-store');
         return sendBytes(res, out.file.buffer);
       }
       if (out && out.inline) {
         res.statusCode = 200;
         res.setHeader('Content-Type', out.inline.mime);
+        if (out.inline.name) res.setHeader('Content-Disposition', fileHeader('inline', out.inline.name));
         res.setHeader('Cache-Control', 'private, max-age=3600');
         return sendBytes(res, out.inline.buffer);
       }

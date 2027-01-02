@@ -13,7 +13,8 @@ import {
   Tabs,
 } from '../components/ui.jsx';
 import { CATEGORIES } from '../lib/catalog.js';
-import { fmtDate, inr, inr2, stateCode } from '../lib/format.js';
+import { fmtDate, inr, inr2, stateCode, byNo } from '../lib/format.js';
+import { asIs } from '../lib/names.js';
 import { downloadCsv, useFilterParam } from '../lib/hooks.js';
 import { TODAY } from '../lib/format.js';
 import { maskId } from '../lib/kyc.js';
@@ -53,7 +54,7 @@ export function GstPage() {
   let P = periods.find((x) => x.key === key) || periods[0];
   let within = (r) => r.date >= P.start && r.date <= P.end;
   let [r, i] = useFilterParam('summary');
-  let a = e.sales().filter(within).sort((x, y) => x.date.localeCompare(y.date) || x.id.localeCompare(y.id));
+  let a = e.sales().filter(within).sort((x, y) => x.date.localeCompare(y.date) || byNo(x.id, y.id));
   // Normal bills print no tax, but GST on their margin is reported like any margin-scheme sale — never as exempt.
   let o = a;
   let s = a.filter((e) => e.tax === 'bos');
@@ -139,9 +140,9 @@ export function GstPage() {
     x.total++;
     if (cancelled) x.cancelled++;
   };
-  S.sales.filter(within).forEach((x) => note(x.id, x.status === 'cancelled'));
+  S.sales.filter(within).forEach((x) => note(x.tax === 'bos' ? e.billNo(x.id) : x.id, x.status === 'cancelled'));
   (S.notes || []).filter(within).forEach((x) => note(x.id, x.status === 'cancelled'));
-  let docsIssued = Object.values(series).sort((x, z) => x.id.localeCompare(z.id));
+  let docsIssued = Object.values(series).sort((x, z) => byNo(x.id, z.id));
   let b = {
     gstr1: () =>
       downloadCsv(`gstr1-${y}`, [
@@ -161,7 +162,7 @@ export function GstPage() {
         ],
         ...l.map((e) => [
           e.b2b ? 'B2B' : e.inter && e.value > 100000 ? 'B2CL' : 'B2CS',
-          e.id,
+          asIs(e.id),
           e.s.date,
           e.k.name,
           e.b2b ? e.k.gstin : '',
@@ -177,9 +178,9 @@ export function GstPage() {
         ['CDN', 'Note', 'Date', 'Against', 'Party', 'Value', 'Tax'],
         ...d.map((e) => [
           e.n.kind === 'credit' ? 'Credit note' : 'Debit note',
-          e.id,
+          asIs(e.id),
           e.n.date,
-          e.s.id,
+          asIs(e.s.id),
           e.k.name,
           e.value,
           e.tax.toFixed(2),
@@ -379,7 +380,7 @@ export function GstPage() {
                   key: 'id',
                   label: 'Invoice',
                   mobile: 'sub',
-                  render: (e) => <b className="text-brand">{e.id}</b>,
+                  render: (e) => <b className="text-brand">{asIs(e.id)}</b>, // a GST bill keeps the number it was issued with
                 },
                 {
                   key: 'd',
@@ -560,6 +561,7 @@ export function GstPage() {
                 { key: 'c', label: 'Cancelled', num: true, render: (x) => x.cancelled },
               ]}
             />
+            <Hint className="mt-3">Purchases and sales share the MX numbers. A number that is missing here belongs to a purchase bill. No number is ever used twice, and a cancelled bill keeps its number.</Hint>
           </Card>
         )}
         {r === 'registers' && (

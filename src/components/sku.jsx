@@ -1,9 +1,9 @@
-// The one SKU format on the screen: the box that suggests and checks a SKU, the codes of the brands, and the change of the old SKUs.
+// The short SKUs on the screen: the box that suggests and checks a SKU, the codes of the brands, and "SKUs to fix".
 import { ArrowRightIcon, CheckIcon, PencilIcon, PlusIcon, TagsIcon } from 'lucide-react';
 import { useState } from 'react';
 import { setBrandCode } from '../lib/actions.js';
 import { categoryOf } from '../lib/catalog.js';
-import { SKU_KINDS, SKU_MAX, brandList, changeSkus, findBySku, findItem, planProblems, skuPlan, skuProblem, suggestSku } from '../lib/sku.js';
+import { CODE, SKU_KINDS, SKU_MAX, brandList, changeSkus, findBySku, findItem, planProblems, skuPlan, skuProblem, suggestSku } from '../lib/sku.js';
 import { useStore } from '../store.jsx';
 import { Badge, Button, Card, Field, Input, Sheet, cx } from './ui.jsx';
 
@@ -11,7 +11,7 @@ import { Badge, Button, Card, Field, Input, Sheet, cx } from './ui.jsx';
 export function skuState(S, t) {
   const own = S.settings.brandCodes;
   const was = t.id ? S.items.find((i) => i.id === t.id) : null;
-  const s = suggestSku(t, own);
+  const s = suggestSku(t, own, S.items);
   const typed = String(t.sku || '').trim();
   const auto = s.need ? '' : s.sku;
   const sku = typed || auto;
@@ -39,7 +39,7 @@ export function SkuField({ t, onChange, label = 'SKU', className }) {
   );
 }
 
-/** Three letters for each brand. New SKUs use them; the ones that are there do not change. */
+/** The code of each brand. New SKUs use them; the ones that are there do not change. */
 export function BrandCodesCard() {
   const { S, act, user } = useStore();
   const admin = ['owner', 'admin'].includes(user.role);
@@ -51,7 +51,7 @@ export function BrandCodesCard() {
       id="sku"
       title="SKU: codes of the brands"
       icon={TagsIcon}
-      sub="Every SKU is BRAND-CATEGORY-MODEL-VARIANT, for example APL-IPH-17-256"
+      sub="Every SKU is short: brand and model, for example DAI-1.5/3. The category stands in it only when a brand has more than one kind of item (always for LG and Apple)"
       actions={
         admin && (
           <Button size="sm" icon={PlusIcon} onClick={() => setEdit({ brand: '', code: '', fresh: true })}>
@@ -103,7 +103,7 @@ export function BrandCodesCard() {
               <Button variant="secondary" onClick={() => setEdit(null)}>
                 Cancel
               </Button>
-              <Button disabled={!edit.brand.trim() || edit.code.length !== 3} onClick={save}>
+              <Button disabled={!edit.brand.trim() || !CODE.test(edit.code)} onClick={save}>
                 Save
               </Button>
             </>
@@ -115,8 +115,8 @@ export function BrandCodesCard() {
                 <Input value={edit.brand} autoFocus onChange={(e) => setEdit({ ...edit, brand: e.target.value })} placeholder="Bosch" />
               </Field>
             )}
-            <Field label="Code, 3 letters" required hint="For new SKUs. SKUs that are there already stay as they are">
-              <Input value={edit.code} autoFocus={!edit.fresh} onChange={(e) => setEdit({ ...edit, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) })} className="font-mono" placeholder="BOS" />
+            <Field label="Code, 2 to 5 letters" required hint="For new SKUs. SKUs that are there already stay as they are">
+              <Input value={edit.code} autoFocus={!edit.fresh} onChange={(e) => setEdit({ ...edit, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5) })} className="font-mono" placeholder="BOS" />
             </Field>
           </div>
         </Sheet>
@@ -125,7 +125,7 @@ export function BrandCodesCard() {
   );
 }
 
-/** Old SKUs → the new format. The owner looks at the list, corrects what he likes, and presses once. */
+/** SKUs that could not get the short style by themselves (tvS25m2: the size is not known). */
 export function SkuChangeCard() {
   const { S, act, user } = useStore();
   const [typed, setTyped] = useState({});
@@ -141,7 +141,7 @@ export function SkuChangeCard() {
     let done = [];
     const ok = await act(
       (s) => (done = changeSkus(s, ready.map(({ id, sku }) => ({ id, sku })))),
-      { action: 'Changed SKUs to the new format', ref: `${ready.length} items`, detail: ready.map((r) => `${r.old} → ${r.sku}`).join(' · ') },
+      { action: 'Changed SKUs', ref: `${ready.length} items`, detail: ready.map((r) => `${r.old} → ${r.sku}`).join(' · ') },
       `${ready.length} SKUs changed. The old codes are still found in the search`,
       {
         undo: false,
@@ -159,7 +159,7 @@ export function SkuChangeCard() {
     if (ok && done.length) setTyped({});
   };
   return (
-    <Card title={`New SKU for ${plan.length} item${plan.length === 1 ? '' : 's'}`} icon={TagsIcon} sub="Look at the list and correct what you like. Bills, stock and history stay with the item, and the old code is still found in the search">
+    <Card title={`SKUs to fix (${plan.length})`} icon={TagsIcon} sub="Something is missing in these codes. Fill it in and press the button. Bills, stock and history stay with the item, and the old code is still found for 90 days">
       <ul className="divide-y divide-line rounded-2xl border border-line">
         {rows.map((r) => {
           const gap = !r.sku || r.sku.includes('??');

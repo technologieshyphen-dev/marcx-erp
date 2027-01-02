@@ -10,6 +10,7 @@ import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+import { No } from '../components/shared.jsx';
 import { SalesReturnForm } from './SalesPage.jsx';
 
 export function PurchaseReturnForm({ pb: pbId, onClose }) {
@@ -37,7 +38,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
               await act(
                 (s) => createPurchaseReturn(s, { pb: pb.id, units: f.units, reason: f.reason, date: f.date, refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || over } }),
                 { action: 'Purchase return', ref: pb.id, detail: f.reason },
-                'Purchase return saved · units left stock', { ask: { title: `Return ${f.units.length} item${f.units.length === 1 ? '' : 's'} to the seller?`, amount: value, lines: [['Seller', c.C(pb.contact).name], ['Bill', c.billNo(pb.id)], ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money back from the seller', `${inr(+f.refund || over)} · ${c.acctOf(f)}`] : ['Money back', over > 0.5 ? `Not now, he still gives ${inr(over)}` : 'None, we owe him less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items leave the stock.' } }
+                'Purchase return saved · units left stock', { ask: { title: `Return ${f.units.length} item${f.units.length === 1 ? '' : 's'} to the seller?`, amount: value, lines: [['Seller', c.C(pb.contact).name], ['Bill', c.billNo(pb.id)], ...f.units.map((u) => ['Item', `${c.mx(u)} ${c.uname(c.U(u))}`]), ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money back from the seller', `${inr(+f.refund || over)} · ${c.acctOf(f)}`] : ['Money back', over > 0.5 ? `Not now, he still gives ${inr(over)}` : 'None, we owe him less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items leave the stock.' } }
               ) && onClose()
             }
           >
@@ -46,7 +47,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
         </>
       }
     >
-      <Callout tone="info">We give the unit(s) back to the seller / dealer. They leave stock and the bill value drops. Number series PRN/.</Callout>
+      <Callout tone="info">We give the unit(s) back to the seller / dealer. They leave stock and the bill value drops.</Callout>
       <div className="mt-3 grid gap-3">
         {!pbId && (
           <Field label="Purchase bill">
@@ -63,7 +64,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
               {open.map((u) => (
                 <label key={u.id} className="flex items-center gap-2 rounded-lg border border-line px-2.5 py-2 text-[13px]">
                   <input type="checkbox" checked={f.units.includes(u.id)} onChange={(e) => setF({ ...f, units: e.target.checked ? [...f.units, u.id] : f.units.filter((x) => x !== u.id) })} />
-                  {c.uname(u)} · <span className="font-mono text-[12px]">{u.serial}</span> · {inr(u.price)} {u.status === 'damaged' && <Badge tone="warn">Damaged</Badge>}
+                  <b>{c.mx(u)}</b> {c.uname(u)} · <span className="font-mono text-[12px]">{c.sn(u)}</span> · {inr(u.price)} {u.status === 'damaged' && <Badge tone="warn">Damaged</Badge>}
                 </label>
               ))}
               {!open.length && <span className="text-[12.5px] text-muted">No unit of this bill is in stock.</span>}
@@ -103,7 +104,7 @@ function PickInvoice({ onPick, onClose }) {
   const list = c
     .sales()
     .filter((s) => s.lines.some((l) => !c.isReturned(s, l)))
-    .filter((s) => textMatch(q, [s.id, c.C(s.contact).name, c.C(s.contact).phone, ...s.lines.map((l) => c.U(l.unit)?.serial)]))
+    .filter((s) => textMatch(q, [s.id, c.billNo(s.id), c.C(s.contact).name, c.C(s.contact).phone, ...s.lines.flatMap((l) => [c.mx(l.unit), c.U(l.unit)?.serial])]))
     .slice(-40)
     .reverse();
   return (
@@ -113,7 +114,7 @@ function PickInvoice({ onPick, onClose }) {
         {list.map((s) => (
           <li key={s.id}>
             <button type="button" onClick={() => onPick(s)} className="w-full rounded-xl border border-line px-3 py-2 text-left text-[13px] hover:border-brand">
-              <b>{s.id}</b> · {c.C(s.contact).name} · {fmtDate(s.date)} · {inr(c.saleNet(s))}
+              <b>{c.billNo(s.id)}</b> · {c.C(s.contact).name} · {fmtDate(s.date)} · {inr(c.saleNet(s))}
             </button>
           </li>
         ))}
@@ -143,7 +144,7 @@ export function ReturnsPage() {
   const live = (r) => r.status !== 'cancelled';
   const share = (r, kind) => {
     const party = kind === 'sale' ? c.C(c.SL(r.invoice)?.contact) : c.C(r.contact);
-    const units = r.units.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join('\n');
+    const units = r.units.map((u) => `${c.uname(c.U(u))} (${c.tag(u)})`).join('\n');
     return waLink(party.phone, `${S.settings.brand} — ${kind === 'sale' ? 'Sales return' : 'Purchase return'} ${r.id}\nDate ${fmtDate(r.date)}\nFor bill ${c.billNo(kind === 'sale' ? r.invoice : r.pb)}\n${units}\nValue ${inr(r.amount)}\nReason: ${r.reason}`);
   };
   const actions = (r, kind) => (
@@ -200,11 +201,11 @@ export function ReturnsPage() {
             empty="No sales returns"
             onRow={(r) => nav(`/sales?open=${encodeURIComponent(r.invoice)}`)}
             columns={[
-              { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <b className="text-brand">{r.id}</b> },
+              { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <No id={r.id} /> },
               { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
               { key: 'inv', label: 'Bill', render: (r) => c.billNo(r.invoice) },
               { key: 'party', label: 'Buyer', mobile: 'title', render: (r) => c.C(c.SL(r.invoice)?.contact).name },
-              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => `${c.U(u)?.serial}${r.conds?.[u] === 'damaged' ? ' (damaged)' : ''}`).join(', ') },
+              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => `${c.mx(u)} ${c.uname(c.U(u))}${r.conds?.[u] === 'damaged' ? ' (damaged)' : ''}`).join(', ') },
               { key: 'refund', label: 'Refund', render: (r) => (r.refundMode === 'adjust' ? 'Adjusted' : r.refundMode || 'Adjusted') },
               { key: 'reason', label: 'Reason', render: (r) => <span className="text-muted">{r.reason}</span> },
               { key: 'amt', label: 'Value', num: true, mobile: 'amount', render: (r) => <span className={live(r) ? '' : 'line-through'}>{inr(r.amount)}</span> },
@@ -219,11 +220,11 @@ export function ReturnsPage() {
             empty="No purchase returns"
             onRow={(r) => nav(`/purchases?open=${encodeURIComponent(r.pb)}`)}
             columns={[
-              { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <b className="text-brand">{r.id}</b> },
+              { key: 'id', label: 'Return', mobile: 'sub', render: (r) => <No id={r.id} /> },
               { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },
               { key: 'pb', label: 'Bill', render: (r) => c.billNo(r.pb) },
               { key: 'party', label: 'Seller / dealer', mobile: 'title', render: (r) => c.C(r.contact).name },
-              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => c.U(u)?.serial).join(', ') },
+              { key: 'units', label: 'Items', render: (r) => r.units.map((u) => `${c.mx(u)} ${c.uname(c.U(u))}`).join(', ') },
               { key: 'refund', label: 'Money', render: (r) => (r.refundMode === 'adjust' ? 'Adjusted' : `${r.refundMode} back`) },
               { key: 'reason', label: 'Reason', render: (r) => <span className="text-muted">{r.reason}</span> },
               { key: 'amt', label: 'Value', num: true, mobile: 'amount', render: (r) => <span className={live(r) ? '' : 'line-through'}>{inr(r.amount)}</span> },

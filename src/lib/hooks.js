@@ -1,6 +1,7 @@
 import { saveExportCopy } from '../sync/client.js';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { shown } from './names.js';
 import { tempName } from './series.js';
 export function useFilterParam(e) {
   let [t, n] = useSearchParams();
@@ -54,11 +55,14 @@ export function useOpenParams() {
 }
 export const textMatch = (e, t) => {
   e = tempName((e || '').trim().toUpperCase()).toLowerCase(); // MX-26-0046 is TMP-26-0046 now
-  return !e || t.filter(Boolean).join(' ').toLowerCase().includes(e);
+  if (!e) return true;
+  // every record is found by the number of today and by the one it was saved with
+  const text = t.filter(Boolean).join(' ');
+  return text.toLowerCase().includes(e) || shown(text).toLowerCase().includes(e);
 };
 export function downloadCsv(e, t) {
   let n = (e) => {
-    let t = String(e ?? '');
+    let t = shown(String(e ?? ''));
     return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
   let r = `${t.map((e) => e.map(n).join(',')).join('\n')}`;

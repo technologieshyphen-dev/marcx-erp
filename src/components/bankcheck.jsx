@@ -9,7 +9,7 @@ import { EXPENSE_CATS, INCOME_CATS } from '../lib/constants.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { INVESTOR_CATS } from '../lib/mails.js';
 import { HOW, MONEY_RECORDS, accountForMode, accountLabel, openAccounts, saveBankNote } from '../lib/money.js';
-import { isBuyNo, isDocNo } from '../lib/series.js';
+import { isDocNo } from '../lib/series.js';
 import { useChange } from '../lib/useChange.js';
 import { useStore } from '../store.jsx';
 import { rupees } from './income.jsx';
@@ -18,9 +18,9 @@ import { Badge, Button, Callout, Card, Empty, Field, Hint, Input, Segmented, Sel
 const amountOf = (x) => <b className={cx('num shrink-0 text-[15px]', x.inn ? 'text-pos' : 'text-neg')}>{x.inn ? '+' : '−'}{rupees(x.inn || x.out)}</b>;
 
 /** Where an entry of the book is opened. */
-export function entryPath(x) {
+export function entryPath(x, S) {
   const [kind, id] = x.k || [];
-  if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : isBuyNo(x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
+  if (kind === 'pay') return x.key?.startsWith('rcpt:') ? `/receipts?open=${encodeURIComponent(x.key.split(':')[1])}` : (S?.purchases || []).some((p) => p.id === x.ref) ? `/purchases?open=${encodeURIComponent(x.ref)}` : `/sales?open=${encodeURIComponent(x.ref)}`;
   if (kind === 'saleExp') return `/sales?open=${encodeURIComponent(id)}`;
   const one = encodeURIComponent(id || '');
   return { expense: `/expenses?open=${one}`, income: `/expenses?f=income&open=${one}`, credit: `/credit?open=${one}`, creditBack: `/credit?open=${one}`, advance: '/payroll', salary: '/payroll', capital: '/investors', job: '/stock?f=repair', transfer: '/banking' }[kind] || '/banking';
@@ -318,7 +318,7 @@ export function BankCheckPanel({ acct: chosen, onAcct }) {
                       {amountOf(x)}
                       <span className="flex gap-1.5">
                         {full && !fresh && <Button size="icon-sm" variant="ghost" className="min-h-9 min-w-9" icon={MessageSquareTextIcon} aria-label="Write a remark" onClick={() => openNote(x.key)} />}
-                        <Button size="sm" variant="ghost" onClick={() => nav(entryPath(x))}>
+                        <Button size="sm" variant="ghost" onClick={() => nav(entryPath(x, S))}>
                           Open
                         </Button>
                         {full && canMove(x) && (

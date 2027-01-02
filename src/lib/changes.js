@@ -40,7 +40,7 @@ export function changedFields(before, after) {
     for (const r of after[c]) {
       const o = old.get(r.id);
       if (!o || o === r) continue;
-      const ref = r.serial || r.sku || r.name || r.id;
+      const ref = r.mx || r.serial || r.sku || r.name || r.id;
       for (const k of Object.keys(NAME)) {
         const a = o[k];
         const b = r[k];

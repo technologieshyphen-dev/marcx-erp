@@ -527,7 +527,7 @@ test('API: bill numbers go on from the sheet by themselves, once; every entry ca
   assert.ok(Math.abs(Date.parse(e.enteredAt) - Date.now()) < 60_000);
 });
 
-test('API: staff see their own work only; selling is ticked by the owner for one login', async () => {
+test('API: staff see their own work only and make no sales, whatever is ticked', async () => {
   let s = await data(tok.asha);
   const me = s.users.find((u) => u.id === 'Asha').staffId;
   assert.deepEqual(s.users.map((u) => u.id), ['Asha']);
@@ -539,20 +539,17 @@ test('API: staff see their own work only; selling is ticked by the owner for one
   assert.ok(s.contacts.every((k) => !('opening' in k) && !('openingLines' in k)));
   assert.ok(!('months' in s.mine), 'no report about profit');
   assert.ok(!JSON.stringify(s).includes('Outside Person'));
-  // a sale: only when the owner has ticked it, and only in her own name
+  // a sale: never, not even with a tick from before
   const all = await data();
   const unit = all.units.find((u) => u.status === 'in_stock');
-  const sale = (staff) => (x) => A.createSale(x, { date: TODAY, tax: 'bos', staff, buyer: { name: 'Walk in', phone: '9847055555', type: 'customer' }, lines: [{ unit: unit.id, price: 99000 }] }, 'Asha');
-  const no = await api.call('POST', '/sync', { v: DATA_VERSION, ops: [{ op: 'create', collection: 'sales', id: 'MRC-500', record: { id: 'MRC-500', date: TODAY, tax: 'bos', staff: me, contact: s.contacts[0].id, lines: [{ unit: unit.id, price: 99000 }], status: 'confirmed' } }] }, tok.asha);
+  const sale = () => api.call('POST', '/sync', { v: DATA_VERSION, ops: [{ op: 'create', collection: 'sales', id: 'MRC-500', record: { id: 'MRC-500', date: TODAY, tax: 'bos', staff: me, contact: s.contacts[0].id, lines: [{ unit: unit.id, price: 99000 }], status: 'confirmed' } }] }, tok.asha);
+  const no = await sale();
   assert.equal(no.status, 403, JSON.stringify(no.body));
   await api.seedUsers([{ id: 'Asha', record: { adds: ['purchases', 'sales'] } }]);
-  assert.equal((await send(tok.asha, await data(tok.asha), sale('S1'))).status, 403);
-  s = await save(tok.asha, sale(me));
-  assert.equal(s.sales.length, 1);
-  assert.equal(s.sales[0].id, 'MRC-387');
-  assert.deepEqual(s.contacts.filter((k) => k.phone === '9847055555').length, 1, 'her own customer');
+  assert.equal((await sale()).status, 403);
+  s = await data(tok.asha);
+  assert.deepEqual([s.sales.length, (s.proformas || []).length, s.receipts.length], [0, 0, 0]);
   await api.seedUsers([{ id: 'Asha', record: { adds: ['purchases'] } }]);
-  assert.equal((await data(tok.asha)).sales.length, 0);
 });
 
 test('API: “Bought by” is the signed-in person; a login without the permission cannot add', async () => {

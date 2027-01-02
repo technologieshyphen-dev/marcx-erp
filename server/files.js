@@ -1,7 +1,7 @@
 // Files people attach: seller bills, KYC photos, payment screenshots, expense bills.
 // Every upload names what it belongs to; the server decides the Drive folder and checks the login.
 import crypto from 'node:crypto';
-import { canAdd, isAdmin } from '../src/lib/access.js';
+import { canAdd, isAdmin, isPartner } from '../src/lib/access.js';
 import { DOC_TYPES, MAX_DOCS_PER_PURCHASE, docHome, docLabel, docParty } from '../src/lib/actions.js';
 import { TODAY } from '../src/lib/format.js';
 import { AADHAAR_TYPES, canOpenKyc, isKycType } from '../src/lib/kyc.js';
@@ -24,7 +24,7 @@ function place(state, user, { target = {}, type, typeName, mime, name, masked })
   const ext = EXT[mime];
   if (!ext) throw httpError(400, 'Only photos (JPG / PNG / WebP) or PDF');
   if (target.kind === 'expense') {
-    if (!['owner', 'admin', 'accountant', 'ops'].includes(user.role)) throw httpError(403, 'Your role cannot add expense bills');
+    if (!['owner', 'admin', 'accountant', 'ops'].includes(user.role) && !(isPartner(user) && canAdd(user, 'expenses'))) throw httpError(403, 'Your role cannot add expense bills');
     const date = target.date || TODAY;
     return { folder: expenseFolder(state, date), name: `${date} expense bill ${rand()}.${ext}` };
   }
@@ -34,10 +34,11 @@ function place(state, user, { target = {}, type, typeName, mime, name, masked })
     return { folder: staffFolder(st?.name || 'New staff', target.staff || 'new'), name: `Photo ${clean(st?.name || '')} ${TODAY} ${rand()}.${ext}` };
   }
   if (target.kind === 'receipt') {
-    if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role) && !canAdd(user, 'sales')) throw httpError(403, 'Your role cannot add payment screenshots');
+    if (!['owner', 'admin', 'accountant', 'ops', 'billing'].includes(user.role) && !canAdd(user, 'receipts')) throw httpError(403, 'Your role cannot add payment screenshots');
     const date = target.date || TODAY;
     return { folder: receiptsInbox(state, date), name: `${date} payment screenshot ${rand()}.${ext}` };
   }
+  if (isPartner(user)) throw httpError(403, 'Your login is view only');
   if (!DOC_TYPES[type]) throw httpError(400, 'Choose “What is this?” for the file');
   const party = docParty(state, target);
   if (isKycType(type)) {
@@ -132,11 +133,12 @@ export async function openFile(r, user, id, { download = false } = {}) {
     what = doc.mime;
   } else {
     const money = isAdmin(user) || ['accountant', 'ops'].includes(user.role);
+    const looks = isPartner(user); // bills of expenses, never a photo of a person
     const receipt = (state.receipts || []).find((x) => x.shot?.id === id);
     const staff = (state.staff || []).find((x) => x.photo?.id === id);
     const expense = (state.expenses || []).find((x) => x.bill?.id === id);
     if (receipt && canSeeBill(state, user, 'receipts', receipt.id)) what = receipt.shot.mime;
-    else if (expense && money) what = expense.bill.mime;
+    else if (expense && (money || looks)) what = expense.bill.mime;
     else if (staff && (money || user.staffId === staff.id)) what = staff.photo.mime;
     else throw httpError(404, 'Not found');
   }

@@ -2,8 +2,7 @@
 import { IndianRupeeIcon, WalletIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Badge, Card, DataTable, Empty, PageHeader, PeriodFilter, Stat, Tabs, periodMatch } from '../components/ui.jsx';
-import { canAdd } from '../lib/access.js';
-import { fmtDate, inr } from '../lib/format.js';
+import { fmtDate, inr, byNo } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { useOpenRef } from '../lib/openref.js';
 import { useStore } from '../store.jsx';
@@ -23,11 +22,11 @@ export function myMoney(S, c) {
     ...(S.salPay || []).filter((x) => x.status !== 'cancelled').map((x) => ({ id: x.id, date: x.date, kind: 'salary', who: 'Salary', ref: c.pName(x.period), amount: x.amount, how: c.acctOf(x) })),
     ...(S.advances || []).filter((x) => x.status !== 'cancelled').map((x) => ({ id: x.id, date: x.date, kind: 'advance', who: 'Advance', ref: x.note || '', amount: x.amount, how: c.acctOf(x) })),
   ];
-  return [...pay, ...own].sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+  return [...pay, ...own].sort((a, b) => b.date.localeCompare(a.date) || byNo(b.id, a.id));
 }
 
 export function MyMoneyPage() {
-  const { S, c, user, month } = useStore();
+  const { S, c, month } = useStore();
   const openRef = useOpenRef();
   const [tab, setTab] = useFilterParam('all');
   const [period, setPeriod] = useState('all');
@@ -38,16 +37,16 @@ export function MyMoneyPage() {
   return (
     <>
       <PageHeader title="My transactions" ml="Ente idapaadukal" sub="The money of your own work: your purchases, your advances and your salary" />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Paid to my sellers" value={inr(sum('seller') - sum('back'))} icon={IndianRupeeIcon} onClick={() => setTab('work')} />
-        <Stat label="Still to pay them" value={inr(due.reduce((a, p) => a + c.pbDue(p), 0))} sub={`${due.length} bill${due.length === 1 ? '' : 's'}`} tone={due.length ? 'warn' : 'ok'} onClick={() => setTab('due')} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+        {/* the sums here are his own salary and advances; of the purchases only how many bills wait, never a total */}
+        <Stat label="Sellers still to pay" value={due.length} sub={due.length === 1 ? 'bill' : 'bills'} icon={IndianRupeeIcon} tone={due.length ? 'warn' : 'ok'} onClick={() => setTab('due')} />
         <Stat label="My advances" value={inr(sum('advance'))} icon={WalletIcon} tone="warn" onClick={() => setTab('pay')} />
         <Stat label="My salary paid" value={inr(sum('salary'))} icon={WalletIcon} tone="ok" onClick={() => setTab('pay')} />
       </div>
       <Card>
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <Tabs value={tab} onChange={setTab} className="flex-1" items={[['all', 'All'], ['work', canAdd(user, 'sales') ? 'Purchases and sales' : 'Purchases'], ['pay', 'Salary and advances'], ['due', 'Still to pay', due.length]]} />
+            <Tabs value={tab} onChange={setTab} className="flex-1" items={[['all', 'All'], ['work', 'Purchases'], ['pay', 'Salary and advances'], ['due', 'Still to pay', due.length]]} />
             {tab !== 'due' && <PeriodFilter value={period} onChange={setPeriod} className="sm:w-60" />}
           </div>
           {tab === 'due' ? (

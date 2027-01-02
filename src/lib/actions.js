@@ -1,16 +1,19 @@
-import { ADD_AREAS, DEFAULT_TEAMS, priceShown } from './access.js';
+import { DEFAULT_TEAMS, STRONG_ROLES, addAreasFor, priceShown } from './access.js';
 import { CAPITAL_KINDS, GROUPS } from './capital.js';
+import { NO_GSTIN } from './company.js';
 import { INCOME_CATS } from './constants.js';
 import { categoryOf } from './catalog.js';
-import { brandList, findBySku, findItem, skuProblem, suggestSku, modelName } from './sku.js';
+import { CODE, brandList, findBySku, findItem, skuProblem, suggestSku, modelName } from './sku.js';
 import { createEngine } from './engine.js';
-import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, inr, nextDocNo, stateFromGstin } from './format.js';
+import { GSTIN_RE, LOGIN_PHONE_RE, MOBILE_RE, TODAY, addDays, inr, nextDocNo, stateFromGstin, byNo } from './format.js';
 import { holdProblem, pfState } from './holds.js';
 import { AADHAAR_TYPES, PAN_RE, isKycType, kycLevel, normalizeId } from './kyc.js';
 import { accountForMode, payVia } from './money.js';
 import { INVESTOR_CATS, PAID_TO_INVESTOR } from './mails.js';
 import { offList, pricesFor, rangeText } from './prices.js';
 import { DEFAULT_PERIOD_RULES, periodOf, validPeriodRules, validatePeriodRule } from './periods.js';
+import { EXTRA, payOrder } from './dues.js';
+import { stampItems } from './names.js';
 import { buyName, buySeries, saleSeries, takeBuyNo, takeSaleNo } from './series.js';
 const assert = (e, t) => {
   if (!e) {
@@ -110,7 +113,7 @@ export function addItem(e, t) {
   let same = was && sku.toLowerCase() === String(was.sku || '').toLowerCase();
   if (same) sku = was.sku;
   else {
-    let s = suggestSku(t, own);
+    let s = suggestSku(t, own, e.items);
     assert(sku || !s.need, `${String(t.brand).trim()} ${String(t.model).trim()}: write ${s.need} in the model, then the SKU is made by itself`);
     sku = (sku || s.sku).toUpperCase();
     let bad = skuProblem(sku, t, own);
@@ -137,6 +140,7 @@ export function addItem(e, t) {
   if (was) {
     if (!same) {
       a.codes = [...new Set([...(was.codes || []), was.sku])].filter((x) => x && x.toLowerCase() !== sku.toLowerCase());
+      a.codesTill = addDays(TODAY, 90);
       for (let u of e.units || []) if (u.item === was.id) Object.assign(u, { sku, cat: i.key });
       for (let p of e.priceList || []) if (p.item === was.id) p.sku = sku;
     }
@@ -150,12 +154,12 @@ export function addItem(e, t) {
   });
   return o;
 }
-/** The three letters of a brand, used for new SKUs. SKUs that are there already do not change. */
+/** The code of a brand, used for new SKUs. SKUs that are there already do not change. */
 export function setBrandCode(e, t, n) {
   let brand = String(t || '').trim();
   let code = String(n || '').trim().toUpperCase();
   assert(brand, 'Brand is required');
-  assert(/^[A-Z0-9]{3}$/.test(code), 'The code of a brand has 3 letters');
+  assert(CODE.test(code), 'The code of a brand has 2 to 5 letters');
   let twin = brandList(e.settings.brandCodes, e.items || []).find((x) => x.code === code && x.brand.toLowerCase() !== brand.toLowerCase());
   assert(!twin, `${code} is the code of ${twin?.brand}`);
   e.settings.brandCodes = {
@@ -188,7 +192,7 @@ export function kycNeed(e, contactId, total, newFiles = []) {
   let above = +e.settings.kycAbove || 0;
   return { need: total > above && level !== 'files', level, above };
 }
-/** Temporary number of a unit whose serial cannot be read: TMP-26-0001. */
+/** Inside code of a unit whose serial cannot be read: TMP-26-0001. People see “No serial yet · MX-450” (names.js). */
 export function nextTempId(e, date) {
   let r = `TMP-${String(date || TODAY).slice(2, 4)}`;
   e.n[r] ||= e.n[r.replace('TMP', 'MX')] || 0; // the count goes on from the old name
@@ -334,6 +338,7 @@ export function createPurchase(e, t, n) {
         }
       : {}),
   });
+  stampItems(e, byId(e.purchases, s));
   if (o > 0) {
     e.pay.push({
       id: nextDocNo(e, 'PM', t.date),
@@ -505,7 +510,7 @@ export function createSale(e, t, n) {
   assert(t.date, 'Sale date is required');
   assert(t.lines?.length, 'Pick at least one unit from stock');
   assert(['margin', 'full', 'bos'].includes(t.tax), 'Choose GST bill or Normal bill');
-  assert(t.tax === 'bos' || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
+  assert(t.tax === 'bos' || e.settings.gstin, NO_GSTIN);
   let r = upsertContact(e, t.buyer, t.buyer.type || 'dealer');
   checkSaleLines(e, t.lines, t.pf);
   checkListPrice(e, t, saleLines(t), n);
@@ -656,7 +661,7 @@ export function createNote(e, t) {
       );
     }
   }
-  let o = nextDocNo(e, t.kind === 'credit' ? 'CN' : 'DN', t.date || TODAY);
+  let o = nextDocNo(e, t.discount ? 'D' : t.kind === 'credit' ? 'CN' : 'DN', t.date || TODAY);
   (e.notes ||= []).push({
     id: o,
     kind: t.kind,
@@ -679,9 +684,10 @@ export function createNote(e, t) {
 const later = (a, b) => (b && b > a ? b : a);
 /**
  * The dealer pays less and the bill is closed with it: a credit note for the rest. The item stays sold and no money moves;
- * the profit of the bill and its GST are worked out again. `rcpt`: the receipt it was given with, `by`: who allowed it.
+ * the profit of the bill and its GST are worked out again. `item`: the unit it is given on, its own profit goes down.
+ * `rcpt`: the receipt it was given with, `by`: who allowed it.
  */
-export function giveDiscount(e, { invoice, amount, reason, date, rcpt = '', by = '', approvedBy = '' }) {
+export function giveDiscount(e, { invoice, item = '', amount, reason, date, rcpt = '', by = '', approvedBy = '' }) {
   let s = byId(e.sales, invoice);
   assert(s && s.status !== 'cancelled', 'Bill not found');
   assert(!rcpt || e.receipts?.some((r) => r.id === rcpt && r.status !== 'cancelled'), `${rcpt}, the payment it was given with, is not in the book any more`);
@@ -691,14 +697,20 @@ export function giveDiscount(e, { invoice, amount, reason, date, rcpt = '', by =
   assert(String(reason || '').trim().length >= 4, 'Write why the bill is closed with less');
   assert(cut <= eng.saleDue(s) + 0.5, `Only ${inr(eng.saleDue(s))} is still due on ${eng.billNo(s.id)}`);
   assert(eng.saleNet(s) - cut > 0.5, 'The whole bill cannot be a discount. Did the item come back? Then make a sales return');
-  let id = createNote(e, { kind: 'credit', invoice: s.id, amount: cut, reason, date: later(date || TODAY, s.date), purpose: 'price' });
-  Object.assign(byId(e.notes, id), { discount: true, by: approvedBy || by, ...(rcpt ? { rcpt } : {}) });
+  // a bill with one item: the discount is always on that one
+  let open = eng.saleItems(s).filter((x) => x.unit !== EXTRA);
+  let on = item || (open.length === 1 ? open[0].unit : '');
+  let line = open.find((x) => x.unit === on);
+  assert(!item || line, 'That item is not on this bill');
+  assert(!line || open.length === 1 || cut <= line.due + 0.5, `Only ${inr(line?.due || 0)} is still due on ${line && eng.mx(line.unit)}`);
+  let id = createNote(e, { kind: 'credit', discount: true, invoice: s.id, amount: cut, reason, date: later(date || TODAY, s.date), purpose: 'price' });
+  Object.assign(byId(e.notes, id), { discount: true, ...(on ? { item: on } : {}), by: approvedBy || by, ...(rcpt ? { rcpt } : {}) });
   return id;
 }
 /** What a note is called in lists. On the printed paper a discount is a credit note. */
 export const noteWord = (n) => (n.units?.length ? 'Sales return' : n.kind !== 'credit' ? 'Debit note' : n.discount ? 'Discount' : 'Credit note');
 /** Every price reduction without goods coming back, the newest first. → report "Discounts given" */
-export const discountsGiven = (e) => (e.notes || []).filter((n) => n.kind === 'credit' && !n.units?.length && n.status !== 'cancelled').sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+export const discountsGiven = (e) => (e.notes || []).filter((n) => n.kind === 'credit' && !n.units?.length && n.status !== 'cancelled').sort((a, b) => b.date.localeCompare(a.date) || byNo(b.id, a.id));
 export function setLineHold(e, t, n, r, i = '') {
   let a = byId(e.sales, t)?.lines.find((e) => e.unit === n);
   assert(a, 'Line not found');
@@ -727,46 +739,76 @@ const RECEIPT_FIELDS = (t) => ({
   ...remarkOf({ ...t, remarkPrint: t.remarkPrint === true }),
   ...(t.shot?.id ? { shot: { id: t.shot.id, name: t.shot.name || '', mime: t.shot.mime || '' } } : {}),
 });
-/** Splits a receipt over what is due: oldest first, chosen invoices, or chosen units (serials). */
+/**
+ * Splits a receipt over what is due: oldest first, chosen bills and items, or chosen units (serials).
+ * manual: { "MX-451": 500 } a bill · { "MX-451#<unit>": 500 } one item of it · { "OPEN:<contact>#<line>": 500 } the old balance
+ * → rows [{ doc, amount, items: { <unit>: amount } }]: every item of a bill keeps what it got
+ */
 export function allocateReceipt(e, t) {
   let eng = createEngine(e);
   let due = eng
     .sales()
     .filter((s) => s.contact === t.contact && eng.saleDue(s) > 0)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    .sort((a, b) => a.date.localeCompare(b.date) || byNo(a.id, b.id));
   let left = +t.amount || 0;
   let rows = [];
   let old = eng.openDue(t.contact);
+  /** Money for a bill goes over its items in order; `got` is what was given to some of them by hand. */
+  let over = (s, amount, got = {}, only = null) => {
+    let out = { ...got };
+    let rest = r2(amount - Object.values(got).reduce((a, v) => a + v, 0));
+    for (let x of payOrder(eng.saleItems(s))) {
+      if (only && !only.includes(x.unit)) continue;
+      let take = r2(Math.min(rest, x.due - (out[x.unit] || 0)));
+      if (take <= 0) continue;
+      out[x.unit] = r2((out[x.unit] || 0) + take);
+      rest = r2(rest - take);
+    }
+    return Object.keys(out).length ? { items: out } : {};
+  };
   if (t.alloc === 'manual') {
-    Object.entries(t.manual || {}).forEach(([doc, v]) => {
+    let bills = new Map();
+    Object.entries(t.manual || {}).forEach(([key, v]) => {
       let amount = Number(v);
       if (!amount) return;
-      if (doc.split('#')[0] === openDoc(t.contact)) {
+      let [doc, part = ''] = key.split('#');
+      left -= amount;
+      if (doc === openDoc(t.contact)) {
         // one line of the old balance ("Sony Bravia, mrc-354") or the old balance as a whole
-        let line = doc.split('#')[1] || '';
-        let open = line ? eng.openLinesOf(t.contact).find((x) => x.line === line)?.due || 0 : old;
+        let open = part ? eng.openLinesOf(t.contact).find((x) => x.line === part)?.due || 0 : old;
         assert(amount <= open + 0.5, 'Old balance: more than the amount due');
-        rows.push({ doc: openDoc(t.contact), ...(line ? { line } : {}), amount });
-        left -= amount;
+        rows.push({ doc: openDoc(t.contact), ...(part ? { line: part } : {}), amount });
         return;
       }
       let s = due.find((x) => x.id === doc);
       assert(s, `${eng.billNo(doc)} is paid already. Correct the receipt it was paid with first`);
-      assert(amount <= eng.saleDue(s) + 0.5, `${doc}: more than the amount due`);
-      rows.push({ doc, amount });
-      left -= amount;
+      let b = bills.get(doc);
+      if (!b) rows.push((b = { doc, amount: 0, got: {}, s }));
+      bills.set(doc, b);
+      b.amount = r2(b.amount + amount);
+      if (!part) return;
+      let item = eng.saleItems(s).find((x) => x.unit === part);
+      assert(item, `That item is not on ${eng.billNo(doc)}`);
+      assert(amount <= item.due + 0.5, `${item.name}: more than the amount due`);
+      b.got[part] = r2((b.got[part] || 0) + amount);
+    });
+    bills.forEach((b) => {
+      assert(b.amount <= eng.saleDue(b.s) + 0.5, `${eng.billNo(b.doc)}: more than the amount due`);
+      Object.assign(b, over(b.s, b.amount, b.got));
+      delete b.got;
+      delete b.s;
     });
     assert(left >= -0.5, 'Allocated more than the amount received');
   } else if (t.alloc === 'units') {
-    assert(t.units?.length, 'Tick the units this payment is for');
+    assert(t.units?.length, 'Tick the items this payment is for');
     due.forEach((s) => {
-      let lines = s.lines.filter((l) => t.units.includes(l.unit) && !eng.isReturned(s, l));
-      if (!lines.length || left <= 0.5) return;
-      let amount = r2(Math.min(left, eng.saleDue(s), lines.reduce((a, l) => a + l.price, 0)));
-      rows.push({ doc: s.id, amount, units: lines.map((l) => l.unit) });
+      let mine = eng.saleItems(s).filter((x) => t.units.includes(x.unit) && x.due > 0.5);
+      if (!mine.length || left <= 0.5) return;
+      let amount = r2(Math.min(left, mine.reduce((a, x) => a + x.due, 0)));
+      rows.push({ doc: s.id, amount, units: mine.map((x) => x.unit), ...over(s, amount, {}, mine.map((x) => x.unit)) });
       left -= amount;
     });
-    assert(rows.length, 'Nothing is due on these units');
+    assert(rows.length, 'Nothing is due on these items');
   } else {
     if (old > 0 && left > 0) {
       rows.push({ doc: openDoc(t.contact), amount: r2(Math.min(left, old)) });
@@ -776,7 +818,7 @@ export function allocateReceipt(e, t) {
       if (left <= 0) return;
       let amount = Math.min(left, Math.max(0, eng.saleDue(s) - eng.holdOf(s)));
       if (amount > 0) {
-        rows.push({ doc: s.id, amount });
+        rows.push({ doc: s.id, amount, ...over(s, amount) });
         left -= amount;
       }
     });
@@ -788,7 +830,7 @@ function postReceipt(e, id, t, payers, round = 0) {
   let mark = round ? `-E${round}` : '';
   let base = { rcpt: id, kind: 'in', contact: t.contact, date: t.date, mode: t.mode, acct: t.acct || '', payers };
   let ref = String(t.utr || t.ref || '').trim();
-  rows.forEach((n, i) => e.pay.push({ ...base, id: id + mark + (i ? `-${i + 1}` : ''), doc: n.doc, amount: n.amount, ref, ...(t.utr ? { utr: String(t.utr).trim() } : {}), ...(n.units ? { units: n.units } : {}), ...(n.line ? { line: n.line } : {}) }));
+  rows.forEach((n, i) => e.pay.push({ ...base, id: id + mark + (i ? `-${i + 1}` : ''), doc: n.doc, amount: n.amount, ref, ...(t.utr ? { utr: String(t.utr).trim() } : {}), ...(n.units ? { units: n.units } : {}), ...(n.items ? { items: n.items } : {}), ...(n.line ? { line: n.line } : {}) }));
   if (advance) e.pay.push({ ...base, id: `${id}${mark}-ADV`, doc: '', amount: advance, ref: ref ? `${ref} · advance` : 'Advance (not allocated)', ...(t.utr ? { utr: String(t.utr).trim() } : {}) });
 }
 export function recordDealerReceipt(e, t) {
@@ -839,7 +881,7 @@ export function editReceipt(e, t) {
   if (alloc === 'manual' && !t.manual) alloc = 'fifo';
   // The discount that was given with it: kept when it is still the same, else taken back and given again.
   let cut = (e.notes || []).find((n) => n.rcpt === r.id && n.status !== 'cancelled');
-  let sameCut = cut && t.close && t.close.invoice === cut.invoice && Math.abs(+t.close.amount - cut.amount) < 0.01;
+  let sameCut = cut && t.close && t.close.invoice === cut.invoice && (!t.close.item || t.close.item === (cut.item || '')) && Math.abs(+t.close.amount - cut.amount) < 0.01;
   let newCut = t.close && !sameCut;
   if (cut && 'close' in t && !sameCut) Object.assign(cut, { status: 'cancelled', cancelReason: `Receipt corrected: ${String(t.reason).trim()}` });
   if (sameCut) Object.assign(cut, { reason: String(t.close.reason || cut.reason).trim(), date: later(date, byId(e.sales, cut.invoice)?.date) });
@@ -896,6 +938,7 @@ export function addExpense(e, t) {
     amount: +t.amount,
     exclude: !!t.exclude,
     remarks: (t.remarks || '').trim(),
+    ...(person && t.noMail ? { noMail: true } : {}),
     periodOverride: checkPeriodOverride(e, t.periodOverride),
     spentBy: t.spentBy || '',
     bill: t.bill || null,
@@ -1280,6 +1323,14 @@ export function saveSettings(e, t) {
     let state = t.state || e.settings.state;
     assert(!st || !state || st === state, `This GSTIN is from ${st}, but the company state is ${state}`);
   }
+  // what is printed on every paper
+  assert(!('company' in t) || String(t.company).trim(), 'The company name is needed');
+  assert(!t.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(t.email).trim()), 'The e-mail address of the company looks wrong');
+  for (const v of String(t.phone || '').split(',').map((x) => x.trim()).filter(Boolean)) assert(/^\+?[\d\s-]{10,17}$/.test(v), `Phone ${v}: 10 digits, or + and the country code`);
+  assert(!t.bankIfsc || /^[A-Z]{4}0[A-Z0-9]{6}$/i.test(String(t.bankIfsc).trim()), 'The IFSC code has 11 characters, like SBIN0001234');
+  assert(!t.bankAccount || /^\d{9,18}$/.test(String(t.bankAccount).replace(/\s/g, '')), 'The bank account number has 9 to 18 digits');
+  assert(!t.upi || /^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(String(t.upi).trim()), 'The UPI ID looks like name@bank');
+  for (const k of ['logo', 'seal']) assert(!t[k] || (/^data:image\/(png|jpeg);base64,/.test(t[k]) && t[k].length < 140_000), 'The picture is too big. Choose a smaller one');
   let n = ['minCash', 'stockDays', 'pendDays', 'recvDays', 'shipDays', 'sellerDays', 'paidLeave', 'retypeAbove', 'expenseLimit', 'billRequiredAbove', 'minProfit', 'kycAbove', 'ewayAbove'];
   if (Array.isArray(t.locations)) {
     t.locations = [...new Set(t.locations.map((x) => String(x).trim()).filter(Boolean))];
@@ -1289,6 +1340,8 @@ export function saveSettings(e, t) {
   let r = {
     ...t,
     ...('gstin' in t ? { gstin: String(t.gstin || '').toUpperCase() } : {}),
+    ...('bankIfsc' in t ? { bankIfsc: String(t.bankIfsc || '').trim().toUpperCase() } : {}),
+    ...('bankAccount' in t ? { bankAccount: String(t.bankAccount || '').replace(/\s/g, '') } : {}),
   };
   delete r.periodRules;
   n.forEach((e) => {
@@ -1352,8 +1405,8 @@ export function saveUser(e, t, n, r) {
   if (t.role === 'staff') {
     assert(t.team, 'Choose the team');
   }
-  if (e.settings.twoStep && ['owner', 'admin', 'accountant'].includes(t.role)) {
-    assert(String(t.email || '').trim(), 'Owners and accountants need an e-mail — their sign-in code is sent there');
+  if (e.settings.twoStep && STRONG_ROLES.includes(t.role)) {
+    assert(String(t.email || '').trim(), 'Owner, Admin, Partner and CA need an e-mail. Their sign-in code for a new phone is sent there');
   }
   if (t.role === 'staff') {
     assert(t.staffId, 'Link this login to a staff member (for own purchases & payslip)');
@@ -1376,7 +1429,7 @@ export function saveUser(e, t, n, r) {
     }
   }
   if (t.role === 'investor') {
-    assert(t.investorId, 'Link this login to a partner or investor (for their own account)');
+    assert(t.investorId, 'Choose the investor this login belongs to');
   }
   let a = {
     name: t.name.trim(),
@@ -1386,12 +1439,12 @@ export function saveUser(e, t, n, r) {
     role: t.role,
     // "Bought by" and "Sold by" come from here, also for the office, the CA and the partners
     staffId: ['staff', 'ops', 'accountant', 'billing', 'admin', 'owner'].includes(t.role) ? t.staffId || '' : '',
-    ...(Array.isArray(t.adds) && !['owner', 'admin', 'investor'].includes(t.role) ? { adds: t.adds.filter((a) => ADD_AREAS.some(([id]) => id === a)) } : {}),
+    ...(Array.isArray(t.adds) && !['owner', 'admin', 'investor'].includes(t.role) ? { adds: t.adds.filter((a) => addAreasFor(t.role).some(([id]) => id === a)) } : {}),
     investorId: t.role === 'investor' ? t.investorId : '',
     team: ['staff', 'ops', 'admin', 'owner'].includes(t.role) ? t.team || '' : '',
     active: t.active !== false,
     // which selling price a login sees is decided by the owner, for each login; admins see both
-    ...(['owner', 'admin', 'investor'].includes(t.role) ? {} : { priceShown: priceShown(actor?.role === 'owner' || !actor ? { ...t, id: '' } : byId(e.users, t.id) || { role: t.role }) }),
+    ...(['owner', 'admin', 'partner', 'investor'].includes(t.role) ? {} : { priceShown: priceShown(actor?.role === 'owner' || !actor ? { ...t, id: '' } : byId(e.users, t.id) || { role: t.role }) }),
   };
   if (t.id) {
     let i = byId(e.users, t.id);
@@ -1528,7 +1581,9 @@ export function createSalesReturn(e, t) {
   });
   reasonOk(t.reason);
   let date = t.date || TODAY;
-  let amount = s.lines.filter((l) => lines.some((x) => x.unit === l.unit)).reduce((a, l) => a + l.price, 0);
+  // a discount he got on this item was never paid, so it does not go back to him
+  let cut = (e.notes || []).filter((n) => n.invoice === s.id && n.item && n.status !== 'cancelled' && lines.some((x) => x.unit === n.item)).reduce((a, n) => a + n.amount, 0);
+  let amount = s.lines.filter((l) => lines.some((x) => x.unit === l.unit)).reduce((a, l) => a + l.price, 0) - cut;
   amount = Math.min(amount, eng.saleNet(s));
   let id = nextDocNo(e, 'SR', date);
   (e.notes ||= []).push({
@@ -1702,7 +1757,7 @@ export function reissueSale(e, t) {
     !(e.notes || []).some((n) => n.invoice === s.id && n.status !== 'cancelled'),
     'Void the credit/debit notes and returns on this invoice first'
   );
-  assert(toBos || e.settings.gstin, 'Enter the company GSTIN in Settings before the first GST bill');
+  assert(toBos || e.settings.gstin, NO_GSTIN);
   let nid = newSaleNo(e, t.tax, s.date);
   let copy = structuredClone(s);
   e.sales.push({ ...copy, id: nid, tax: t.tax, replaces: s.id, notes: `${copy.notes ? `${copy.notes} · ` : ''}Re-issued from ${s.id}` });
@@ -1887,7 +1942,7 @@ export function savePerson(e, t) {
   assert(!email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), 'E-mail address looks wrong');
   assert(!t.of || (t.kind !== 'partner' && byId(e.investors, t.of)?.kind === 'partner'), 'Choose the partner this account belongs to');
   assert(!t.group || GROUPS[t.group], 'Choose the group');
-  let rec = { name: t.name.trim(), phone: String(t.phone || '').trim(), kind: t.kind, note: String(t.note || '').trim(), email, ...(t.kind !== 'partner' && (t.group || t.of) ? { group: t.of ? 'partner' : t.group, of: t.of || '' } : {}) };
+  let rec = { name: t.name.trim(), phone: String(t.phone || '').trim(), kind: t.kind, note: String(t.note || '').trim(), email, ...(t.mailOff || (t.id && byId(e.investors, t.id)?.mailOff) ? { mailOff: !!t.mailOff } : {}), ...(t.kind !== 'partner' && (t.group || t.of) ? { group: t.of ? 'partner' : t.group, of: t.of || '' } : {}) };
   if (t.id) {
     let p = byId(e.investors, t.id);
     assert(p, 'Not found');
@@ -1955,9 +2010,35 @@ export function addCapitalEntry(e, t) {
     ...(t.share ? { share: t.share } : {}),
     ...(t.forMonth ? { forMonth: t.forMonth } : {}),
     ...(t.fromExpense ? { fromExpense: t.fromExpense } : {}),
+    ...(t.noMail ? { noMail: true } : {}), // "Do not send this time"
     status: 'ok',
   });
   return id;
+}
+
+/** Correct the amount, the date, how it was paid or the remark of an entry. The number and the person stay; the old values are in the log. */
+export function editCapital(e, t) {
+  let x = byId(e.capital, t.id);
+  assert(x && x.status !== 'cancelled', 'Entry not found or already void');
+  assert(!x.closing && !x.share && !x.forMonth, 'This is the profit of a closed period. Open that period again instead');
+  assert(!x.opening, 'This belongs to the opening position. It is changed in Sheet & opening');
+  assert(!x.pair, 'This was moved between two accounts. Cancel it and move it again');
+  assert(CAPITAL_KINDS[x.kind]?.cash, 'This entry cannot be changed');
+  let amount = +t.amount;
+  assert(amount > 0, 'Enter the amount');
+  assert(t.date && t.date <= TODAY, 'Choose the date (not in the future)');
+  reasonOk(t.reason);
+  let via = payVia(e, { acct: t.acct, mode: t.mode || x.mode });
+  let remark = String(t.remark ?? x.remark ?? '').trim();
+  assert(Math.abs(amount - x.amount) > 0.004 || t.date !== x.date || via.acct !== x.acct || via.mode !== x.mode || remark !== (x.remark || ''), 'Nothing is changed');
+  let p = byId(e.investors, x.who);
+  let eng = createEngine({ ...e, capital: e.capital.filter((y) => y !== x) });
+  if (x.kind === 'withdrawn' && eng.groupOf(p) !== 'partner') assert(amount <= eng.capBalance(p.id) + 0.5, `${p.name}'s balance is only ${Math.round(eng.capBalance(p.id))}`);
+  if (x.kind === 'introduced' && eng.groupOf(p) !== 'partner') assert(eng.capBalance(p.id) + amount > -0.5, `${p.name} has taken out more than this`);
+  Object.assign(x, { amount, date: t.date, ...via, remark, edits: (x.edits || 0) + 1, lastReason: String(t.reason).trim() });
+  if (t.noMail) x.noMail = true;
+  else delete x.noMail;
+  return x.id;
 }
 
 /** Money moved between our own accounts: cash put into the bank, cash taken out, bank to bank. */
@@ -2007,13 +2088,13 @@ export function setShare(e, { who, key, expenses, fixed, pct, pctOf, note }) {
   return shareId(who, key);
 }
 /** "Pay profit" / "Pay commission" on the page of an investor: an expense with the name. The owner types the amount himself. */
-export function payInvestor(e, { who, cat = 'Investor profit', amount, date, acct, mode, remark }) {
+export function payInvestor(e, { who, cat = 'Investor profit', amount, date, acct, mode, remark, noMail }) {
   let p = byId(e.investors, who);
   assert(p, 'Choose the partner or investor');
   assert(INVESTOR_CATS.includes(cat), 'Profit or commission?');
   assert(+amount > 0, 'Type the amount');
   assert(!date || date <= TODAY, 'The payment date is in the future');
-  return addExpense(e, { cat, who, amount: +amount, date: date || TODAY, acct, mode, remarks: remark, byAdmin: true });
+  return addExpense(e, { cat, who, amount: +amount, date: date || TODAY, acct, mode, remarks: remark, noMail, byAdmin: true });
 }
 
 /** Closes one period of an investor: his share is written to his account and stays as it is. */
@@ -2045,23 +2126,23 @@ export function reopenShare(e, { id, reason }) {
   return id;
 }
 /** "Mark paid": the share of a closed period leaves an account and the investor's balance goes down by it. */
-export function payShare(e, { id, amount, date, acct, mode, remark }) {
+export function payShare(e, { id, amount, date, acct, mode, remark, noMail }) {
   let rec = byId(e.shares, id);
   assert(rec?.status === 'closed', 'Close this period first, then pay it');
   let x = createEngine(e).shareOf(rec.who, rec.key);
   let a = +amount || x.toPay;
   assert(x.toPay > 0.5, 'Nothing is open on this share');
   assert(a <= x.toPay + 0.5, `Only ${inr(x.toPay)} is open on this share`);
-  return addCapitalEntry(e, { who: rec.who, kind: 'profit_paid', amount: a, date: date || TODAY, acct, mode, share: id, remark: remark || `Profit share ${rec.key}` });
+  return addCapitalEntry(e, { who: rec.who, kind: 'profit_paid', amount: a, date: date || TODAY, acct, mode, share: id, noMail, remark: remark || `Profit share ${rec.key}` });
 }
 /** "Mark paid" for a partner's share of a closed month. */
-export function payPartner(e, { who, period, amount, date, acct, mode, remark }) {
+export function payPartner(e, { who, period, amount, date, acct, mode, remark, noMail }) {
   assert((e.closings || []).some((c) => c.id === period && c.status === 'closed'), 'Close the month first, then its profit can be paid');
   let r = createEngine(e).monthProfit(period).partners.find((x) => x.p.id === who);
   assert(r && r.toPay > 0.5, 'Nothing is open for this month');
   let a = +amount || r.toPay;
   assert(a <= r.toPay + 0.5, `Only ${inr(r.toPay)} is open for this month`);
-  return addCapitalEntry(e, { who, kind: 'profit_paid', amount: a, date: date || TODAY, acct, mode, forMonth: period, remark: remark || `Profit of ${period}` });
+  return addCapitalEntry(e, { who, kind: 'profit_paid', amount: a, date: date || TODAY, acct, mode, forMonth: period, noMail, remark: remark || `Profit of ${period}` });
 }
 /** From one capital account to another ("Momi card" → "Momi"). No cash moves. */
 export function moveCapital(e, { from, to, amount, date, remark }) {
@@ -2210,7 +2291,7 @@ export const docLabel = (d) => d?.title || docTypeLabel(d);
 /** Only these may ever leave the company (shared with a dealer). Seller ID never. */
 export const SHAREABLE_DOCS = ['bill', 'warranty', 'photo'];
 export const MAX_DOCS_PER_PURCHASE = 15;
-export const BILL_STATUS = { received: 'Bill received', pending: 'Bill pending', none: 'No bill (seller does not have)' };
+export const BILL_STATUS = { received: 'Bill received', pending: 'Seller’s bill not added', none: 'Seller has no bill' };
 
 /** The deal or person a file belongs to: a purchase, a sale, a dealer receipt, or only a customer. */
 export const docHome = (d) => (d.pb ? ['pb', d.pb] : d.sale ? ['sale', d.sale] : d.rcpt ? ['rcpt', d.rcpt] : ['contact', d.contact || '']);

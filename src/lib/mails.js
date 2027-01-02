@@ -32,3 +32,18 @@ export const INVESTOR_MAILS = ['invest', 'withdraw', 'commission', 'profit', 'sh
 /** Expenses that are money for a partner or investor: they lower the profit and never the money he put in. */
 export const INVESTOR_CATS = ['Investor profit', 'Investor commission'];
 export const PAID_TO_INVESTOR = { 'Investor profit': 'profit', 'Investor commission': 'commission', Commission: 'commission' }; // the last one: entries of before
+
+/**
+ * The e-mail a partner or investor gets about his money. kind: see MAIL_TYPES.
+ * → { to } when it goes out, or { why } in words when it does not. An account that belongs to a partner ("Momi card") uses his address.
+ */
+export function investorMail(e, id, kind) {
+  const p = (e.investors || []).find((x) => x.id === id);
+  const owner = p?.of ? e.investors.find((x) => x.id === p.of) : null;
+  const to = p?.email || owner?.email || '';
+  if (!p) return { why: '' };
+  if (!to) return { why: 'No e-mail saved for this investor' };
+  if (p.mailOff || (!p.email && owner?.mailOff)) return { why: `E-mail is switched off for ${p.name}` };
+  if (!mailOn(e.settings, kind)) return { why: 'This e-mail is switched off in Settings → E-mails' };
+  return { to };
+}

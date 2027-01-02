@@ -1,4 +1,5 @@
 // Customer documents: every deal of a customer with its files, from the records that already exist.
+import { byNo } from './format.js';
 import { docHome, docParty } from './actions.js';
 import { isKycType } from './kyc.js';
 
@@ -45,7 +46,7 @@ export function customerIndex(S, c) {
   }
   for (const [id, x] of by) {
     x.free = get('contact', id);
-    x.deals.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    x.deals.sort((a, b) => b.date.localeCompare(a.date) || byNo(b.id, a.id));
   }
   return by;
 }

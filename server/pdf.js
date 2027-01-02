@@ -1,7 +1,8 @@
 // Invoice, delivery challan, receipt, note and statement PDFs made on the server: saved in the month's
 // Drive folder and shared with buyers. Same figures as the screens (createEngine).
 import PDFDocument from 'pdfkit';
-import { amountInWords, companyPhone, finYear, fmtDate, stateCode } from '../src/lib/format.js';
+import { amountInWords, fmtDate, stateCode } from '../src/lib/format.js';
+import { bankLines, companyLines } from '../src/lib/company.js';
 import { QC_ITEMS, docLabel } from '../src/lib/actions.js';
 import { createEngine } from '../src/lib/engine.js';
 import { pfAdvance, pfTotal } from '../src/lib/proforma.js';
@@ -10,8 +11,9 @@ import { isKycType, maskId } from '../src/lib/kyc.js';
 import { partyBook } from '../src/lib/party.js';
 import { periodName } from '../src/lib/periods.js';
 import { BOLD, LOGO, ML_BOLD, ML_REGULAR, REGULAR } from './assets/pdf-assets.js';
-import { buyName, oldBuyNo } from '../src/lib/series.js';
-import { purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
+import { asIs, shownIn } from '../src/lib/names.js';
+import { billName, buyName, isDocNo } from '../src/lib/series.js';
+import { clean, purchaseFolder, receiptFolder, returnFolder, saleFolder } from './layout.js';
 
 const INK = '#141A33';
 const MUTED = '#596180';
@@ -20,10 +22,25 @@ const SOFT = '#F4F6FB';
 const M = 40;
 const W = 595.28 - M * 2;
 const money = (n) => `₹${new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(+n || 0)}`;
-const text = (s) => String(s ?? '').replace(/[^\u0020-\u017f\u20b9\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u2212\u2192\n]/g, '?');
+/** The book the paper is made from. A paper is drawn in one go, so two papers never mix. Old numbers are written as they are called today. */
+let BOOK = {};
+const text = (s) => shownIn(BOOK, String(s ?? '')).replace(/[^\u0020-\u017f\u20b9\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u2212\u2192\n]/g, '?');
 
-function open(title) {
-  const doc = new PDFDocument({ size: 'A4', margin: M, font: REGULAR, info: { Title: title, Producer: 'MARCX ERP' }, bufferPages: true });
+/** A picture kept in the settings (logo, signature): data:image/png;base64,… → bytes, or null. */
+const picture = (v) => (/^data:image\/(png|jpe?g);base64,/.test(v || '') ? Buffer.from(v.slice(v.indexOf(',') + 1), 'base64') : null);
+function draw(doc, pic, x, y, opts) {
+  try {
+    doc.image(pic, x, y, opts);
+    return true;
+  } catch (e) {
+    console.error('[pdf picture]', e.message);
+    return false;
+  }
+}
+
+function open(S, title) {
+  BOOK = S;
+  const doc = new PDFDocument({ size: 'A4', margin: M, font: REGULAR, info: { Title: shownIn(S, title), Producer: 'MARCX ERP' }, bufferPages: true });
   doc.registerFont('r', REGULAR);
   doc.registerFont('b', BOLD);
   doc.registerFont('ml', ML_REGULAR);
@@ -37,18 +54,19 @@ function open(title) {
 
 function header(doc, S, { title, sub, no, date, extra = [] }) {
   const top = M;
-  doc.image(LOGO, M, top, { width: 118 });
   const s = S.settings;
-  let y = top + 38;
+  const own = picture(s.logo);
+  if (!own || !draw(doc, own, M, top, { fit: [150, 44] })) doc.image(LOGO, M, top, { width: 118 });
+  let y = top + (own ? 50 : 38);
   doc.font('b').fontSize(9.5).text(text(s.company), M, y, { width: 290 });
   doc.font('r').fontSize(8.5).fillColor(MUTED);
-  const lines = [s.address, [companyPhone(s) && `Ph ${companyPhone(s)}`, s.email].filter(Boolean).join(' · '), `${s.gstin ? `GSTIN: ${s.gstin} · ` : ''}State: ${s.state} (${stateCode(s.state)})`].filter(Boolean);
+  const lines = companyLines(s);
   doc.text(text(lines.join('\n')), M, doc.y + 1, { width: 290, lineGap: 1 });
   const left = doc.y;
   doc.fillColor(INK).font('b').fontSize(17).text(text(title), 320, top, { width: W + M - 320, align: 'right' });
   if (sub) doc.font('r').fontSize(8.5).fillColor(MUTED).text(text(sub), 320, doc.y, { width: W + M - 320, align: 'right' });
   doc.fillColor(INK).fontSize(9.5).font('r');
-  const meta = [title === 'STATEMENT' ? '' : `No: ${no}`, `Date: ${fmtDate(date)}`, `FY: ${finYear(date)}`, ...extra].filter(Boolean);
+  const meta = [title === 'STATEMENT' ? '' : `No: ${no}`, `Date: ${fmtDate(date)}`, ...extra].filter(Boolean);
   doc.moveDown(0.4);
   meta.forEach((m) => doc.text(text(m), 320, doc.y, { width: W + M - 320, align: 'right' }));
   y = Math.max(left, doc.y) + 10;
@@ -80,11 +98,13 @@ function boxes(doc, list) {
 const partyBox = (label, k) => ({
   label,
   name: k.name,
-  lines: [[k.address, k.place].filter(Boolean).join(', '), `${k.state || ''} (${stateCode(k.state)})`, k.phone && `Mobile: ${k.phone}`, k.gstin && `GSTIN: ${k.gstin}`],
+  lines: [[k.address, k.place].filter(Boolean).join(', '), k.state && `${k.state}${stateCode(k.state) ? ` (${stateCode(k.state)})` : ''}`, k.phone && `Mobile: ${k.phone}`, k.gstin && `GSTIN: ${k.gstin}`],
 });
 
-/** Serial number, or the temporary number while the real one is not known. */
-const sn = (u) => (u?.noSerial ? `${u.serial} (temporary no.)` : u?.serial || '');
+/** Serial number. An item without one has an inside code, which is never printed. */
+const sn = (u) => (u?.noSerial ? 'No serial yet' : u?.serial || '');
+/** One item on a paper: name, MX number, serial, condition. */
+const goods = (c, u, more = []) => [c.uname(u), [c.mx(u), sn(u), ...more].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
 
 /** cols: [{ label, w (share), right }] */
 function table(doc, cols, rows, foot) {
@@ -180,51 +200,62 @@ function footer(doc, S, note) {
   const y = Math.max(doc.y + 18, doc.y);
   const s = S.settings;
   doc.font('r').fontSize(8.8).fillColor(INK);
-  doc.text(text([s.bank && `Bank: ${s.bank}`, s.upi && `UPI: ${s.upi}`].filter(Boolean).join('\n')), M, y, { width: 280 });
-  if (note) doc.fillColor(MUTED).fontSize(8.2).text(text(note), M, doc.y + 6, { width: 280 });
+  // only what is filled in: no empty "Bank:" or "UPI:"
+  const pay = bankLines(s).join('\n');
+  doc.x = M;
+  doc.y = y;
+  if (pay) doc.text(text(pay), M, y, { width: 280, lineGap: 1 });
+  if (note) doc.fillColor(MUTED).fontSize(8.2).text(text(note), M, doc.y + (pay ? 6 : 0), { width: 280 });
   doc.fillColor(INK).font('b').fontSize(8.8).text(text(`For ${s.company}`), 330, y + 6, { width: M + W - 330, align: 'right' });
-  doc.font('r').text('Authorised signatory', 330, y + 48, { width: M + W - 330, align: 'right' });
+  const seal = picture(s.seal);
+  if (seal) draw(doc, seal, M + W - 120, doc.y + 2, { fit: [120, 46], align: 'right' });
+  doc.font('r').fillColor(INK).text('Authorised signatory', 330, y + (seal ? 72 : 48), { width: M + W - 330, align: 'right' });
 }
-
 /** Title and figures of a sale document — shared with the screen (DocsPage) so both always agree. */
 export async function invoicePdf(S, s) {
   const c = createEngine(S);
   const k = c.C(s.contact);
   const inter = c.saleInter(s);
   const normal = s.tax === 'bos';
-  // A bill of December is known by its number in the sheet (MRC-386). A GST bill keeps its own number on top.
+  // A bill of December is known by its number in the sheet (MRC-386). A GST bill of before keeps the number it was issued with.
   const name = c.billNo(s.id);
-  const no = normal ? name : s.id;
-  const { doc, finish } = open(no);
+  const no = normal || name === s.id ? name : asIs(s.id);
+  const { doc, finish } = open(S, no);
   header(doc, S, {
     title: normal ? 'BILL' : 'TAX INVOICE',
     sub: normal ? '' : s.tax === 'margin' ? 'Margin scheme – Rule 32(5)' : 'GST on full price',
     no,
     date: s.date,
-    extra: normal ? (name !== s.id ? [`Book no: ${s.id}`] : []) : [...(name !== s.id ? [`Our no: ${name}`] : []), `Place of supply: ${c.posOf(s)} (${stateCode(c.posOf(s))})`],
+    extra: normal ? [] : [...(name !== s.id ? [`Our no: ${name}`] : []), `Place of supply: ${c.posOf(s)} (${stateCode(c.posOf(s))})`],
   });
   boxes(doc, [
     partyBox('Bill to', k),
     { label: 'Supply', name: normal ? 'Sale of goods' : k.gstin ? 'B2B (registered buyer)' : 'B2C (unregistered buyer)', lines: [!normal && s.tax === 'full' && (inter ? 'Other state → IGST 18%' : 'Same state → CGST 9% + SGST 9%'), s.challan && `Delivery challan: ${s.challan}`, s.eway && s.eway !== 'NA' && `E-way bill: ${s.eway}`, s.status === 'cancelled' && 'CANCELLED'] },
   ]);
-  const item = (u) => `${c.uname(u)}\n${sn(u)} · ${u.cond}`;
+  const item = (u) => goods(c, u, [u.cond]);
   const units = s.lines.map((l) => ({ l, u: c.U(l.unit) || {} }));
   const total = c.saleTotal(s);
   const adv = S.pay.filter((x) => x.doc === s.id && x.pf && x.status !== 'cancelled').reduce((a, x) => a + x.amount, 0);
   const paid = c.docPaid(s.id);
+  // a discount or a return after the bill: without it the balance would not add up
+  const change = c.saleNet(s) - total;
+  const after = Math.abs(change) > 0.5 ? [[change < 0 ? 'Less: discount, returns' : 'Added later', money(Math.abs(change))]] : [];
   const got = [...(adv > 0 ? [['Advance received', money(adv)]] : []), ...(paid - adv > 0.5 || !adv ? [['Received', money(paid - adv)]] : [])];
   if (s.tax === 'full') {
     const base = (l) => l.base ?? l.price / 1.18;
-    table(doc, [{ label: '#', w: 4 }, { label: 'Description / serial', w: 40 }, { label: 'HSN', w: 10 }, { label: 'Taxable value', w: 16, right: true }, { label: 'GST 18%', w: 14, right: true }, { label: 'Amount', w: 16, right: true }],
-      units.map(({ l, u }, i) => [i + 1, item(u), u.hsn, money(base(l)), money(l.price - base(l)), money(l.price)]),
-      ['', 'Total', '', money(units.reduce((a, x) => a + base(x.l), 0)), money(units.reduce((a, x) => a + x.l.price - base(x.l), 0)), money(total)]);
+    const gst = (x) => x.l.price - base(x.l);
+    const sum = (f) => units.reduce((t, x) => t + f(x), 0);
+    const half = (v) => money(Math.round((v / 2) * 100) / 100);
+    table(doc, [{ label: '#', w: 4 }, { label: 'Item', w: 34 }, { label: 'HSN', w: 8 }, { label: 'Taxable value', w: 15, right: true }, ...(inter ? [{ label: 'IGST 18%', w: 14, right: true }] : [{ label: 'CGST 9%', w: 13, right: true }, { label: 'SGST 9%', w: 13, right: true }]), { label: 'Amount', w: 16, right: true }],
+      units.map((x, i) => [i + 1, item(x.u), x.u.hsn, money(base(x.l)), ...(inter ? [money(gst(x))] : [half(gst(x)), half(gst(x))]), money(x.l.price)]),
+      ['', 'Total', '', money(sum((x) => base(x.l))), ...(inter ? [money(sum(gst))] : [half(sum(gst)), half(sum(gst))]), money(total)]);
     const tax = units.reduce((a, x) => a + x.l.price - base(x.l), 0);
-    totals(doc, [...(inter ? [['IGST 18%', money(tax)]] : [['CGST 9%', money(tax / 2)], ['SGST 9%', money(tax / 2)]]), ['Invoice total', money(total), true], ...got, ['Balance due', money(c.saleDue(s))]]);
+    totals(doc, [...(inter ? [['IGST 18%', money(tax)]] : [['CGST 9%', money(tax / 2)], ['SGST 9%', money(tax / 2)]]), ['Invoice total', money(total), true], ...after, ...got, ['Balance due', money(c.saleDue(s))]]);
   } else {
-    table(doc, [{ label: '#', w: 4 }, { label: 'Description / serial', w: 52 }, ...(normal ? [] : [{ label: 'HSN', w: 12 }]), { label: 'Qty', w: 8, right: true }, { label: 'Price', w: 20, right: true }],
+    table(doc, [{ label: '#', w: 4 }, { label: 'Item', w: 52 }, ...(normal ? [] : [{ label: 'HSN', w: 12 }]), { label: 'Qty', w: 8, right: true }, { label: 'Price', w: 20, right: true }],
       units.map(({ l, u }, i) => [i + 1, item(u), ...(normal ? [] : [u.hsn]), 1, money(l.price)]),
       ['', 'Total', ...(normal ? [] : ['']), units.length, money(total)]);
-    totals(doc, [[normal ? 'Bill total' : 'Invoice total', money(total), true], ...got, ['Balance due', money(c.saleDue(s))]]);
+    totals(doc, [[normal ? 'Bill total' : 'Invoice total', money(total), true], ...after, ...got, ['Balance due', money(c.saleDue(s))]]);
   }
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y + 4, { continued: true }).font('r').text(text(amountInWords(total)));
   if (s.tax === 'margin') doc.fontSize(8.4).fillColor(MUTED).text('Second-hand goods sold under the margin scheme, Rule 32(5) CGST Rules. Tax is included in the price. Input tax credit is not available on this invoice.', M, doc.y + 4, { width: W }).fillColor(INK);
@@ -235,10 +266,10 @@ export async function invoicePdf(S, s) {
 
 export async function challanPdf(S, s) {
   const c = createEngine(S);
-  const { doc, finish } = open(s.challan);
+  const { doc, finish } = open(S, s.challan);
   header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Shipping a sale', no: s.challan, date: s.shippedOn || s.date, extra: [`For bill: ${c.billNo(s.id)}`, s.eway && s.eway !== 'NA' ? `E-way bill: ${s.eway}` : ''].filter(Boolean) });
   boxes(doc, [partyBox('Consignee', c.C(s.contact))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], s.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), sn(u), u.hsn, 1]; }), ['', 'Total', '', '', s.lines.length]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Item no', w: 14 }, { label: 'Serial / IMEI', w: 24 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], s.lines.map((l, i) => { const u = c.U(l.unit) || {}; return [i + 1, c.uname(u), c.mx(u), sn(u), u.hsn, 1]; }), ['', 'Total', '', '', '', s.lines.length]);
   doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent for delivery of the sale above.').fillColor(INK);
   remarksBox(doc, s.challanRemark, s.challanRemarkPrint);
   footer(doc, S);
@@ -249,11 +280,19 @@ export async function receiptPdf(S, r) {
   const c = createEngine(S);
   const k = c.C(r.contact);
   const rows = S.pay.filter((p) => p.rcpt === r.id && p.status !== 'cancelled');
-  const { doc, finish } = open(r.id);
+  const { doc, finish } = open(S, r.id);
   header(doc, S, { title: 'PAYMENT RECEIPT', no: r.id, date: r.date });
   boxes(doc, [partyBox('Received from', k), { label: 'Payment', name: money(r.amount), lines: [`By ${r.mode}${r.app ? ` · ${r.app}` : ''}`, r.utr && `UTR / transaction ID: ${r.utr}`, r.payer && `Paid by: ${r.payer}`, r.note, r.status === 'cancelled' && 'CANCELLED'] }]);
-  table(doc, [{ label: 'Against', w: 34 }, { label: 'Bill date', w: 20 }, { label: 'This receipt', w: 22, right: true }, { label: 'Still due', w: 22, right: true }],
-    rows.map((p) => { const s = p.doc && c.SL(p.doc); return [c.paidFor(p), s ? fmtDate(s.date) : '', money(p.amount), s ? money(c.saleDue(s)) : '']; }), ['Total', '', money(r.amount), '']);
+  // a bill with several items: one line for each item that got something
+  const lines = rows.flatMap((p) => {
+    const s = p.doc && c.SL(p.doc);
+    if (!s) return [[c.paidFor(p), '', money(p.amount), '']];
+    const due = c.saleItems(s);
+    return c.payItems(p).map((x) => [`${x.name} ${x.what}${x.name === c.billNo(s.id) ? '' : `\nBill ${c.billNo(s.id)}`}`, fmtDate(s.date), money(x.amount), money(due.find((i) => i.unit === x.unit)?.due || 0)]);
+  });
+  const cuts = (S.notes || []).filter((n) => n.rcpt === r.id && n.discount && n.status !== 'cancelled');
+  table(doc, [{ label: 'For', w: 40 }, { label: 'Bill date', w: 16 }, { label: 'This receipt', w: 22, right: true }, { label: 'Still due', w: 22, right: true }], lines, ['Total', '', money(r.amount), '']);
+  if (cuts.length) doc.font('r').fontSize(9.2).text(text(cuts.map((n) => `Discount ${n.id}: ${money(n.amount)} on ${[n.item && c.mx(n.item), c.billNo(n.invoice)].filter(Boolean).join(' · ')}. ${n.reason}`).join('\n')), M, doc.y, { width: W }).moveDown(0.5);
   doc.font('b').fontSize(9.2).text('Amount in words: ', M, doc.y, { continued: true }).font('r').text(text(amountInWords(r.amount)));
   doc.moveDown(0.6).font('b').fontSize(11).text(`Balance now: ${money(c.ledger(r.contact).balance)}`);
   remarksBox(doc, r.remark, r.remarkPrint);
@@ -264,10 +303,10 @@ export async function receiptPdf(S, r) {
 export async function notePdf(S, n) {
   const c = createEngine(S);
   const s = c.SL(n.invoice);
-  const { doc, finish } = open(n.id);
-  header(doc, S, { title: n.units?.length ? 'SALES RETURN' : n.kind === 'credit' ? 'CREDIT NOTE' : 'DEBIT NOTE', sub: n.units?.length ? 'Credit note – goods received back' : n.kind === 'credit' ? 'Price reduction' : 'Change in value', no: n.id, date: n.date, extra: [`Against: ${s.tax === 'bos' ? c.billNo(s.id) : s.id} (${fmtDate(s.date)})`] });
+  const { doc, finish } = open(S, n.id);
+  header(doc, S, { title: n.units?.length ? 'SALES RETURN' : n.kind === 'credit' ? 'CREDIT NOTE' : 'DEBIT NOTE', sub: n.units?.length ? 'Credit note – goods received back' : n.discount ? 'Discount' : n.kind === 'credit' ? 'Price reduction' : 'Change in value', no: n.id, date: n.date, extra: [`For bill: ${c.billNo(s.id)} (${fmtDate(s.date)})`] });
   boxes(doc, [partyBox('Party', c.C(s.contact))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Details', w: 70 }, { label: 'Amount', w: 25, right: true }], n.units?.length ? n.units.map((u, i) => [i + 1, `${c.uname(c.U(u))} · ${c.U(u)?.serial}`, money(s.lines.find((l) => l.unit === u)?.price)]) : [[1, n.reason, money(n.amount)]], ['', 'Total', money(n.amount)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Details', w: 70 }, { label: 'Amount', w: 25, right: true }], n.units?.length ? n.units.map((u, i) => [i + 1, goods(c, c.U(u) || {}), money(s.lines.find((l) => l.unit === u)?.price)]) : [[1, n.item ? `${c.mx(n.item)} ${c.uname(c.U(n.item))}\n${n.reason}` : n.reason, money(n.amount)]], ['', 'Total', money(n.amount)]);
   const tax = Math.abs(c.noteGst(n).tax);
   doc.fontSize(9.2).text(text(`Reason: ${n.reason}\nAmount in words: ${amountInWords(n.amount)}${s.tax === 'full' && tax ? `\nGST included: ${money(tax)}` : ''}`));
   footer(doc, S);
@@ -287,16 +326,16 @@ const signatures = (doc, left, right) => {
 export async function voucherPdf(S, pb) {
   const c = createEngine(S);
   const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
-  const { doc, finish } = open(buyName(pb));
-  header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: buyName(pb), date: pb.date, extra: [oldBuyNo(pb) && `Old number: ${pb.id}`].filter(Boolean) });
+  const { doc, finish } = open(S, buyName(pb));
+  header(doc, S, { title: 'PURCHASE VOUCHER', sub: 'Purchase from unregistered person (used goods)', no: buyName(pb), date: pb.date });
   const box = partyBox('Seller', k);
   box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
   boxes(doc, [
     box,
     { label: 'Details', name: money(pb.total), lines: [`Bought by: ${c.staffName(pb.staff)}`, pb.status === 'cancelled' ? 'CANCELLED' : pb.status === 'received' ? `Goods received ${fmtDate(pb.receivedOn)}` : 'Goods not received yet', `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`] },
   ]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Serial / IMEI', w: 26 }, { label: 'HSN · condition', w: 18 }, { label: 'Price', w: 17, right: true }],
-    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), sn(u), `${u.hsn} · ${u.cond}`, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 34 }, { label: 'Item no', w: 13 }, { label: 'Serial / IMEI', w: 22 }, { label: 'HSN · condition', w: 17 }, { label: 'Price', w: 17, right: true }],
+    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), c.mx(u), sn(u), [u.hsn, u.cond].filter(Boolean).join(' · '), money(u.price)]; }), ['', 'Total', '', '', '', money(pb.total)]);
   words(doc, pb.total);
   remarksBox(doc, pb.remark, pb.remarkPrint);
   doc.moveDown(0.9);
@@ -317,7 +356,7 @@ export async function paymentPdf(S, p) {
   const c = createEngine(S);
   const against = p.kind === 'in' ? c.SL(p.doc) : c.P(p.doc) || c.SL(p.doc);
   const k = c.C(p.contact || against?.contact);
-  const { doc, finish } = open(p.id);
+  const { doc, finish } = open(S, p.id);
   header(doc, S, { title: p.kind === 'in' ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER', no: p.id, date: p.date });
   boxes(doc, [partyBox(p.kind === 'in' ? 'Received from' : 'Paid to', k), { label: 'Payment', name: money(p.amount), lines: [`By ${p.mode}`, (p.utr || p.ref) && `Reference: ${p.utr || p.ref}`, `For: ${c.paidFor(p)}`, p.status === 'cancelled' && 'VOID'] }]);
   words(doc, p.amount);
@@ -328,10 +367,10 @@ export async function paymentPdf(S, p) {
 export async function purchaseReturnPdf(S, n) {
   const c = createEngine(S);
   const pb = c.P(n.pb);
-  const { doc, finish } = open(n.id);
+  const { doc, finish } = open(S, n.id);
   header(doc, S, { title: 'PURCHASE RETURN', sub: 'Debit note to supplier – goods sent back', no: n.id, date: n.date, extra: [`Against bill: ${c.billNo(n.pb)}${pb ? ` (${fmtDate(pb.date)})` : ''}`] });
   boxes(doc, [partyBox('Seller / dealer', c.C(n.contact))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 70 }, { label: 'Value', w: 25, right: true }], n.units.map((id, i) => [i + 1, `${c.uname(c.U(id))} · ${c.U(id)?.serial}`, money(c.U(id)?.price)]), ['', 'Total', money(n.amount)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 70 }, { label: 'Value', w: 25, right: true }], n.units.map((id, i) => [i + 1, goods(c, c.U(id) || {}), money(c.U(id)?.price)]), ['', 'Total', money(n.amount)]);
   doc.fontSize(9.2).text(text(`Reason: ${n.reason}\nMoney: ${n.refundMode === 'adjust' ? 'Adjusted against the amount we owe' : `Refunded by ${n.refundMode}`}${n.status === 'cancelled' ? '\nCANCELLED' : ''}`));
   words(doc, n.amount);
   footer(doc, S);
@@ -350,14 +389,14 @@ export async function proformaPdf(S, p) {
   const net = lines.reduce((a, l) => a + each(l) * n(l), 0);
   const total = pfTotal(p);
   const adv = pfAdvance(S, p).all;
-  const { doc, finish } = open(p.id);
+  const { doc, finish } = open(S, p.id);
   header(doc, S, { title: 'PROFORMA INVOICE', sub: 'This is not a tax invoice', no: p.id, date: p.date, extra: [p.validUntil && `Valid until: ${fmtDate(p.validUntil)}`, p.delivery && `Delivery: ${fmtDate(p.delivery)}`].filter(Boolean) });
   boxes(doc, [partyBox('To', k)]);
   table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 45 }, { label: 'Qty', w: 8, right: true }, { label: full ? 'Price before GST' : 'Price', w: 21, right: true }, { label: 'Amount', w: 21, right: true }],
     lines.map((l, i) => {
       const u = c.U(l.unit);
       const it = c.item(l.item || u?.item) || u || {};
-      return [i + 1, [it.sku || u?.sku, `${it.brand || ''} ${it.model || ''}`.trim(), u && sn(u), +l.disc > 0 && `Discount ${money(l.disc)} each`].filter(Boolean).join('\n'), n(l), money(each(l)), money(each(l) * n(l))];
+      return [i + 1, [it.sku || u?.sku, `${it.brand || ''} ${it.model || ''}`.trim(), u && `${c.mx(u)} · ${sn(u)}`, +l.disc > 0 && `Discount ${money(l.disc)} each`].filter(Boolean).join('\n'), n(l), money(each(l)), money(each(l) * n(l))];
     }),
     ['', 'Total', lines.reduce((a, l) => a + n(l), 0), '', money(net)]);
   const gst = total - net;
@@ -377,10 +416,10 @@ export async function proformaPdf(S, p) {
 /** Goods sent to a dealer on approval: a challan without a sale. */
 export async function approvalChallanPdf(S, u) {
   const c = createEngine(S);
-  const { doc, finish } = open(u.challan);
+  const { doc, finish } = open(S, u.challan);
   header(doc, S, { title: 'DELIVERY CHALLAN', sub: 'Sale on approval at dealer', no: u.challan, date: u.sentOn });
   boxes(doc, [partyBox('Consignee', c.C(u.dealer))]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 40 }, { label: 'Serial / IMEI', w: 30 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], [[1, c.uname(u), sn(u), u.hsn, 1]]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Item no', w: 14 }, { label: 'Serial / IMEI', w: 24 }, { label: 'HSN', w: 12 }, { label: 'Qty', w: 8, right: true }], [[1, c.uname(u), c.mx(u), sn(u), u.hsn, 1]]);
   doc.fontSize(8.8).fillColor(MUTED).text('Not a tax invoice. Goods sent on approval; the bill is made when the price is agreed.').fillColor(INK);
   footer(doc, S);
   return finish();
@@ -389,13 +428,13 @@ export async function approvalChallanPdf(S, u) {
 /** The quality check made at purchase, one block per unit. Kept beside the bill and the photos. */
 export async function checklistPdf(S, pb) {
   const c = createEngine(S);
-  const { doc, finish } = open(`Checklist ${pb.id}`);
-  header(doc, S, { title: 'PURCHASE CHECKLIST', no: pb.id, date: pb.date });
+  const { doc, finish } = open(S, `Checklist ${buyName(pb)}`);
+  header(doc, S, { title: 'PURCHASE CHECKLIST', no: buyName(pb), date: pb.date });
   boxes(doc, [partyBox('Seller', c.C(pb.contact)), { label: 'Bought by', name: c.staffName(pb.staff), lines: [`${pb.lines.length} item(s)`] }]);
   const mark = (v) => (v === true ? 'Yes' : v === false ? 'NO' : 'Not checked');
   pb.lines.map((id) => c.U(id)).filter((u) => u?.qc).forEach((u) => {
     if (doc.y > 640) doc.addPage();
-    doc.font('b').fontSize(10.5).fillColor(INK).text(text(`${c.uname(u)} · ${u.serial} · ${u.cond}`), M, doc.y);
+    doc.font('b').fontSize(10.5).fillColor(INK).text(text(`${c.uname(u)} · ${c.mx(u)} · ${sn(u)} · ${u.cond}`), M, doc.y);
     doc.moveDown(0.4);
     table(doc, [{ label: 'Check', w: 60 }, { label: 'Result', w: 40 }], [...QC_ITEMS.map(([key, label]) => [label, mark(u.qc[key])]), ['Damage', u.qc.damage || 'None noted'], ...(u.qc.note ? [['Note', u.qc.note]] : []), ['Checked by', `${u.qc.by || ''} · ${fmtDate(String(u.qc.at || '').slice(0, 10))}`]]);
   });
@@ -406,16 +445,16 @@ export async function checklistPdf(S, pb) {
 export async function coverPdf(S, pb) {
   const c = createEngine(S);
   const k = { ...c.C(pb.contact), ...(pb.sellerAs || {}) };
-  const { doc, finish } = open(`Papers ${buyName(pb)}`);
-  header(doc, S, { title: 'PURCHASE PAPERS', sub: 'For the company only', no: buyName(pb), date: pb.date, extra: [oldBuyNo(pb) && `Old number: ${pb.id}`].filter(Boolean) });
+  const { doc, finish } = open(S, `Papers ${buyName(pb)}`);
+  header(doc, S, { title: 'PURCHASE PAPERS', sub: 'For the company only', no: buyName(pb), date: pb.date });
   const box = partyBox('Seller', k);
   box.lines.push([maskId(k.idno) && `ID: ${maskId(k.idno)}`, k.pan && `PAN: ${maskId(k.pan)}`].filter(Boolean).join(' · '));
   boxes(doc, [box, { label: 'Bought by', name: c.staffName(pb.staff), lines: [`Total ${money(pb.total)}`, `Paid ${money(c.pbPaid(pb))}`, c.pbDue(pb) > 0 && `Still to pay ${money(c.pbDue(pb))}`, pb.status === 'cancelled' && 'CANCELLED'].filter(Boolean) }]);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 42 }, { label: 'Serial / IMEI', w: 30 }, { label: 'Condition', w: 16 }, { label: 'Price', w: 17, right: true }],
-    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), sn(u), u.cond, money(u.price)]; }), ['', 'Total', '', '', money(pb.total)]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Item', w: 36 }, { label: 'Item no', w: 13 }, { label: 'Serial / IMEI', w: 24 }, { label: 'Condition', w: 16 }, { label: 'Price', w: 17, right: true }],
+    pb.lines.map((id, i) => { const u = c.U(id) || {}; return [i + 1, c.uname(u), c.mx(u), sn(u), u.cond, money(u.price)]; }), ['', 'Total', '', '', '', money(pb.total)]);
   const docs = [...c.docsOf(pb.id).filter((d) => !isKycType(d.type)), ...c.kycOf(pb.contact)];
   doc.moveDown(1);
-  table(doc, [{ label: '#', w: 5 }, { label: 'Paper', w: 55 }, { label: 'For', w: 24 }, { label: 'Added', w: 26 }], docs.length ? docs.map((d, i) => [i + 1, docLabel(d), d.unit ? sn(c.U(d.unit)) : isKycType(d.type) ? 'Seller' : 'Whole bill', `${fmtDate(String(d.at).slice(0, 10))} · ${d.byName || ''}`]) : [['', 'No files yet', '', '']]);
+  table(doc, [{ label: '#', w: 5 }, { label: 'Paper', w: 55 }, { label: 'For', w: 24 }, { label: 'Added', w: 26 }], docs.length ? docs.map((d, i) => [i + 1, docLabel(d), d.unit ? c.mx(d.unit) : isKycType(d.type) ? 'Seller' : 'Whole bill', `${fmtDate(String(d.at).slice(0, 10))} · ${d.byName || ''}`]) : [['', 'No files yet', '', '']]);
   if (docs.some((d) => isKycType(d.type))) {
     doc.moveDown(0.8);
     doc.font('b').fontSize(9).fillColor(INK).text('The seller ID is private. Do not send it to anybody outside the company.', M, doc.y, { width: W });
@@ -427,13 +466,13 @@ export async function statementPdf(S, contact, from, to) {
   const c = createEngine(S);
   const B = partyBook(c, S, contact, from || '', to || '9999-12-31');
   const k = c.C(contact);
-  const { doc, finish } = open(`Statement ${k.name}`);
+  const { doc, finish } = open(S, `Statement ${k.name}`);
   const last = B.rows.at(-1)?.date || to || S.settings.openingDate;
   header(doc, S, { title: 'STATEMENT', sub: from ? `${fmtDate(from)} – ${fmtDate(to)}` : 'All entries', no: k.name, date: to && to < '9999' ? to : last });
   boxes(doc, [partyBox('Party', k), { label: 'Position', name: B.net >= 0 ? `To receive ${money(B.net)}` : `To pay ${money(-B.net)}`, lines: [`They owe: ${money(B.theyOwe)}`, B.weOwe ? `We owe: ${money(B.weOwe)}` : '', B.advance ? `Advance with us: ${money(B.advance)}` : '', B.overdue ? `Overdue: ${money(B.overdue)}` : ''] }]);
   const num = (v) => (v ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(v) : '');
   table(doc, [{ label: 'Date', w: 13 }, { label: 'Entry', w: 36 }, { label: 'Debit', w: 16, right: true }, { label: 'Credit', w: 16, right: true }, { label: 'Balance', w: 18, right: true }],
-    [...(B.opening ? [['', 'Opening balance', '', '', num(B.opening)]] : []), ...B.rows.map((r) => [fmtDate(r.date), `${r.type} ${r.ref}${r.utr ? `\nUTR ${r.utr}` : ''}`, num(r.debit), num(r.credit), num(Math.round(r.bal * 100) / 100) || '0'])]);
+    [...(B.opening ? [['', 'Opening balance', '', '', num(B.opening)]] : []), ...B.rows.map((r) => [fmtDate(r.date), `${r.type} ${r.ref}${r.what ? `\n${r.what}` : ''}${r.utr ? `\nUTR ${r.utr}` : ''}`, num(r.debit), num(r.credit), num(Math.round(r.bal * 100) / 100) || '0'])]);
   footer(doc, S, 'Please tell us within 7 days if any entry is not correct.');
   return finish();
 }
@@ -444,13 +483,13 @@ export async function accountPdf(S, id, from, to) {
   const how = ['Cash', 'Bank', 'UPI'].includes(id) ? id : '';
   const st = c.accountStatement(how, from || '', to || '9999-12-31');
   const name = how ? `Paid by ${how}` : 'Cash and bank';
-  const { doc, finish } = open(`Money ${name}`);
+  const { doc, finish } = open(S, `Money ${name}`);
   header(doc, S, { title: 'STATEMENT', sub: from ? `${fmtDate(from)} – ${fmtDate(to)}` : 'All entries', no: name, date: to && to < '9999' ? to : st.rows.at(-1)?.date || S.settings.openingDate });
   boxes(doc, [{ label: 'Money', name, lines: [how ? 'Only the entries with this label' : 'One balance for the business'] }, how ? { label: 'In these dates', name: `In ${money(st.inn)}`, lines: [`Out ${money(st.out)}`] } : { label: 'Closing balance', name: money(st.closing), lines: [`Opening ${money(st.opening)}`, `In ${money(st.inn)} · out ${money(st.out)}`] }]);
   const num = (v) => (v ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(v) : '');
   const cols = [{ label: 'Date', w: 13 }, { label: 'Details', w: how ? 57 : 41 }, { label: 'In', w: 15, right: true }, { label: 'Out', w: 15, right: true }, ...(how ? [] : [{ label: 'Balance', w: 16, right: true }])];
   const cut = (r) => (how ? r.slice(0, 4) : r);
-  table(doc, cols, [...(!how && st.opening ? [['', 'Opening balance', '', '', num(st.opening)]] : []), ...st.rows.map((r) => cut([fmtDate(r.date), `${r.desc}${/\//.test(r.ref) ? ` · ${r.ref}` : ''}${how ? '' : `\n${r.acct}`}`, num(r.inn), num(r.out), num(Math.round(r.bal * 100) / 100) || '0']))], cut(['', 'Total', num(st.inn), num(st.out), num(st.closing) || '0']));
+  table(doc, cols, [...(!how && st.opening ? [['', 'Opening balance', '', '', num(st.opening)]] : []), ...st.rows.map((r) => cut([fmtDate(r.date), `${r.desc}${isDocNo(r.ref) ? ` · ${c.billNo(r.ref)}` : ''}${how ? '' : `\n${r.acct}`}`, num(r.inn), num(r.out), num(Math.round(r.bal * 100) / 100) || '0']))], cut(['', 'Total', num(st.inn), num(st.out), num(st.closing) || '0']));
   return finish();
 }
 
@@ -462,7 +501,7 @@ export async function payslipPdf(S, staff, period) {
   const { start, end } = c.pRange(period);
   const { days, rows, payments } = payslipLines(l, c, S);
   const W2 = PAYSLIP_WORDS;
-  const { doc, finish } = open(`Payslip ${st.name} ${period}`);
+  const { doc, finish } = open(S, `Payslip ${st.name} ${period}`);
   header(doc, S, { title: 'PAYSLIP', sub: `${fmtDate(start)} – ${fmtDate(end)}`, no: `${period} · ${st.name}`, date: l.sheet?.approvedAt ? l.sheet.approvedAt.slice(0, 10) : end });
   // both languages side by side on one line: English, then Malayalam in grey
   const label = (key, x, y, width, { size = 10, bold } = {}) => {
@@ -522,7 +561,7 @@ export async function advancePdf(S, x) {
   const st = (S.staff || []).find((s) => s.id === x.staff) || { name: '—' };
   const period = c.pOf(x);
   const list = c.advancesIn(x.staff, period);
-  const { doc, finish } = open(`Advance slip ${st.name} ${x.date}`);
+  const { doc, finish } = open(S, `Advance slip ${st.name} ${x.date}`);
   header(doc, S, { title: 'ADVANCE SLIP', sub: 'Salary advance', no: x.id, date: x.date });
   boxes(doc, [
     { label: 'Staff', name: st.name, lines: [st.designation, st.phone] },
@@ -536,6 +575,7 @@ export async function advancePdf(S, x) {
 
 /** Every report of a month in one PDF: a list of contents, then one part for each report, wide tables on their side. */
 export async function reportPdf(S, { title, sub, list }) {
+  BOOK = S;
   const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: M, font: REGULAR, info: { Title: title, Producer: 'MARCX ERP' }, bufferPages: true });
   doc.registerFont('r', REGULAR);
   doc.registerFont('b', BOLD);
@@ -603,27 +643,33 @@ export async function reportPdf(S, { title, sub, list }) {
   return done;
 }
 
-/** The PDF of a document id, or null. kind: sale | challan | receipt | note */
+/** "MX-451 Name of the dealer": how a paper is called when it is saved or sent. */
+export function paperName(S, no, contact, word = '') {
+  const who = (S.contacts || []).find((k) => k.id === contact)?.name || '';
+  return clean([word, shownIn(S, no).replace(/\//g, '-'), who].filter(Boolean).join(' '));
+}
+/** The PDF of a document id, or null. kind: sale | challan | receipt | note … */
 export async function pdfFor(S, kind, id) {
   const find = (l) => (l || []).find((x) => x.id === id);
-  if (kind === 'sale') return find(S.sales) && { name: id, buffer: await invoicePdf(S, find(S.sales)) };
-  if (kind === 'challan') return find(S.sales)?.challan ? { name: find(S.sales).challan, buffer: await challanPdf(S, find(S.sales)) } : null;
-  if (kind === 'receipt') return find(S.receipts) && { name: id, buffer: await receiptPdf(S, find(S.receipts)) };
-  if (kind === 'note') return find(S.notes) && { name: id, buffer: await notePdf(S, find(S.notes)) };
-  if (kind === 'purchase') return find(S.purchases) && { name: `Voucher ${buyName(find(S.purchases))}`, buffer: await voucherPdf(S, find(S.purchases)) };
-  if (kind === 'payment') return find(S.pay) && { name: id, buffer: await paymentPdf(S, find(S.pay)) };
-  if (kind === 'preturn') return find(S.purchaseReturns) && { name: id, buffer: await purchaseReturnPdf(S, find(S.purchaseReturns)) };
-  if (kind === 'proforma') return find(S.proformas) && { name: id, buffer: await proformaPdf(S, find(S.proformas)) };
-  if (kind === 'approval') return find(S.units)?.challan ? { name: find(S.units).challan, buffer: await approvalChallanPdf(S, find(S.units)) } : null;
-  if (kind === 'cover') return find(S.purchases) && { name: `Papers ${buyName(find(S.purchases))}`, buffer: await coverPdf(S, find(S.purchases)) };
-  if (kind === 'checklist') {
-    const pb = find(S.purchases);
-    return pb && pb.lines.some((u) => (S.units || []).find((x) => x.id === u)?.qc) ? { name: `Checklist ${buyName(pb)}`, buffer: await checklistPdf(S, pb) } : null;
-  }
+  const sale = (x) => (S.sales || []).find((s) => s.id === x);
+  const made = async (x, no, contact, word, make) => ({ name: paperName(S, no, contact, word), buffer: await make(S, x) });
+  const x = { sale: S.sales, challan: S.sales, receipt: S.receipts, note: S.notes, purchase: S.purchases, payment: S.pay, preturn: S.purchaseReturns, proforma: S.proformas, approval: S.units, cover: S.purchases, checklist: S.purchases }[kind];
+  const rec = x && find(x);
+  if (!rec) return null;
+  if (kind === 'sale') return made(rec, billName(rec), rec.contact, '', invoicePdf);
+  if (kind === 'challan') return rec.challan ? made(rec, rec.challan, rec.contact, '', challanPdf) : null;
+  if (kind === 'receipt') return made(rec, rec.id, rec.contact, '', receiptPdf);
+  if (kind === 'note') return made(rec, rec.id, sale(rec.invoice)?.contact, '', notePdf);
+  if (kind === 'purchase') return made(rec, buyName(rec), rec.contact, '', voucherPdf);
+  if (kind === 'payment') return made(rec, rec.rcpt || rec.id, rec.contact || (sale(rec.doc) || (S.purchases || []).find((p) => p.id === rec.doc))?.contact, '', paymentPdf);
+  if (kind === 'preturn') return made(rec, rec.id, rec.contact, '', purchaseReturnPdf);
+  if (kind === 'proforma') return made(rec, rec.id, rec.contact, '', proformaPdf);
+  if (kind === 'approval') return rec.challan ? made(rec, rec.challan, rec.dealer, '', approvalChallanPdf) : null;
+  if (kind === 'cover') return made(rec, buyName(rec), rec.contact, 'Papers', coverPdf);
+  if (kind === 'checklist') return rec.lines.some((u) => (S.units || []).find((q) => q.id === u)?.qc) ? made(rec, buyName(rec), rec.contact, 'Checklist', checklistPdf) : null;
   return null;
 }
 
-const fileName = (id) => `${id.replace(/\//g, '-')}.pdf`;
 const SHOT_EXT = { 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 const live = (x) => x && !x.deleted;
 
@@ -633,28 +679,29 @@ const live = (x) => x && !x.deleted;
  */
 export function pdfsOf(state, collection, id) {
   const get = (c, i) => (state[c] || []).find((x) => x.id === i);
-  const one = (folder, no, make) => ({ key: `pdf:${no}`, folder, name: fileName(no), make });
+  // the key goes with the number in the book, the name is the one people know
+  const one = (folder, key, no, make) => ({ key: `pdf:${key}`, folder, name: `${shownIn(state, no).replace(/\//g, '-')}.pdf`, make });
   const x = get(collection, id);
   if (!live(x)) return [];
-  if (collection === 'sales') return [one(saleFolder(state, x), x.id, () => invoicePdf(state, x)), ...(x.challan ? [one(saleFolder(state, x), x.challan, () => challanPdf(state, x))] : [])];
-  if (collection === 'receipts') return [one(receiptFolder(state, x), x.id, () => receiptPdf(state, x))];
+  if (collection === 'sales') return [one(saleFolder(state, x), x.id, billName(x), () => invoicePdf(state, x)), ...(x.challan ? [one(saleFolder(state, x), x.challan, x.challan, () => challanPdf(state, x))] : [])];
+  if (collection === 'receipts') return [one(receiptFolder(state, x), x.id, x.id, () => receiptPdf(state, x))];
   if (collection === 'notes') {
     const s = get('sales', x.invoice);
-    return s ? [one(returnFolder(state, x, s.contact), x.id, () => notePdf(state, x))] : [];
+    return s ? [one(returnFolder(state, x, s.contact), x.id, x.id, () => notePdf(state, x))] : [];
   }
-  if (collection === 'purchaseReturns') return [one(returnFolder(state, x, x.contact), x.id, () => purchaseReturnPdf(state, x))];
+  if (collection === 'purchaseReturns') return [one(returnFolder(state, x, x.contact), x.id, x.id, () => purchaseReturnPdf(state, x))];
   if (collection === 'purchases') {
     const checked = x.lines.some((u) => get('units', u)?.qc);
     return [
-      one(purchaseFolder(state, x), x.id.replace(/^PB/, 'PV').replace(/^MX-/, 'PV MX-'), () => voucherPdf(state, x)),
-      ...(checked ? [{ key: `pdf:checklist:${x.id}`, folder: purchaseFolder(state, x), name: `Checklist ${fileName(x.id)}`, make: () => checklistPdf(state, x) }] : []),
+      one(purchaseFolder(state, x), x.id.replace(/^PB/, 'PV').replace(/^MX-/, 'PV MX-'), `Voucher ${buyName(x)}`, () => voucherPdf(state, x)),
+      ...(checked ? [{ key: `pdf:checklist:${x.id}`, folder: purchaseFolder(state, x), name: `Checklist ${shownIn(state, buyName(x))}.pdf`, make: () => checklistPdf(state, x) }] : []),
     ];
   }
-  if (collection === 'pay' && x.kind === 'out' && get('purchases', x.doc)) return [one(purchaseFolder(state, get('purchases', x.doc)), x.id, () => paymentPdf(state, x))];
+  if (collection === 'pay' && x.kind === 'out' && get('purchases', x.doc)) return [one(purchaseFolder(state, get('purchases', x.doc)), x.id, x.id, () => paymentPdf(state, x))];
   return [];
 }
 /** The payment screenshot sits beside the receipt. */
-export const shotPlace = (state, x) => ({ folder: receiptFolder(state, x), name: `${x.id.replace(/\//g, '-')} payment screenshot.${SHOT_EXT[x.shot?.mime] || 'jpg'}` });
+export const shotPlace = (state, x) => ({ folder: receiptFolder(state, x), name: `${shownIn(state, x.id)} payment screenshot.${SHOT_EXT[x.shot?.mime] || 'jpg'}` });
 
 /** After a save: puts the PDFs of new or changed bills, vouchers, receipts, notes and checklists in their month folders. */
 export async function savePdfs(r, state, ops) {

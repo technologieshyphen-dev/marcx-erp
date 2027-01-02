@@ -27,7 +27,7 @@ import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx
 import { DealerReceiptForm } from '../components/receipts.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { SerialTag } from '../components/unitExtras.jsx';
-import { ContactPicker, Panel, PaymentFields, StepRow } from '../components/shared.jsx';
+import { ContactPicker, No, Panel, PaymentFields, StepRow } from '../components/shared.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { PayStatus, SaleStatus, TAX_LABELS } from '../components/status.jsx';
 import {
@@ -58,7 +58,9 @@ import {
 } from '../components/ui.jsx';
 import { ByFilter, EnteredBy, EntryDate, Info, WhoField } from '../components/entry.jsx';
 import { nextSaleName } from '../lib/series.js';
-import { priceShown, can, canAdd, isAdmin, ownWorkOnly, seesCost, seesDues } from '../lib/access.js';
+import { asIs, shown } from '../lib/names.js';
+import { NO_GSTIN } from '../lib/company.js';
+import { priceShown, can, canAdd, isAdmin, seesCost, seesDues, seesTotals } from '../lib/access.js';
 import { BillBadge, ShareDocsSheet } from '../components/documents.jsx';
 import {
   belowFloor,
@@ -143,7 +145,7 @@ function SaleForm({ open, onClose, preset, onSaved }) {
       ...e,
     }));
   let S0 = a.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
-  let m = S0.filter((e) => wordsIn(d, [e.id, c.skuWords(e), c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name].filter(Boolean).join(' ')));
+  let m = S0.filter((e) => wordsIn(d, [e.id, c.mx(e), c.skuWords(e), c.uname(e), e.serial, e.tempId, e.cat, c.C(e.dealer).name].filter(Boolean).join(' ')));
   let groups = groupBySku(a, m);
   let [openSku, setOpenSku] = useState({});
   let h = (e) =>
@@ -186,10 +188,10 @@ function SaleForm({ open, onClose, preset, onSaved }) {
   let pickExact = (scanned) => {
     // scanner / Enter: tick the unit whose serial was scanned
     let q = (scanned || d).trim().toUpperCase();
-    let hit = (scanned ? S0 : m).find((u) => u.serial.toUpperCase() === q || u.id.toUpperCase() === q) || (!scanned && m.length === 1 ? m[0] : null);
+    let hit = (scanned ? S0 : m).find((u) => u.serial.toUpperCase() === q || u.id.toUpperCase() === q || c.mx(u).toUpperCase() === q) || (!scanned && m.length === 1 ? m[0] : null);
     if (!q) return;
     if (!hit) return toast(`No unit in stock with ${q}`, 'neg');
-    if (c.onHold(hit)) return toast(`${hit.serial} is on hold for ${c.onHold(hit)}. Release the hold first`, 'neg');
+    if (c.onHold(hit)) return toast(`${c.tag(hit)} is on hold for ${c.onHold(hit)}. Release the hold first`, 'neg');
     if (!(hit.id in l.picked)) h(hit.id);
     f('');
   };
@@ -270,14 +272,13 @@ function SaleForm({ open, onClose, preset, onSaved }) {
                         <>
                           <b className="block break-words font-mono text-[14px] leading-snug">{e.sku}</b>
                           <span className="block text-[13px] leading-snug text-ink/80">{c.uname(e)}</span>
-                          <span className="block font-mono text-[12.5px]">{e.serial}</span>
+                          <span className="block text-[12.5px]"><b className="text-brand">{c.mx(e)}</b> <span className="font-mono">{c.sn(e)}</span></span>
                         </>
                       ) : (
-                        <b className="block break-words font-mono text-[13.5px]">{e.serial}</b>
+                        <b className="block break-words text-[13.5px]"><span className="text-brand">{c.mx(e)}</span> <span className="font-mono">{c.sn(e)}</span></b>
                       )}
                       <span className="block text-[12px] text-muted">
                         {e.cond}
-                        {e.noSerial ? ' · serial number missing' : ''}
                         {costs && ` · cost ${inr(c.unitCost(e))}`}
                         {listOf(e).wholesale > 0 && <b className="text-brand">{` · wholesale ${rangeText(listOf(e).wholesaleMin, listOf(e).wholesale)}`}</b>}
                         {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${rangeText(listOf(e).retailMin, listOf(e).retail)}`}</b>}
@@ -372,8 +373,8 @@ function SaleForm({ open, onClose, preset, onSaved }) {
       <div className="flex flex-col gap-6">
         <BillSwitch value={l.bill} onChange={(bill) => p({ bill })} taxOnly={taxOnly} />
         {l.bill === 'gst' && !a.settings.gstin && (
-          <Callout tone="warn" title="The company’s GST number is missing">
-            Enter it in Settings, Company, before the first GST bill.
+          <Callout tone="neg" title="A GST bill cannot be made yet">
+            {NO_GSTIN}
           </Callout>
         )}
         <CreditHelp>Sending goods now, money later? This is a credit sale — save the bill with “Received now” 0.</CreditHelp>
@@ -450,7 +451,7 @@ function SaleForm({ open, onClose, preset, onSaved }) {
               return (
                 <li key={x.key} className={cx('shrink-0 overflow-hidden rounded-xl border bg-surface', picked ? 'border-brand' : 'border-line')}>
                   <button type="button" aria-expanded={isOpen} onClick={() => setOpenSku({ ...openSku, [x.key]: !isOpen })} className="flex min-h-[60px] w-full items-center gap-2 px-3 py-2.5 text-left">
-                    <SkuLine sku={x.sku} name={x.name} cat={x.cat} conds={x.conds} stock={x.units.length} right={<Badge tone={picked ? 'brand' : 'ok'} className="shrink-0">{ownWorkOnly(user) ? (picked ? `${picked} picked` : 'In stock') : picked ? `${picked} of ${x.units.length} picked` : `${x.units.length} in stock`}</Badge>} />
+                    <SkuLine sku={x.sku} name={x.name} cat={x.cat} conds={x.conds} stock={x.units.length} right={<Badge tone={picked ? 'brand' : 'ok'} className="shrink-0">{picked ? `${picked} of ${x.units.length} picked` : `${x.units.length} in stock`}</Badge>} />
                     <ChevronDownIcon className={cx('h-4 w-4 shrink-0 text-muted transition', isOpen && 'rotate-180')} />
                   </button>
                   {isOpen && <ul className="flex flex-col gap-1 border-t border-line bg-surface2/50 p-1.5">{x.units.map((q) => unitRow(q))}</ul>}
@@ -531,7 +532,7 @@ function SaleForm({ open, onClose, preset, onSaved }) {
                 <ul className="mt-1 text-[12.5px]">
                   {low.map((x) => (
                     <li key={x.unit}>
-                      {x.name} · {x.serial}: {inr(x.price)} — minimum {inr(x.floor)}
+                      {x.name} · {c.tag(x.unit)}: {inr(x.price)} — minimum {inr(x.floor)}
                     </li>
                   ))}
                 </ul>
@@ -670,9 +671,11 @@ function SaleDetail({ id, onClose, onProforma }) {
   let S = r.pay.filter((e) => e.doc === h.id);
   let advance = S.filter((e) => e.pf && e.status !== 'cancelled').reduce((a, e) => a + e.amount, 0);
   let C = can(user, 'sales', 'full');
+  let dueOf = n.saleItems(h);
+  let itemDue = (l) => dueOf.find((x) => x.unit === l.unit);
   let w = st.stage === 'confirmed' ? 0 : st.stage === 'shipped' ? 1 : 2;
   let no = n.billNo(h.id);
-  let T = `${r.settings.brand} — Bill ${no}\nDate ${fmtDate(h.date)}\n${h.lines.map((e) => `${n.uname(n.U(e.unit))} (${n.U(e.unit).serial}) ${inr(e.price)}`).join('\n')}\nTotal ${inr(n.saleNet(h))}\nReceived ${inr(n.docPaid(h.id))}\nBalance ${inr(y)}${h.remark && h.remarkPrint !== false ? `\nRemarks: ${h.remark}` : ''}\nUPI: ${r.settings.upi}`;
+  let T = `${r.settings.brand} — Bill ${no}\nDate ${fmtDate(h.date)}\n${h.lines.map((e) => `${n.mx(e.unit)} ${n.uname(n.U(e.unit))} (${n.sn(n.U(e.unit))}) ${inr(e.price)}`).join('\n')}\nTotal ${inr(n.saleNet(h))}\nReceived ${inr(n.docPaid(h.id))}\nBalance ${inr(y)}${h.remark && h.remarkPrint !== false ? `\nRemarks: ${h.remark}` : ''}${r.settings.upi ? `\nUPI: ${r.settings.upi}` : ''}`;
   return (
     <Modal
       open
@@ -693,12 +696,6 @@ function SaleDetail({ id, onClose, onProforma }) {
       }
       footer={
         h.status !== 'cancelled' &&
-        !C &&
-        ownWorkOnly(user) && canAdd(user, 'sales') && h.enteredBy === user.id && y > 0.5 ? (
-          <Button variant="secondary" icon={BadgePercentIcon} onClick={() => c('short')}>
-            Discount / short paid
-          </Button>
-        ) : h.status !== 'cancelled' &&
         C && (
           <>
             <MoreActions>
@@ -846,8 +843,8 @@ function SaleDetail({ id, onClose, onProforma }) {
                 : []),
               ['Counts in', <PeriodTag rec={h} />],
               ...(h.staff ? [['Sold by', n.staffName(h.staff)]] : []),
-              ...(no !== h.id ? [['Number in this system', h.id]] : []),
-              ...(seesDues(user) || ownWorkOnly(user)
+              ...(no !== h.id ? [['Old number', <span className="text-muted">{asIs(h.id)}</span>]] : []),
+              ...(seesDues(user)
                 ? [
                     ...(advance > 0 ? [['Advance received', `${inr(advance)} · ${h.pf || 'before the bill'}`]] : []),
                     ['Received', inr(n.docPaid(h.id))],
@@ -888,18 +885,18 @@ function SaleDetail({ id, onClose, onProforma }) {
             dense
             rows={h.lines}
             onRow={(e) => openRef(e.unit)}
-            hide={seesCost(user) ? [] : ['cost', 'p']}
+            hide={[...(seesCost(user) ? [] : ['cost', 'p']), ...(seesDues(user) && h.status !== 'cancelled' ? [] : ['paid', 'due']), ...(C ? [] : ['h'])]}
             rowKey={(e) => e.unit}
             columns={[
               {
                 key: 'item',
-                label: 'SKU',
+                label: 'Item',
                 mobile: 'title',
                 render: (e) => (
                   <div>
-                    <b className="font-mono">{n.U(e.unit).sku || n.uname(n.U(e.unit))}</b> {n.isReturned(h, e) && <Badge tone="muted">Returned</Badge>}{' '}
+                    <b className="text-brand">{n.mx(e.unit)}</b> <b>{n.uname(n.U(e.unit))}</b> {n.isReturned(h, e) && <Badge tone="muted">Returned</Badge>}{' '}
                     {e.hold && <Badge tone="warn">On hold{e.holdNote ? ` · ${e.holdNote}` : ''}</Badge>}
-                    <div className="text-[12.5px] font-normal text-muted">{n.uname(n.U(e.unit))}</div>
+                    <div className="font-mono text-[12.5px] font-normal text-muted">{n.U(e.unit).sku}</div>
                   </div>
                 ),
               },
@@ -908,6 +905,18 @@ function SaleDetail({ id, onClose, onProforma }) {
                 label: 'Serial / IMEI',
                 mobile: 'sub',
                 render: (e) => <SerialTag unit={n.U(e.unit)} />,
+              },
+              {
+                key: 'paid',
+                label: 'Received',
+                num: true,
+                render: (e) => (itemDue(e) ? inr(itemDue(e).paid) : '—'),
+              },
+              {
+                key: 'due',
+                label: 'Due',
+                num: true,
+                render: (e) => (itemDue(e) ? <b className={itemDue(e).due > 0.5 ? 'text-neg' : 'text-ok'}>{inr(itemDue(e).due)}</b> : '—'),
               },
               {
                 key: 'h',
@@ -974,7 +983,7 @@ function SaleDetail({ id, onClose, onProforma }) {
                   key: 'id',
                   label: 'No',
                   mobile: 'title',
-                  render: (e) => <b>{e.id}</b>,
+                  render: (e) => <No id={e.id} />,
                 },
                 {
                   key: 'd',
@@ -998,6 +1007,7 @@ function SaleDetail({ id, onClose, onProforma }) {
                   label: 'Reason',
                   render: (e) => (
                     <span className="text-muted">
+                      {e.item && <b className="text-ink">{n.mx(e.item)} · </b>}
                       {e.reason}
                       {e.by ? ` · approved by ${e.by}` : ''}
                     </span>
@@ -1057,12 +1067,18 @@ function SaleDetail({ id, onClose, onProforma }) {
                 key: 'id',
                 label: 'No',
                 mobile: 'title',
+                render: (e) => <No id={e.rcpt || e.id} />,
               },
               {
                 key: 'date',
                 label: 'Date',
                 mobile: 'sub',
                 render: (e) => fmtDate(e.date),
+              },
+              {
+                key: 'for',
+                label: 'For',
+                render: (e) => n.payItems(e).map((x) => <span key={x.unit} className="num block whitespace-nowrap text-[12.5px]">{x.name} · {inr(x.amount)}</span>),
               },
               {
                 key: 'mode',
@@ -1342,7 +1358,7 @@ export function SalesReturnForm({ s: e, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={`Sales return · ${e.id}`}
+      title={`Sales return · ${i.billNo(e.id)}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -1361,7 +1377,7 @@ export function SalesReturnForm({ s: e, onClose }) {
                     refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || canRefund },
                   }),
                 { action: 'Sales return', ref: e.id, detail: f.reason },
-                'Sales return saved · units back in stock', { ask: { amount: value, title: `Take ${picked.length} item${picked.length === 1 ? '' : 's'} back from the buyer?`, lines: [['Buyer', i.C(e.contact).name], ['Bill', i.billNo(e.id)], ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money given back', `${inr(+f.refund || canRefund)} · ${i.acctOf(f)}`] : ['Money given back', canRefund > 0.5 ? `Not now, ${inr(canRefund)} is kept for him` : 'None, he owes less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items are in stock again.' } }
+                'Sales return saved · units back in stock', { ask: { amount: value, title: `Take ${picked.length} item${picked.length === 1 ? '' : 's'} back from the buyer?`, lines: [['Buyer', i.C(e.contact).name], ['Bill', i.billNo(e.id)], ...picked.map((u) => ['Item', `${i.mx(u)} ${i.uname(i.U(u))}`]), ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money given back', `${inr(+f.refund || canRefund)} · ${i.acctOf(f)}`] : ['Money given back', canRefund > 0.5 ? `Not now, ${inr(canRefund)} is kept for him` : 'None, he owes less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items are in stock again.' } }
               ) && onClose()
             }
           >
@@ -1370,7 +1386,7 @@ export function SalesReturnForm({ s: e, onClose }) {
         </>
       }
     >
-      <Callout tone="info">Units come back to stock (or Damaged). Their cost and profit are reversed and the buyer&apos;s balance drops. Number series SR/.</Callout>
+      <Callout tone="info">Units come back to stock (or Damaged). Their cost and profit are reversed and the buyer&apos;s balance drops.</Callout>
       <div className="mt-3 grid gap-3">
         <Field label="Units coming back">
           <div className="flex flex-col gap-1.5">
@@ -1388,7 +1404,7 @@ export function SalesReturnForm({ s: e, onClose }) {
                     }}
                   />
                   <span>
-                    {i.uname(i.U(t.unit))} · <span className="font-mono text-[12px]">{i.U(t.unit).serial}</span> · {inr(t.price)}
+                    <b>{i.mx(t.unit)}</b> {i.uname(i.U(t.unit))} · <span className="font-mono text-[12px]">{i.sn(i.U(t.unit))}</span> · {inr(t.price)}
                   </span>
                 </label>
                 {f.units[t.unit] && (
@@ -1463,12 +1479,13 @@ export function SalesPage() {
       e.C(t.contact).name,
       e.C(t.contact).phone,
       t.remark,
-      ...t.lines.map((t) => `${e.uname(e.U(t.unit))} ${e.U(t.unit)?.serial} ${e.U(t.unit)?.tempId || ''} ${e.skuWords(e.U(t.unit))}`),
+      ...t.lines.map((t) => `${e.mx(t.unit)} ${e.uname(e.U(t.unit))} ${e.U(t.unit)?.serial} ${e.U(t.unit)?.tempId || ''} ${e.skuWords(e.U(t.unit))}`),
     ])
   );
   let T = (e) => w.reduce((t, n) => t + e(n), 0);
   let tabs = (
       <Tabs
+        quiet={!seesTotals(user)}
         value={a}
         onChange={o}
         items={[
@@ -1513,7 +1530,7 @@ export function SalesPage() {
                     t.date,
                     e.C(t.contact).name,
                     e.C(t.contact).phone,
-                    t.lines.map((t) => e.uname(e.U(t.unit))).join(' | '),
+                    t.lines.map((t) => `${e.mx(t.unit)} ${e.uname(e.U(t.unit))}`).join(' | '),
                     e.saleNet(t),
                     Math.round(e.saleCost(t)),
                     Math.round(e.saleProfit(t)),
@@ -1553,7 +1570,7 @@ export function SalesPage() {
             <SearchInput
               value={s}
               onChange={c}
-              placeholder="Bill number (MRC-…), buyer, phone, model, IMEI"
+              placeholder="Bill or item number (MX-…), buyer, phone, model, IMEI"
               className="flex-1"
             />
             <PeriodFilter value={l} onChange={u} className="sm:w-60" />
@@ -1573,7 +1590,7 @@ export function SalesPage() {
                 key: 'id',
                 label: 'Bill',
                 mobile: 'sub',
-                render: (t) => <span className="whitespace-nowrap font-semibold text-brand">{e.billNo(t.id)}</span>,
+                render: (t) => <No id={t.id} now={shown(e.billNo(t.id))} />,
               },
               {
                 key: 'date',
@@ -1601,7 +1618,7 @@ export function SalesPage() {
                 mobile: 'title',
                 render: (t) => (
                   <span className="line-clamp-1 max-w-[240px] md:line-clamp-2 md:min-w-[130px]">
-                    {t.lines.map((t) => e.uname(e.U(t.unit))).join(', ')}
+                    {t.lines.map((t) => `${e.mx(t.unit)} ${e.uname(e.U(t.unit))}`).join(', ')}
                   </span>
                 ),
               },
@@ -1663,7 +1680,7 @@ export function SalesPage() {
                 ),
               },
             ]}
-            foot={[
+            foot={seesDues(user) && [
               `${w.length} bills`,
               '',
               '',
@@ -1676,7 +1693,7 @@ export function SalesPage() {
               inr(T(e.saleDue)),
               '',
             ]}
-            footMobile={
+            footMobile={seesDues(user) && 
               <div className="flex justify-between gap-2">
                 <span>
                   {w.length}

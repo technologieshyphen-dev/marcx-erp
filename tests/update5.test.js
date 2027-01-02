@@ -151,13 +151,13 @@ test('Part 0: price list: the price each login may see, never the days before', 
   assert.equal(row(seen('office')).history, undefined);
   const c = row(seen('clerk'));
   assert.deepEqual([c.retail, c.wholesale], [34344, undefined]);
-  // the wholesale price reaches a staff login only when it sells at it
+  // the wholesale price never reaches a staff login: staff do not sell
   const b = structuredClone(book);
   const bala = b.users.find((u) => u.id === 'bala');
   bala.priceShown = 'both';
   assert.equal(row(redactFor(b, bala)).wholesale, undefined);
   bala.adds = ['purchases', 'sales'];
-  assert.deepEqual([row(redactFor(b, bala)).retail, row(redactFor(b, bala)).wholesale], [34344, 30304]);
+  assert.deepEqual([row(redactFor(b, bala)).retail, row(redactFor(b, bala)).wholesale], [34344, undefined]);
 });
 
 test('Part 0: PDFs, the record address and the Excel of the whole book', async () => {

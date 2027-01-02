@@ -6,6 +6,7 @@ import { stateOn } from './asof.js';
 import { createEngine } from './engine.js';
 import { TODAY, fmtDate } from './format.js';
 import { MOVE_TYPES } from './moves.js';
+import { shownIn } from './names.js';
 import { periodName, periodRange } from './periods.js';
 
 const r2 = (n) => Math.round((+n || 0) * 100) / 100;
@@ -102,7 +103,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
       return { head: ['Bill', 'Date', 'Dealer / buyer', 'Items', 'Amount', 'Received', 'Still due', 'Sold by'], rows, right: [4, 5, 6], foot: [`${rows.length} bills`, '', '', '', r2(sum(rows, (r) => r[4])), r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6])), ''] };
     },
     items() {
-      const rows = c.profitRows(key).map((r) => [r.date, c.billNo(r.sale.id), c.uname(r.u), r.u?.serial || '', r.pb ? c.staffName(r.pb.staff) : '', r2(r.cost), r2(r.price), r2(r.profit), r.type === 'return' ? 'Came back' : r.type === 'note' ? 'Price changed' : '']);
+      const rows = c.profitRows(key).map((r) => [r.date, c.billNo(r.sale.id), c.uname(r.u), c.tag(r.u), r.pb ? c.staffName(r.pb.staff) : '', r2(r.cost), r2(r.price), r2(r.profit), r.type === 'return' ? 'Came back' : r.type === 'note' ? 'Price changed' : '']);
       return { head: ['Date', 'Bill', 'Item', 'Serial', 'Bought by', 'Bought for', 'Sold for', 'Profit', 'Note'], rows, right: [5, 6, 7], foot: ['Total', '', '', '', '', r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6])), r2(sum(rows, (r) => r[7])), ''] };
     },
     purchases() {
@@ -115,7 +116,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
     },
     stock() {
       const where = { in_stock: 'In stock', at_dealer: 'At dealer', damaged: 'Damaged' };
-      const rows = c.billNo && stateOn(S, to).units.filter((u) => where[u.status]).map((u) => [c.uname(u), u.serial, u.cat, where[u.status], c.P(u.pb)?.date || '', c.P(u.pb) ? c.unitAge(u) : '', c.P(u.pb) ? c.staffName(c.P(u.pb).staff) : '', r2(c.unitCost(u))]);
+      const rows = c.billNo && stateOn(S, to).units.filter((u) => where[u.status]).map((u) => [c.uname(u), c.tag(u), u.cat, where[u.status], c.P(u.pb)?.date || '', c.P(u.pb) ? c.unitAge(u) : '', c.P(u.pb) ? c.staffName(c.P(u.pb).staff) : '', r2(c.unitCost(u))]);
       return { sub: `As on ${fmtDate(upto)}`, head: ['Item', 'Serial', 'Kind', 'Where', 'Bought on', 'Days', 'Bought by', 'Purchase price'], rows, right: [5, 7], foot: [`${rows.length} items`, '', '', '', '', '', '', r2(sum(rows, (r) => r[7]))] };
     },
     expenses() {
@@ -186,7 +187,12 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
     const rows = list.flatMap((x) => [...x.lines.map((l) => [x.k.name, l.bill, l.what, l.own === '' ? '' : l.date, l.days, r2(l.due)]), [`Total ${x.k.name}`, '', '', '', '', r2(x.due)]]);
     return { sub: `As on ${fmtDate(upto)}`, head: [who, 'Bill', 'Item', 'Date', 'Days', 'Amount'], rows, right: [4, 5], strong: list.map((x) => `Total ${x.k.name}`), foot: [`${list.length} people`, '', '', '', '', r2(sum(list, (x) => x.due))] };
   }
-  return only.filter((id) => make[id]).map((id) => ({ id, title: REPORTS[id], sub: name, ...make[id]() }));
+  // every number is written as it is called today (R-26, INV-12), also in the saved PDF and Excel file
+  const say = (v) => (typeof v === 'string' ? shownIn(S, v) : Array.isArray(v) ? v.map(say) : v);
+  return only.filter((id) => make[id]).map((id) => {
+    const r = make[id]();
+    return { id, title: REPORTS[id], sub: name, ...r, rows: say(r.rows) };
+  });
 }
 
 /** Two months side by side: the same lines, and the difference. */

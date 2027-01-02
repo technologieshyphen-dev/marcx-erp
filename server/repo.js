@@ -7,7 +7,7 @@
 // loads the newer data and applies their change again, so nothing is overwritten and no bill number is
 // given twice. The slot file is also a journal: if a save dies half-way, the next one finishes it.
 import crypto from 'node:crypto';
-import { isAdmin, ownWorkOnly, priceShown, seesPast } from '../src/lib/access.js';
+import { PARTNER_ACTIONS, canAdd, isAdmin, isPartner, ownWorkOnly, priceShown, seesPast } from '../src/lib/access.js';
 import { holdProblem } from '../src/lib/holds.js';
 import { skuPriceProblem } from '../src/lib/proforma.js';
 import { rangeFor, teamForStaff } from '../src/lib/actions.js';
@@ -321,7 +321,7 @@ export class Repo {
       if (byCollection.has('items')) sameItems(byCollection, docs.items || []);
       // A staff login does not see the people of the others: a number we know already becomes that person, without a word about him.
       const met = ownWorkOnly(user) && byCollection.has('contacts') && samePeople(byCollection, docs.contacts || []);
-      const own = ownWorkOnly(user) ? ownScope(await this.storage.readMany(['purchases', 'sales', 'proformas', 'contacts']), user, [...byCollection.values()].flat()) : null;
+      const own = ownWorkOnly(user) ? ownScope(await this.storage.readMany(['purchases', 'contacts']), user, [...byCollection.values()].flat()) : null;
       const newSales = (byCollection.get('sales') || []).filter((o) => o.op === 'create');
       if (newSales.length && !isAdmin(user)) await this.#checkFloor(newSales, meta.settings || {}, docs.units);
       if (!isAdmin(user)) await this.#checkListPrice(user, [...newSales, ...(byCollection.get('proformas') || []).filter((o) => o.op !== 'delete' && o.record?.status !== 'converted')], docs);
@@ -349,6 +349,8 @@ export class Repo {
           if (name === 'items' && op.op !== 'delete' && op.record.sku !== existing?.sku) checkSku(user, op.record, existing, rows, meta.settings);
           // a trimmed copy has fewer rows: its places mean nothing here, new entries go to the end
           const row = { op: op.op, collection: name, id: op.id, record: op.record, index: op.index && !seesPast(user) ? undefined : op.index };
+          // what a correction changed, for the e-mail to the investor (server/notify.js)
+          if (op.op === 'update' && existing && name === 'capital') row.was = Object.fromEntries(['amount', 'date', 'mode', 'status'].filter((k) => existing[k] !== op.record[k]).map((k) => [k, existing[k] ?? null]));
           putRow(rows, row);
           if (op.op === 'delete') at.delete(op.id);
           else at.set(op.id, op.record);
@@ -451,11 +453,13 @@ export class Repo {
       if (out.ack !== undefined && Object.keys(out).length === 1) return out;
       throw httpError(403, 'Investor logins are read-only');
     }
+    // a partner changes no settings; with a ticked action he gives the next number of it
+    if (isPartner(user) && (out.settings || out.version !== undefined || (out.n && !PARTNER_ACTIONS.some(([a]) => canAdd(user, a))))) throw httpError(403, 'Your login is view only');
     if (out.settings) {
       const base = patch.settingsWas || meta.settings || {};
       for (const k of ['live', 'openingFinal']) if (!same(base[k], out.settings[k]) && !(k === 'openingFinal' && !base[k] && user.role === 'owner')) throw httpError(403, '“Live” and the final opening position are changed on their own page only');
       for (const k of ['twoStep', 'loginList', 'codeMails']) if (!same(base[k], out.settings[k])) throw httpError(403, 'Security settings are changed by the owner, with the code from the company mailbox');
-      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'purchaseNo', 'periodRules', 'mails', 'priceSheet', 'whatsapp', 'staffSales']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only the owner can change this setting');
+      for (const k of ['importUntil', 'approvalMail', 'saleNo', 'purchaseNo', 'numbers', 'periodRules', 'mails', 'priceSheet', 'whatsapp', 'staffSales', 'shortSkus', 'company', 'brand', 'address', 'phone', 'helpPhone', 'email', 'gstin', 'state', 'pan', 'cin', 'bank', 'bankName', 'bankAccount', 'bankIfsc', 'upi', 'logo', 'seal', 'terms']) if (!same(base[k], out.settings[k]) && user.role !== 'owner' && isAdmin(user)) throw httpError(403, 'Only the owner can change this setting');
       authorizeSettings(user, meta.settings || {}, out.settings);
       const current = meta.settings || {};
       // Limited roles load a trimmed copy of the settings: keep everything they could not see.

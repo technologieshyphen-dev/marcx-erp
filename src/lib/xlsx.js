@@ -1,6 +1,7 @@
 // Excel (.xlsx) export / import in the browser. ExcelJS is loaded only when someone exports.
 import { indiaDate } from './format.js';
 import { downloadCsv } from './hooks.js';
+import { shown } from './names.js';
 
 const loadExcel = () => import('exceljs/dist/exceljs.min.js').then((m) => m.default || m);
 
@@ -85,7 +86,7 @@ export async function downloadXlsx(fileName, sheets) {
     for (let i = 2; used.has(name); i++) name = safeSheet(`${sh.name} ${i}`);
     used.add(name);
     const ws = wb.addWorksheet(name, { views: [sh.style && !sh.style.fill ? {} : { state: 'frozen', xSplit: sh.style ? 1 : 0, ySplit: sh.style?.heads[0] || 1 }] });
-    (sh.rows || []).forEach((r) => ws.addRow(r));
+    (sh.rows || []).forEach((r) => ws.addRow(r.map((v) => (typeof v === 'string' ? shown(v) : v))));
     if (sh.style) {
       paint(ws, sh.style);
       continue;

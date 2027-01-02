@@ -1,19 +1,22 @@
-// "My login": password, fingerprint / face, the phones that are signed in, and "Sign out everywhere".
-import { FingerprintIcon, KeyRoundIcon, LogOutIcon, MonitorSmartphoneIcon } from 'lucide-react';
+// "My account": password, PIN, fingerprint / face, the icon on the Home screen, the phones that are signed in, "Sign out everywhere".
+import { FingerprintIcon, HouseIcon, KeyRoundIcon, LockKeyholeIcon, LogOutIcon, MonitorSmartphoneIcon } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { passwordProblem } from '../lib/access.js';
 import { fmtDateTime } from '../lib/format.js';
 import { useStore } from '../store.jsx';
-import { api } from '../sync/client.js';
+import { api, unlockStore } from '../sync/client.js';
+import { InstallHelp, PinForm } from './appsetup.jsx';
 import { Badge, Button, Field, Hint, Input, Modal } from './ui.jsx';
 
-/** The open sessions of a login (own, or any for the owner). */
-export function Sessions({ id, refresh = 0 }) {
+/** The phones and computers a login is open on (own, or any for the owner). One of them can be signed out. */
+export function Sessions({ id, name = '', refresh = 0 }) {
+  const { confirm, toast } = useStore();
+  const [turn, setTurn] = useState(0);
   const [list, setList] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     api.sessions(id).then((r) => setList(r.sessions), (e) => setError(e.message));
-  }, [id, refresh]);
+  }, [id, refresh, turn]);
   if (error) return <Hint>{error}</Hint>;
   if (!list) return <Hint>Looking…</Hint>;
   if (!list.length) return <Hint>Not signed in anywhere</Hint>;
@@ -26,7 +29,31 @@ export function Sessions({ id, refresh = 0 }) {
             <b className="block truncate">{s.name}</b>
             <span className="text-[12px] text-muted">Last used {fmtDateTime(s.last)}</span>
           </span>
-          {s.here && <Badge tone="ok">This one</Badge>}
+          {s.here ? (
+            <Badge tone="ok">This one</Badge>
+          ) : (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={LogOutIcon}
+              aria-label={`Sign out ${s.name}`}
+              onClick={() =>
+                confirm({
+                  title: `Sign out ${s.name}${name ? ` of ${name}` : ''}?`,
+                  text: 'It is signed out at once. To come back, the password is needed.',
+                  money: false,
+                  yes: 'Yes, sign it out',
+                  run: async () => {
+                    await api.userSignOut(id, s.id);
+                    toast(`${s.name} is signed out`);
+                    setTurn((n) => n + 1);
+                  },
+                })
+              }
+            >
+              Sign out
+            </Button>
+          )}
         </li>
       ))}
     </ul>
@@ -99,6 +126,7 @@ function Finger() {
     setBusy(true);
     try {
       const r = await api.passkeyAdd();
+      if (unlockStore.get()) unlockStore.set({ finger: true });
       toast(`Fingerprint / face works on this ${r.name.split(' on ')[1] || 'device'} now`);
       await syncNow();
     } catch (e) {
@@ -138,7 +166,7 @@ function Finger() {
   );
 }
 
-/** Asks first; used by the side menu and by "My login". */
+/** Asks first; used by the side menu and by "My account". */
 export function useSignOut() {
   const { confirm, logout, user } = useStore();
   return useCallback(
@@ -153,13 +181,48 @@ export function useSignOut() {
   );
 }
 
+/** The PIN of this phone: choose, change, turn off. */
+function Pin() {
+  const { setPin, confirm, toast } = useStore();
+  const [on, setOn] = useState(() => !!unlockStore.get());
+  const [form, setForm] = useState(false);
+  if (form) return <PinForm onDone={() => (setOn(true), setForm(false))} />;
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="secondary" onClick={() => setForm(true)}>
+        {on ? 'Change the PIN' : 'Choose a PIN'}
+      </Button>
+      {on && (
+        <Button
+          variant="ghost"
+          onClick={() =>
+            confirm({
+              title: 'Turn off the PIN on this phone?',
+              text: 'Whoever has this phone unlocked can open MARCX while you are signed in.',
+              money: false,
+              yes: 'Yes, turn it off',
+              run: async () => {
+                await setPin({ off: true });
+                setOn(false);
+                toast('The PIN is off');
+              },
+            })
+          }
+        >
+          Turn off
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function MyLogin({ open, onClose }) {
-  const { user } = useStore();
+  const { user, mode } = useStore();
   const [pass, setPass] = useState(false);
   const signOut = useSignOut();
   if (!open) return null;
   return (
-    <Modal open onClose={onClose} title="My login" sub={`${user.name} · ${user.username}${user.email ? ` · ${user.email}` : ''}`}>
+    <Modal open onClose={onClose} title="My account" sub={`${user.name} · ${user.username}${user.email ? ` · ${user.email}` : ''}`}>
       <div className="grid gap-5">
         <Part icon={KeyRoundIcon} title="Password">
           {pass ? (
@@ -170,10 +233,18 @@ export function MyLogin({ open, onClose }) {
             </Button>
           )}
         </Part>
-        <Part icon={FingerprintIcon} title="Fingerprint / face" text="Next time you only touch the sensor, no password to type. The password still works.">
+        {mode === 'server' && (
+          <Part icon={LockKeyholeIcon} title="PIN of this phone" text="4 digits open MARCX after it was closed, or after 12 hours. 5 wrong PINs, then the password is needed.">
+            <Pin />
+          </Part>
+        )}
+        <Part icon={FingerprintIcon} title="Fingerprint / face" text="Touch the sensor in the place of the PIN or the password. Both still work.">
           <Finger />
         </Part>
-        <Part icon={MonitorSmartphoneIcon} title="Where you are signed in">
+        <Part icon={HouseIcon} title="MARCX on your Home screen" text="Opens from its own icon, full screen like an app.">
+          <InstallHelp />
+        </Part>
+        <Part icon={MonitorSmartphoneIcon} title="My phones and computers">
           <Sessions id={user.id} />
           <Button variant="secondary" icon={LogOutIcon} onClick={() => signOut({ everywhere: true })}>
             Sign out everywhere

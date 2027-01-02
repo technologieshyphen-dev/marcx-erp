@@ -256,7 +256,7 @@ test('M2/M5: stock ageing buckets, fast movers, follow-ups', () => {
   const k = s.contacts[0].id;
   const f = A.addFollowup(s, { party: k, kind: 'bill', note: 'Get bill', due: day(0) }, owner);
   assert.ok(createEngine(s).alerts().some((a) => /follow-up/.test(a.t)));
-  assert.ok(createEngine(s).alerts().some((a) => /without the original bill/.test(a.t)));
+  assert.ok(createEngine(s).alerts().some((a) => /bill not added/.test(a.t)));
   A.closeFollowup(s, { id: f, result: 'Received on WhatsApp' }, owner);
   assert.equal(s.followups[0].status, 'done');
   assert.ok(pb);

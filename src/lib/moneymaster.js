@@ -374,7 +374,7 @@ export function applyMaster(e, model, { start = e.settings.openingDate, acct = '
       const name = text(p.product || sku);
       const guess = itemWords(name);
       // the new SKU when brand and model are clear; the code of the sheet stays with the item, so the next sheet finds it
-      const fresh = makeSku(guess, e.settings.brandCodes);
+      const fresh = makeSku(guess, e.settings.brandCodes, e.items);
       it = fresh && findItem(e.items, { sku: fresh }, e.settings.brandCodes);
       if (it) it.codes = [...(it.codes || []), sku];
       else {

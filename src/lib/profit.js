@@ -3,7 +3,7 @@
 //   Total profit = what the company has now (B) − money put in now (A)
 //   and the other way round: profit before the books began + the profit of every month since.
 // Both ways must give the same number; a difference means that an entry is wrong.
-import { TODAY, daysBetween } from './format.js';
+import { TODAY, daysBetween, byNo } from './format.js';
 import { shiftPeriod } from './periods.js';
 import { billName } from './series.js';
 
@@ -110,7 +110,7 @@ export function attachProfit(e, api) {
         const sign = n.kind === 'credit' ? -1 : 1;
         lines.forEach((l) => row(back.length ? 'return' : 'note', s, l, n.date, (sign * ex(s, n.amount) * l.price) / all, back.length ? -api.unitCost(api.U(l.unit)) : 0, n.id));
       });
-    return rows.sort((a, b) => a.date.localeCompare(b.date) || String(a.sale.id).localeCompare(String(b.sale.id)));
+    return rows.sort((a, b) => a.date.localeCompare(b.date) || byNo(a.sale.id, b.sale.id));
   }
 
   /** The monthly purchase target of a staff member in a month (0 = none). */
@@ -215,7 +215,7 @@ export function attachProfit(e, api) {
           const part = fundPart(r.pb, who);
           const own = r.type === 'sale' ? ((r.sale.exp + r.sale.comm) * r.price) / (sum(r.sale.lines, (l) => l.price) || 1) : 0;
           const fair = r.type === 'sale' && pl.turnover > 0 ? (other * r.price) / pl.turnover : 0;
-          return { date: r.date, type: r.type, bill: billName(r.sale), sale: r.sale.id, pb: r.pb.id, name: api.uname(r.u), serial: r.u?.serial || '', part, price: r.price * part, cost: r.cost * part, own: own * part, fair: fair * part, profit: (r.profit - own - fair) * part };
+          return { date: r.date, type: r.type, bill: billName(r.sale), sale: r.sale.id, pb: r.pb.id, name: api.uname(r.u), serial: api.sn(r.u), mx: api.mx(r.u), part, price: r.price * part, cost: r.cost * part, own: own * part, fair: fair * part, profit: (r.profit - own - fair) * part };
         });
       const auto = Math.round(sum(items, (i) => i.own + i.fair));
       const expenses = typed(rec?.expenses) ? +rec.expenses : auto;

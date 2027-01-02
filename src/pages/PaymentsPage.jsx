@@ -5,11 +5,12 @@ import { useNavigate } from 'react-router';
 import { Badge, Button, Card, DataTable, PageHeader, SearchInput, Stat, Tabs } from '../components/ui.jsx';
 import { ReceiptDetail } from '../components/receipts.jsx';
 import { can } from '../lib/access.js';
-import { fmtDate, inr } from '../lib/format.js';
+import { fmtDate, inr, byNo } from '../lib/format.js';
 import { textMatch, useFilterParam } from '../lib/hooks.js';
 import { periodName } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+import { No } from '../components/shared.jsx';
 import { ByFilter } from '../components/entry.jsx';
 export function PaymentsPage() {
   let { c: e, S, month, user } = useStore();
@@ -21,7 +22,7 @@ export function PaymentsPage() {
   let [i, a] = useFilterParam('all');
   let [o, s] = useState('');
   let [by, setBy] = useState('');
-  let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || t.id.localeCompare(e.id));
+  let c = S.pay.filter((t) => t.type !== 'realloc').sort((e, t) => t.date.localeCompare(e.date) || byNo(t.id, e.id));
   let acctName = (x) => e.acctOf(x);
   let paidFor = (x) => e.paidFor(x);
   let billOf = (id) => e.billNo(id);
@@ -35,7 +36,7 @@ export function PaymentsPage() {
     <>
       <PageHeader
         title="Payments"
-        sub="Payments made to sellers (PM/26-27/…) and received from dealers (PR/26-27/…). Each posts to Cash & Bank automatically."
+        sub="Money paid to sellers (P-…) and received from dealers (R-…), each with its bill. Cash & Bank changes by itself."
         actions={
           can(user, 'receipts', 'full') && (
             <Button variant="ok" icon={PlusIcon} onClick={() => r('/receipts?new=1')}>
@@ -81,7 +82,7 @@ export function PaymentsPage() {
                 key: 'id',
                 label: 'No',
                 mobile: 'sub',
-                render: (e) => <span className="font-semibold">{e.id}</span>,
+                render: (e) => <No id={e.rcpt || e.id} />,
               },
               {
                 key: 'date',

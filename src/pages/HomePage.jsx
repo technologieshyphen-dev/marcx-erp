@@ -40,7 +40,7 @@ import { MyAccount } from './InvestorsPage.jsx';
 import { MoneyNowCard } from '../components/money.jsx';
 import { MoneyLines } from '../components/entry.jsx';
 import { Button, Card, Empty, Money, PageHeader, PeriodChip, Stat, cx } from '../components/ui.jsx';
-import { can, canAdd, seesCost } from '../lib/access.js';
+import { can, canAdd, isPartner, seesCost, seesTotals } from '../lib/access.js';
 import { CATEGORIES } from '../lib/catalog.js';
 import { TODAY, fmtDate, inr, inrShort } from '../lib/format.js';
 import { monthShort, periodName, periodShort } from '../lib/periods.js';
@@ -89,7 +89,7 @@ function AttentionStrip() {
     noBill.length && { t: 'Items without bill', v: noBill.length, s: 'Collect from sellers', go: '/bills', tone: 'warn' },
     c.serialPending().length && { t: 'Serial number pending', v: c.serialPending().length, s: 'Look for the sticker', go: '/stock?f=noserial', tone: 'warn' },
     noId.length && { t: 'Purchases without seller ID', v: noId.length, s: 'Aadhaar / PAN photo', go: '/bills?f=kyc', tone: 'warn' },
-    old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: full ? inr(old.reduce((a, u) => a + c.unitCost(u), 0)) : 'Offer them first', go: full ? '/reports?f=stock' : '/stock', tone: 'warn' },
+    full && old.length && { t: `Older than ${S.settings.stockDays} days`, v: old.length, s: inr(old.reduce((a, u) => a + c.unitCost(u), 0)), go: '/reports?f=stock', tone: 'warn' },
     due.length && { t: 'Follow-ups due', v: due.length, s: 'Today or late', go: '/followups?f=due', tone: 'warn' },
     low && { t: 'Money now is low', v: inr(cash), s: `below ${inr(+S.settings.minCash || 0)}`, go: '/banking', tone: 'neg' },
   ].filter(Boolean);
@@ -205,12 +205,13 @@ function OwnerHome() {
       <AttentionStrip />
       {can(user, 'sales') && <HoldCard onOpen={() => a('/sales?f=proforma')} />}
       {user.staffId && <TodayList compact />}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      {/* how much the company has, buys and sells: not for office and billing logins */}
+      {seesTotals(user) && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="In stock now" value={`${o.length} ${o.length === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `${inr(o.reduce((t, n) => t + e.unitCost(n), 0))} at purchase price` : ''} icon={BoxesIcon} onClick={() => a('/stock')} />
         <Stat label="Paid, still to come" value={`${s.length} ${s.length === 1 ? 'item' : 'items'}`} sub={seesCost(user) ? `${inr(s.reduce((t, n) => t + e.unitPaid(n), 0))} paid` : ''} icon={TruckIcon} tone="accent" onClick={() => a('/purchases?f=incoming')} />
         {full && <Stat label={`Sold in ${periodShort(month)}`} value={`${c.count} ${c.count === 1 ? 'item' : 'items'}`} sub={`Profit from sales ${inrShort(c.gross)}`} icon={ReceiptIcon} tone="ok" onClick={() => a('/sales')} />}
         <Stat label={`Bought in ${periodShort(month)}`} value={`${boughtNow} ${boughtNow === 1 ? 'item' : 'items'}`} sub="All staff together" icon={ShoppingCartIcon} tone="warn" onClick={() => a(can(user, 'staffprofit', 'full') ? '/staff-profit' : '/purchases')} />
-      </div>
+      </div>}
       {full && <div className="grid gap-5 xl:grid-cols-3">
         <Card
           title="Month by month"
@@ -298,7 +299,7 @@ function OwnerHome() {
         </Card>
         {can(user, 'partners') && <OwnMoneyCard />}
       </div>}
-      {user.role !== 'billing' && <OpsHome />}
+      {seesTotals(user) && !isPartner(user) && <OpsHome />}
       <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
         <Card
           title="Needs attention"
@@ -514,10 +515,8 @@ function StaffHome() {
   const pay = c.payroll(month).find((l) => l.st.id === me.id);
   const buys = c.purchases();
   const items = (list) => list.reduce((a, p) => a + p.lines.length, 0);
-  const money = (list) => list.reduce((a, p) => a + (+p.total || 0), 0);
   const today = buys.filter((p) => p.date === TODAY);
   const now = buys.filter((p) => c.pOf(p) === month);
-  const sold = buys.flatMap((p) => p.lines).filter((u) => c.U(u)?.status === 'sold').length;
   return (
     <>
       <PageHeader
@@ -531,20 +530,14 @@ function StaffHome() {
                 Purchase
               </Button>
             )}
-            {canAdd(user, 'sales') && (
-              <Button variant="ok" icon={ReceiptIcon} onClick={() => nav('/sales?new=1')}>
-                Sale
-              </Button>
-            )}
           </>
         }
       />
       <CheckCard />
       <PeriodChip />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="I bought today" value={items(today)} sub={inr(money(today))} icon={ShoppingCartIcon} onClick={() => nav('/purchases')} />
-        <Stat label={`I bought in ${periodShort(month)}`} value={items(now)} sub={inr(money(now))} icon={ShoppingCartIcon} tone="accent" onClick={() => nav('/purchases')} />
-        <Stat label="Sold of my items" value={sold} sub={`of ${items(buys)} I bought`} icon={BoxesIcon} tone="ok" onClick={() => nav('/purchases')} />
+        <Stat label="I bought today" value={items(today)} sub="items" icon={ShoppingCartIcon} onClick={() => nav('/purchases')} />
+        <Stat label={`I bought in ${periodShort(month)}`} value={items(now)} sub="items" icon={ShoppingCartIcon} tone="accent" onClick={() => nav('/purchases')} />
         {pay && !pay.inactive && <Stat label="My salary this month" value={inr(pay.net)} sub={pay.paid ? `${inr(pay.paid)} paid` : `On ${fmtDate(c.pRange(month).end)}`} icon={WalletIcon} tone="warn" onClick={() => nav('/payroll')} />}
       </div>
       <Card title="My last purchases" actions={<Button variant="ghost" size="sm" onClick={() => nav('/my-transactions')}>My transactions</Button>}>

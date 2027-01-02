@@ -6,7 +6,7 @@ import { KERALA_HOLIDAYS, leaveTypes, loadHolidays, officeTimes, removeHoliday, 
 import { TODAY, addDays, fmtDate, fmtDateTime, inr } from '../lib/format.js';
 import { approvalMails, importOpen, isLive } from '../lib/live.js';
 import { REPORTS, chosenReports } from '../lib/monthreport.js';
-import { lastBuyNo, lastSaleNo, nextBuyName, nextSaleName, setBuySeries, setSaleSeries, withoutSheetNo } from '../lib/series.js';
+import { lastBuyNo, nextBuyName, setBuySeries, withoutSheetNo } from '../lib/series.js';
 import { BOTTOM_DEFAULT, NAV_FLAT } from '../nav.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
@@ -255,39 +255,9 @@ export function ReportSettingsCard() {
   );
 }
 
-// ---- sale bill numbers ----------------------------------------------------------------------------------------------
+// ---- bill numbers: one series for purchases and sales -------------------------------------------------------------------
+const OTHER_NUMBERS = [['R', 'Received from a dealer'], ['P', 'Paid to a seller'], ['RET', 'Return'], ['D', 'Discount'], ['INV', 'Partner and investor money']];
 export function BillNumberCard() {
-  const { S, act, user } = useStore();
-  const prefix = S.settings.saleNo?.prefix || 'MRC';
-  const [f, setF] = useState({ prefix, next: '' });
-  const last = lastSaleNo(S, f.prefix.toUpperCase());
-  const next = f.next || String(last + 1);
-  return (
-    <Card title="Sale bill numbers" icon={HashIcon} sub={nextSaleName(S) ? `The next sale is ${nextSaleName(S)}` : 'Continues the numbers of your sheet'}>
-      <div className="grid gap-3">
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Prefix" hint="2 to 5 letters">
-            <Input value={f.prefix} maxLength={5} disabled={user.role !== 'owner'} className="font-mono uppercase" onChange={(e) => setF({ prefix: e.target.value.replace(/[^a-z]/gi, '').toUpperCase(), next: '' })} />
-          </Field>
-          <Field label="Next number" hint={last ? `Last used: ${f.prefix}-${last}` : 'Nothing used yet'}>
-            <Input type="number" inputMode="numeric" min={last + 1} value={next} disabled={user.role !== 'owner'} onChange={(e) => setF({ ...f, next: e.target.value })} />
-          </Field>
-        </div>
-        {user.role === 'owner' ? (
-          <Button className="justify-self-start" disabled={`${f.prefix}-${next}` === nextSaleName(S)} onClick={async () => (await act((s) => setSaleSeries(s, { prefix: f.prefix, next }), { action: 'Changed the sale bill number', detail: `next ${f.prefix}-${next}` }, 'Saved', { ask: { title: 'Change the sale bill number?', lines: [['Next bill now', nextSaleName(S)], ['Next bill then', `${f.prefix}-${next}`, true]], text: 'Bills that are made keep their numbers.', word: 'CHANGE', yes: 'Yes, change the number' } })) && setF({ ...f, next: '' })}>
-            Save
-          </Button>
-        ) : (
-          <Hint>Only the owner can change it.</Hint>
-        )}
-        <Hint>One running number for GST bills and normal bills together. The same number is never given twice, and a cancelled bill keeps its number.</Hint>
-      </div>
-    </Card>
-  );
-}
-
-// ---- purchase bill numbers ------------------------------------------------------------------------------------------
-export function PurchaseNumberCard() {
   const { S, c, act, user } = useStore();
   const [v, setV] = useState('');
   const [open, setOpen] = useState(false);
@@ -296,22 +266,29 @@ export function PurchaseNumberCard() {
   const next = v || now.replace('MX-', '') || String(last + 1);
   const bare = withoutSheetNo(S);
   return (
-    <Card title="Purchase bill numbers" icon={HashIcon} sub={now ? `The next purchase is ${now}` : 'Continues the numbers of your sheet'}>
+    <Card title="Bill numbers" icon={HashIcon} sub={now ? `The next bill, purchase or sale, is ${now}` : 'Continues the numbers of your sheet'}>
       <div className="grid gap-3">
         <Field label="Next number" hint={last ? `Last used: MX-${last}` : 'Nothing used yet'}>
           <div className="flex items-center gap-2">
             <b className="font-mono text-[15px]">MX-</b>
-            <Input type="number" inputMode="numeric" min={last + 1} aria-label="Next purchase number" value={next} disabled={user.role !== 'owner'} onChange={(e) => setV(e.target.value)} />
+            <Input type="number" inputMode="numeric" min={last + 1} aria-label="Next bill number" value={next} disabled={user.role !== 'owner'} onChange={(e) => setV(e.target.value)} />
           </div>
         </Field>
         {user.role === 'owner' ? (
-          <Button className="justify-self-start" disabled={`MX-${next}` === now} onClick={async () => (await act((s) => setBuySeries(s, next), { action: 'Changed the purchase bill number', detail: `next MX-${next}` }, 'Saved', { ask: { title: 'Change the purchase bill number?', lines: [['Next bill now', now], ['Next bill then', `MX-${next}`, true]], text: 'Bills that are made keep their numbers.', word: 'CHANGE', yes: 'Yes, change the number' } })) && setV('')}>
+          <Button className="justify-self-start" disabled={`MX-${next}` === now} onClick={async () => (await act((s) => setBuySeries(s, next), { action: 'Changed the bill number', detail: `next MX-${next}` }, 'Saved', { ask: { title: 'Change the number of the next bill?', lines: [['Next bill now', now], ['Next bill then', `MX-${next}`, true]], text: 'Bills that are made keep their numbers.', word: 'CHANGE', yes: 'Yes, change the number' } })) && setV('')}>
             Save
           </Button>
         ) : (
           <Hint>Only the owner can change it.</Hint>
         )}
-        <Hint>Older bills show the number of the sheet, for example MX-442, with the old PB number in small letters. Type “mrc-442” in the remark of a bill to give it its sheet number.</Hint>
+        <Hint>Purchases, sales and GST bills share this one series. It never starts again, a number is never given twice, and a cancelled bill keeps its number. An item keeps the number of its purchase for life; two items on one bill are MX-460-1 and MX-460-2.</Hint>
+        <p className="text-[12.5px] text-muted">
+          {OTHER_NUMBERS.map(([k, t]) => (
+            <span key={k} className="mr-3 inline-block">
+              {t}: <b className="text-ink">{`${k}-${(+S.n?.[k] || 0) + 1}`}</b>
+            </span>
+          ))}
+        </p>
         {bare.length > 0 && (
           <div>
             <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>

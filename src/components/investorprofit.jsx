@@ -1,12 +1,13 @@
 // The page of an investor: his money in the business, and the two buttons "Pay profit" and "Pay commission".
 // The app works nothing out here: the owner types the amount. Only the owner sees this.
 import { BanknoteIcon, HandCoinsIcon, Trash2Icon } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { canAdd } from '../lib/access.js';
 import { payInvestor } from '../lib/actions.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
-import { mailOn } from '../lib/mails.js';
 import { useStore } from '../store.jsx';
 import { EntryDate } from './entry.jsx';
+import { MailLine } from './mails.jsx';
 import { AccountField, startVia } from './money.jsx';
 import { useRemove } from './remove.jsx';
 import { Badge, Button, Field, Hint, Input, Sheet, Stat } from './ui.jsx';
@@ -16,8 +17,8 @@ function PaySheet({ p, cat, closing, onClose }) {
   const { S, c, act, user } = useStore();
   const word = cat === 'Investor profit' ? 'profit' : 'commission';
   const [f, setF] = useState({ amount: '', date: TODAY, remark: '', ...startVia(S, user, 'capital') });
-  const mail = p.email && mailOn(S.settings, word);
-  const save = async () => await act((s) => payInvestor(s, { who: p.id, cat, ...f }), { action: `Paid investor ${word}`, ref: p.name, detail: inr(+f.amount) }, `${inr(+f.amount)} ${word} paid to ${p.name}`, { ask: { title: `Pay ${word} to ${p.name}?`, amount: +f.amount, lines: [['Investor', p.name], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It is an expense: Money now and the profit go down. The investor gets an e-mail. It cannot be edited later, only taken back with a new entry.' } }) && onClose();
+  const skip = useRef(false);
+  const save = async () => await act((s) => payInvestor(s, { who: p.id, cat, ...f, noMail: skip.current }), { action: `Paid investor ${word}`, ref: p.name, detail: inr(+f.amount) }, `${inr(+f.amount)} ${word} paid to ${p.name}`, { ask: { title: `Pay ${word} to ${p.name}?`, amount: +f.amount, lines: [['Investor', p.name], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It is an expense: Money now and the profit go down. It cannot be edited later, only taken back with a new entry.', extra: <MailLine who={p.id} kind={word} skip={skip} /> } }) && onClose();
   return (
     <Sheet
       open
@@ -44,7 +45,7 @@ function PaySheet({ p, cat, closing, onClose }) {
           <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} placeholder="If you want" />
         </Field>
         <Hint>
-          It is saved as an expense “{cat}”, and Money now goes down. The {inr(closing)} in the business stays as it is. {mail ? `${p.name} gets an e-mail at ${p.email}.` : p.email ? 'The e-mail for this is switched off in Settings.' : 'No e-mail is sent, because no address is entered (Edit).'}
+          It is saved as an expense “{cat}”, and Money now goes down. The {inr(closing)} in the business stays as it is.
         </Hint>
       </div>
     </Sheet>
@@ -52,7 +53,8 @@ function PaySheet({ p, cat, closing, onClose }) {
 }
 
 export function InvestorProfit({ id }) {
-  const { c } = useStore();
+  const { c, user } = useStore();
+  const mayAdd = canAdd(user, 'investors');
   const p = c.person(id);
   const ids = c.withParts(id);
   const L = c.capLedger(ids);
@@ -68,14 +70,14 @@ export function InvestorProfit({ id }) {
         <Stat label="Total taken out" value={inr(out)} tone="warn" />
         <Stat className="col-span-2 sm:col-span-1" label="In the business now" value={inr(L.closing)} valueTone={L.closing < 0 ? 'text-neg' : ''} />
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      {mayAdd && <div className="grid gap-3 sm:grid-cols-2">
         <Button icon={BanknoteIcon} className="!h-12" onClick={() => setPay('Investor profit')}>
           Pay profit
         </Button>
         <Button icon={HandCoinsIcon} variant="secondary" className="!h-12" onClick={() => setPay('Investor commission')}>
           Pay commission
         </Button>
-      </div>
+      </div>}
       <section aria-label="Paid till now" className="grid gap-2">
         <h3 className="text-[15px] font-bold">
           Paid till now <span className="num font-normal text-muted">{inr(paid.reduce((a, x) => a + x.amount, 0))}</span>
@@ -89,7 +91,7 @@ export function InvestorProfit({ id }) {
                   <span className="block text-[12px] text-muted">{[c.acctOf(x), x.remarks].filter(Boolean).join(' · ')}</span>
                 </span>
                 <b className="num">{inr(x.amount)}</b>
-                <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10 text-neg" icon={Trash2Icon} aria-label={`${del.word} this payment`} onClick={() => del.ask(x.id)} />
+                {mayAdd && <Button size="icon-sm" variant="ghost" className="min-h-10 min-w-10 text-neg" icon={Trash2Icon} aria-label={`${del.word} this payment`} onClick={() => del.ask(x.id)} />}
               </li>
             ))}
           </ul>

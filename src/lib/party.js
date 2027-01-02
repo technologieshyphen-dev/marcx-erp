@@ -11,13 +11,13 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   const rows = [];
   if (+k.opening) rows.push({ date: S.settings.openingDate, type: 'Old balance, from before the books', ref: '', what: k.openingNote || '', debit: k.opening > 0 ? +k.opening : 0, credit: k.opening < 0 ? -k.opening : 0 });
   // debit = they owe us more; credit = they owe us less (or we owe them)
-  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Normal bill' : 'GST bill', ref: c.billNo(s.id), what: s.lines.map((l) => c.uname(c.U(l.unit))).filter(Boolean).join(', '), debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
+  sales.forEach((s) => rows.push({ date: s.date, type: s.tax === 'bos' ? 'Normal bill' : 'GST bill', ref: c.billNo(s.id), what: s.lines.map((l) => `${c.mx(l.unit)} ${c.uname(c.U(l.unit))}`.trim()).join(', '), debit: c.saleTotal(s), credit: 0, go: `/sales?open=${encodeURIComponent(s.id)}` }));
   notes.forEach((n) =>
     rows.push({
       date: n.date,
       type: n.units?.length ? 'Sales return' : n.discount ? 'Discount' : n.kind === 'credit' ? 'Credit note' : 'Debit note',
       ref: n.id,
-      what: n.reason,
+      what: [n.item && c.mx(n.item), c.billNo(n.invoice), n.reason].filter(Boolean).join(' · '),
       debit: n.kind === 'debit' ? n.amount : 0,
       credit: n.kind === 'credit' ? n.amount : 0,
     })
@@ -29,12 +29,13 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
       const key = p.rcpt || p.id;
       receipts[key] ||= { date: p.date, type: p.doc ? 'Receipt' : 'Receipt (advance)', ref: key, debit: 0, credit: 0, mode: p.mode, utr: p.utr || '', shot: (S.receipts || []).find((r) => r.id === key)?.shot || null, rcpt: key };
       receipts[key].credit += p.amount;
+      receipts[key].what = [receipts[key].what, p.doc ? c.paidFor(p) : ''].filter(Boolean).join(' + ');
     });
   rows.push(...Object.values(receipts));
   pay.filter((p) => p.type === 'refund' && (p.contact === id || sales.some((s) => s.id === p.doc))).forEach((p) => rows.push({ date: p.date, type: 'Refund paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
-  bills.forEach((b) => rows.push({ date: b.date, type: 'Purchase bill (we owe)', ref: c.billNo(b.id), what: b.lines.map((u) => c.uname(c.U(u))).filter(Boolean).join(', '), debit: 0, credit: b.total, go: `/purchases?open=${encodeURIComponent(b.id)}` }));
-  pret.forEach((r) => rows.push({ date: r.date, type: 'Purchase return', ref: r.id, debit: r.amount, credit: 0 }));
-  pay.filter((p) => p.kind === 'out' && !p.type && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
+  bills.forEach((b) => rows.push({ date: b.date, type: 'Purchase bill (we owe)', ref: c.billNo(b.id), what: b.lines.map((u) => (b.lines.length > 1 ? `${c.mx(u)} ${c.uname(c.U(u))}` : c.uname(c.U(u)))).filter(Boolean).join(', '), debit: 0, credit: b.total, go: `/purchases?open=${encodeURIComponent(b.id)}` }));
+  pret.forEach((r) => rows.push({ date: r.date, type: 'Purchase return', ref: r.id, what: c.billNo(r.pb), debit: r.amount, credit: 0 }));
+  pay.filter((p) => p.kind === 'out' && !p.type && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Paid to them', ref: p.id, what: c.billNo(p.doc), debit: p.amount, credit: 0, mode: p.mode }));
   pay.filter((p) => p.kind === 'out' && p.doc === `OPEN:${id}`).forEach((p) => rows.push({ date: p.date, type: 'Old balance paid to them', ref: p.id, debit: p.amount, credit: 0, mode: p.mode }));
   pay.filter((p) => p.type === 'sellerRefund' && bills.some((b) => b.id === p.doc)).forEach((p) => rows.push({ date: p.date, type: 'Refund received from them', ref: p.id, debit: 0, credit: p.amount, mode: p.mode }));
   rows.sort((a, b) => a.date.localeCompare(b.date) || (a.debit ? -1 : 1));

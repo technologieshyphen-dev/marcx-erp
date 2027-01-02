@@ -7,6 +7,7 @@ import { effects } from '../src/lib/effects.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays } from '../src/lib/format.js';
 import { buildReports } from '../src/lib/monthreport.js';
+import { shownIn } from '../src/lib/names.js';
 import { removeMany, restoreBin } from '../src/lib/remove.js';
 import { lastSaleNo, nextSaleName, setBuySeries, setSaleSeries } from '../src/lib/series.js';
 import { createEmptyData } from '../src/lib/setup.js';
@@ -114,7 +115,7 @@ test('3: closed with a discount: bill paid, ₹1,000 less profit, no money and n
   assert.ok(c.ledger(dealer).rows.some((r) => r.type === 'Discount' && r.credit === 1000));
   assert.equal(c.monthPL(c.pOf(note)).discounts, 1000);
   const [report] = buildReports(s, { from: addDays(TODAY, -60), to: TODAY }, ['discounts']);
-  assert.deepEqual(report.rows, [[TODAY, 'Blue Traders', c.billNo(bills[0]), 1000, 'Dealer paid less', 'Owner', note.id]]);
+  assert.deepEqual(report.rows, [[TODAY, 'Blue Traders', shownIn(s, c.billNo(bills[0])), 1000, 'Dealer paid less', 'Owner', shownIn(s, note.id)]]);
 });
 
 test('3: split over several bills: the newest one gets the discount, or the one the owner picks', () => {
@@ -224,9 +225,9 @@ test('3: a staff login that sells asks for payment and discount together; nothin
   assert.deepEqual([due(s, bills[0]), s.receipts.length, s.notes[0].by], [0, 1, 'Owner']);
 });
 
-test('a staff login that sells opens its pages, also when somebody else bought the item', () => {
+test('an office login that sells opens its pages, also when somebody else bought the item', () => {
   const { s } = shop(5000, 6000);
-  const seller = { id: 'USR9', name: 'Seller', role: 'staff', active: true, staffId: 'S9', adds: ['purchases', 'sales'] };
+  const seller = { id: 'USR9', name: 'Seller', role: 'ops', active: true, staffId: 'S9', adds: ['purchases', 'sales'] };
   s.users.push(seller);
   s.staff.push({ id: 'S9', name: 'Seller' });
   s.sales[0].enteredBy = seller.id;

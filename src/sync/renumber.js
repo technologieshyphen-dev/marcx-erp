@@ -4,16 +4,16 @@
 // already moved on, the numbers this browser gave are shifted up by the difference — in the record ids and
 // everywhere they are mentioned — so both bills are kept, each with its own number.
 
-// PM/26-27/0001, the temporary stock numbers TMP-26-0001, proformas PF-26-0001 and the running numbers MRC-440 (sales) and MX-444 (purchases)
-const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})|\b((?:MX|TMP|PF)-\d{2})-(\d{4,})|\b([A-Z]{2,5})-(\d{1,6})\b/g;
+// R-27, P-119, MX-451 (and its items MX-451-2): the running numbers. PM/26-27/0001, TMP-26-0001, PF-26-0001: numbers of before and inside ones
+const NUM_RE = /([A-Z]{1,5}\/\d{2}-\d{2})\/(\d{4,})|\b((?:MX|TMP|PF)-\d{2})-(\d{4,})|\b([A-Z]{1,5})-(\d{1,6})\b/g;
 
-/** { 'PB/26-27': { after: 4, by: 1 } } : numbers above 4 that this browser gave become +1. */
+/** { MX: { after: 451, upto: 452, by: 1 } } : the numbers 452 that this browser gave become +1. Nothing else does: R-32 is also a gas. */
 export function shiftsFor(clientBase = {}, clientNow = {}, server = {}) {
   const out = {};
   for (const [series, now] of Object.entries(clientNow || {})) {
     const base = +clientBase?.[series] || 0;
     const srv = +server?.[series] || 0;
-    if (+now > base && srv > base) out[series] = { after: base, by: srv - base };
+    if (+now > base && srv > base) out[series] = { after: base, upto: +now, by: srv - base };
   }
   return out;
 }
@@ -27,7 +27,7 @@ export function renameText(text, shifts) {
     const series = doc || temp || plain;
     const num = docNum || tempNum || plainNum;
     const s = Object.hasOwn(shifts, series) ? shifts[series] : null;
-    if (!s || +num <= s.after) return all;
+    if (!s || +num <= s.after || +num > (s.upto ?? Infinity)) return all;
     return `${series}${doc ? '/' : '-'}${plain ? +num + s.by : String(+num + s.by).padStart(4, '0')}`;
   });
 }
@@ -42,7 +42,9 @@ export function renameDeep(value, shifts) {
 
 /** The whole local book after the server renamed numbers this browser gave. */
 export function renameState(state, shifts) {
-  const next = renameDeep(state, shifts);
+  // numbers given after that save was sent move as well
+  const all = Object.fromEntries(Object.entries(shifts).map(([k, s]) => [k, { ...s, upto: Math.max(+s.upto || 0, +state.n?.[k] || 0) }]));
+  const next = renameDeep(state, all);
   next.n = { ...(state.n || {}) };
   for (const [series, s] of Object.entries(shifts)) next.n[series] = (+next.n[series] || 0) + s.by;
   return next;

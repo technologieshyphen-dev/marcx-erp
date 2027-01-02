@@ -1,16 +1,20 @@
 // Shared pieces for partners' and investors' capital accounts.
-import { BanIcon, PrinterIcon, Share2Icon } from 'lucide-react';
-import { useState } from 'react';
+import { BanIcon, PencilIcon, PrinterIcon, Share2Icon } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { CAPITAL_KINDS, GROUPS } from '../lib/capital.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
+import { shown } from '../lib/names.js';
 import { addCapitalEntry, moveCapital } from '../lib/actions.js';
 import { useStore } from '../store.jsx';
 import { EntryDate } from './entry.jsx';
 import { AccountField, startVia } from './money.jsx';
+import { capitalMail } from '../lib/mails.js';
+import { useChange } from '../lib/useChange.js';
+import { MailLine } from './mails.jsx';
 import { useRemove } from './remove.jsx';
 import { Badge, Button, DataTable, Field, Hint, Input, Modal, Segmented, Select, Sheet, Stat } from './ui.jsx';
 
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const esc = (s) => shown(String(s ?? '')).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /** Opens a clean printable page (Save as PDF from the print dialog). */
 export function printTable(title, sub, head, rows, foot = []) {
@@ -39,6 +43,7 @@ export function StatementBody({ who }) {
   const p = c.person(who);
   const ids = c.withParts(who);
   const [part, setPart] = useState('');
+  const [edit, setEdit] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(TODAY);
   const L = c.capLedger(part || ids, from, to || '9999-12-31');
@@ -114,15 +119,23 @@ export function StatementBody({ who }) {
             label: '',
             render: (r) =>
               mayVoid && r.id !== 'open' && !r.closing && !(r.opening && S.settings.openingFinal) && !(r.share && ['profit_credit', 'loss_debit'].includes(r.kind)) && (
-                <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => (r.isPaid ? delPaid : del).ask(r.id)}>
-                  {r.isPaid ? 'Delete' : 'Cancel entry'}
-                </Button>
+                <span className="flex flex-wrap gap-1">
+                  {!r.isPaid && !r.opening && !r.share && !r.forMonth && !r.pair && KIND_WORDS[r.kind] && (
+                    <Button size="sm" variant="ghost" icon={PencilIcon} onClick={() => setEdit(r.id)}>
+                      Edit
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" icon={BanIcon} className="text-neg" onClick={() => (r.isPaid ? delPaid : del).ask(r.id)}>
+                    {r.isPaid ? 'Delete' : 'Cancel entry'}
+                  </Button>
+                </span>
               ),
           },
         ]}
       />
       {del.ui}
       {delPaid.ui}
+      {edit && <EditCapital id={edit} onClose={() => setEdit('')} />}
     </div>
   );
 }
@@ -161,7 +174,17 @@ export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose
   const p = f.who ? c.person(f.who) : null;
   const group = p ? c.groupOf(p) : '';
   const kinds = ['introduced', 'withdrawn', ...(!p || p.kind === 'partner' ? ['drawings'] : [])];
-  const mail = p && (p.email || c.person(c.ownerOf(p)).email);
+  const skip = useRef(false); // "Do not send this time"
+  const mail = p && capitalMail(f.kind, p.kind === 'partner' || !!c.ownerOf(p));
+  const save = async () =>
+    await act((s) => addCapitalEntry(s, { ...f, noMail: skip.current }), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved', {
+      ask: {
+        title: `${CAPITAL_KINDS[f.kind].label}: ${p.name}?`,
+        amount: +f.amount,
+        lines: [['Who', p.name], ['Amount', inr(+f.amount || 0), true], [CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received by' : 'Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)], ['His total in MARCX', `${inr(c.putIn(c.withParts(c.ownerOf(p) || p.id)))} → ${inr(c.putIn(c.withParts(c.ownerOf(p) || p.id)) + (CAPITAL_KINDS[f.kind].cash === 'in' ? 1 : -1) * (+f.amount || 0))}`], f.remark && ['Remark', f.remark]].filter(Boolean),
+        extra: group !== 'company' && <MailLine who={p.id} kind={mail} skip={skip} />,
+      },
+    }) && onClose();
   return (
     <Sheet
       open
@@ -172,7 +195,7 @@ export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!f.who || !(+f.amount > 0)} onClick={async () => await act((s) => addCapitalEntry(s, f), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved', { ask: { title: `${CAPITAL_KINDS[f.kind].label}: ${p.name}?`, amount: +f.amount, lines: [['Who', p.name], ['Amount', inr(+f.amount || 0), true], [CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received by' : 'Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)], f.remark && ['Remark', f.remark]].filter(Boolean) } }) && onClose()}>
+          <Button disabled={!f.who || !(+f.amount > 0)} onClick={save}>
             Save
           </Button>
         </>
@@ -196,7 +219,60 @@ export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose
           </Field>
         </div>
         {f.kind === 'drawings' && <Hint>A drawing is not an expense. It goes off the partner’s own account.</Hint>}
-        {p && group !== 'company' && <Hint>{mail ? `Proof with the entry number goes to ${mail}.` : `No e-mail address is entered for ${p.name}, so no proof is sent.`}</Hint>}
+      </div>
+    </Sheet>
+  );
+}
+
+/** Correct a saved entry: amount, date, how it was paid, remark. The person gets a short correction by e-mail. */
+function EditCapital({ id, onClose }) {
+  const { S, c } = useStore();
+  const change = useChange();
+  const x = S.capital.find((y) => y.id === id);
+  const p = c.person(x.who);
+  const [f, setF] = useState({ amount: String(x.amount), date: x.date, acct: x.acct || '', mode: x.mode, remark: x.remark || '', reason: '' });
+  // somebody who never got a mail about this entry would not understand a correction
+  const skip = useRef(!(S.mails || []).some((m) => m.ref === x.id && m.ok));
+  const word = KIND_WORDS[x.kind];
+  const save = async () =>
+    await change('editCapital', { id, ...f, amount: +f.amount, get noMail() { return skip.current; } }, {
+      ref: `${p.name} · ${x.id}`,
+      okMessage: 'Entry corrected',
+      ask: {
+        title: `Correct the entry of ${p.name}?`,
+        amount: +f.amount,
+        lines: [['Who', p.name], ['What', word], ['Amount', +f.amount === x.amount ? inr(x.amount) : `${inr(x.amount)} → ${inr(+f.amount || 0)}`, true], ['Date', f.date === x.date ? fmtDate(x.date) : `${fmtDate(x.date)} → ${fmtDate(f.date)}`], ['How', c.acctOf(f)], ['Reason', f.reason]],
+        extra: <MailLine who={x.who} kind={capitalMail(x.kind, p.kind === 'partner' || !!c.ownerOf(p))} skip={skip} />,
+      },
+    }) && onClose();
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={`Correct ${word.toLowerCase()} of ${p.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!(+f.amount > 0) || f.reason.trim().length < 4} onClick={save}>
+            Save change
+          </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Amount" required>
+          <Input type="number" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+        </Field>
+        <EntryDate value={f.date} onChange={(date) => setF({ ...f, date })} />
+        <AccountField className="col-span-2" label={CAPITAL_KINDS[x.kind].cash === 'in' ? 'Received by' : 'Paid by'} use="capital" acct={f.acct} mode={f.mode} onChange={(v) => setF({ ...f, ...v })} />
+        <Field label="Remark" className="col-span-2">
+          <Input value={f.remark} onChange={(e) => setF({ ...f, remark: e.target.value })} />
+        </Field>
+        <Field label="Why is it changed?" required className="col-span-2">
+          <Input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="Typed the wrong amount" />
+        </Field>
       </div>
     </Sheet>
   );

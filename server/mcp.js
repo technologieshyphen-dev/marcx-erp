@@ -12,6 +12,7 @@ import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY } from '../src/lib/format.js';
 import { partyBook } from '../src/lib/party.js';
+import { shownIn } from '../src/lib/names.js';
 import { buyName } from '../src/lib/series.js';
 import { diffState } from '../src/sync/diff.js';
 import { renameDeep } from '../src/sync/renumber.js';
@@ -279,8 +280,8 @@ async function handleRpc(msg, user, ctx) {
       try {
         rateLimit(user.id);
         const result = await tool.run(msg.params?.arguments || {}, user, ctx);
-        const text = typeof result === 'string' ? result : JSON.stringify(result, null, 1);
-        return reply({ content: [{ type: 'text', text }], structuredContent: typeof result === 'object' ? result : undefined, isError: false });
+        const out = inShort(ctx.book, result);
+        return reply({ content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out, null, 1) }], structuredContent: typeof out === 'object' ? out : undefined, isError: false });
       } catch (e) {
         return reply({ content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true });
       }
@@ -290,10 +291,14 @@ async function handleRpc(msg, user, ctx) {
   }
 }
 
+/** Every number of before in an answer is written as it is called today. `id` stays: other tools find the record by it. */
+const inShort = (e, v, key = '') => (!e || key === 'id' ? v : typeof v === 'string' ? shownIn(e, v) : Array.isArray(v) ? v.map((x) => inShort(e, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inShort(e, x, k)])) : v);
+
 async function load(user, ctx) {
   const r = await ctx.repo();
   const { state } = await r.loadState();
   const view = redactFor(state, user);
+  ctx.book = view;
   return { r, state, view, c: createEngine(view) };
 }
 
@@ -331,6 +336,11 @@ const findParty = (c, S, q) => {
   if (loose.length === 1) return loose[0];
   if (loose.length > 1) throw new Error(`More than one party matches "${q}": ${loose.slice(0, 6).map((k) => `${k.name} (${k.phone})`).join(', ')} — use the phone number`);
   throw new Error(`No party found for "${q}"`);
+};
+/** One item by its serial / IMEI, its number (MX-451) or the code the app keeps it under. */
+const unitBy = (S, c, q) => {
+  const t = String(q || '').trim().toUpperCase();
+  return S.units.find((u) => u.serial.toUpperCase() === t) || S.units.find((u) => u.id.toUpperCase() === t || c.mx(u).toUpperCase() === t);
 };
 const round = (n) => Math.round((+n || 0) * 100) / 100;
 const need = (ok, msg) => {
@@ -377,9 +387,9 @@ const TOOLS = [
       const hit = (...v) => v.some((x) => String(x || '').toLowerCase().includes(q));
       const cost = seesCost(user);
       return {
-        units: S.units.filter((u) => hit(u.serial, u.id, c.skuWords(u), `${u.brand} ${u.model}`)).slice(0, 20).map((u) => ({ id: u.id, item: c.uname(u), sku: u.sku, serial: u.serial, condition: u.cond, status: u.status, cost: cost ? u.price : undefined, bill: u.pb, sale: u.sale || undefined })),
+        units: S.units.filter((u) => hit(u.serial, u.id, c.mx(u), c.skuWords(u), `${u.brand} ${u.model}`)).slice(0, 20).map((u) => ({ id: u.id, number: c.mx(u), item: c.uname(u), sku: u.sku, serial: u.serial, condition: u.cond, status: u.status, cost: cost ? u.price : undefined, bill: u.pb, sale: u.sale || undefined })),
         parties: S.contacts.filter((k) => hit(k.name, k.phone, k.place)).slice(0, 10).map((k) => ({ id: k.id, name: k.name, phone: k.phone, types: k.types, place: k.place })),
-        sales: S.sales.filter((s) => hit(s.id)).slice(0, 10).map((s) => ({ id: s.id, date: s.date, buyer: c.C(s.contact).name, net: c.saleNet(s), due: c.saleDue(s), status: c.saleState(s).stage, payment: c.salePay(s) })),
+        sales: S.sales.filter((s) => hit(s.id, c.billNo(s.id))).slice(0, 10).map((s) => ({ id: s.id, bill: c.billNo(s.id), date: s.date, buyer: c.C(s.contact).name, net: c.saleNet(s), due: c.saleDue(s), status: c.saleState(s).stage, payment: c.salePay(s) })),
         purchases: S.purchases.filter((p) => hit(p.id, c.billNo(p.id))).slice(0, 10).map((p) => ({ id: p.id, bill: c.billNo(p.id), date: p.date, seller: c.C(p.contact).name, total: cost ? c.pbNet(p) : undefined, due: cost ? c.pbDue(p) : undefined, status: p.status })),
         items: S.items.filter((i) => hit(codesOf(i).join(' '), i.brand, i.model)).slice(0, 10).map((i) => ({ id: i.id, sku: i.sku, name: `${i.brand} ${i.model}`, category: i.cat })),
       };
@@ -610,7 +620,7 @@ const TOOLS = [
       properties: {
         buyer_name: { type: 'string' },
         buyer_phone: { type: 'string' },
-        items: { type: 'array', items: { type: 'object', properties: { serial: { type: 'string', description: 'Serial / IMEI or stock no' }, price: { type: 'number' } }, required: ['serial', 'price'] } },
+        items: { type: 'array', items: { type: 'object', properties: { serial: { type: 'string', description: 'Serial / IMEI, or the item number (MX-…)' }, price: { type: 'number' } }, required: ['serial', 'price'] } },
         tax: { type: 'string', enum: ['margin', 'full', 'bos'], description: 'margin = GST bill on the margin (default), full = GST bill with 18% on top of the price, bos = Normal bill' },
         note: { type: 'string' },
       },
@@ -619,11 +629,10 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false },
     allowed: (u) => canAdd(u, 'sales'),
     async run(a, user, ctx) {
-      const { view: S } = await load(user, ctx);
+      const { view: S, c } = await load(user, ctx);
       need(!(user.role === 'billing' && a.tax === 'bos'), 'Your login makes GST bills only');
       const lines = (a.items || []).map((it) => {
-        const q = String(it.serial || '').trim().toUpperCase();
-        const u = S.units.find((x) => x.serial.toUpperCase() === q || x.id.toUpperCase() === q);
+        const u = unitBy(S, c, it.serial);
         need(u, `No unit with serial ${it.serial}`);
         return { unit: u.id, price: +it.price };
       });
@@ -671,7 +680,7 @@ const TOOLS = [
     async run(a, user, ctx) {
       const { view: S, c } = await load(user, ctx);
       const units = (a.serials || []).map((sn) => {
-        const u = S.units.find((x) => x.serial.toUpperCase() === String(sn).trim().toUpperCase());
+        const u = unitBy(S, c, sn);
         need(u, `No unit with serial ${sn}`);
         return u;
       });
@@ -698,7 +707,7 @@ TOOLS.push(
     inputSchema: {
       type: 'object',
       properties: {
-        purchase: { type: 'string', description: 'Purchase bill no (MX-… or PB/…) — or give serial instead' },
+        purchase: { type: 'string', description: 'Purchase bill no (MX-…) — or give serial instead' },
         serial: { type: 'string', description: 'Serial / IMEI of the unit' },
         type: { type: 'string', enum: ['bill', 'warranty', 'photo', 'box', 'pan', 'other_id', 'other'] },
         file_url: { type: 'string', description: 'https link to a JPG / PNG / WebP / PDF (max 4 MB)' },
@@ -715,11 +724,11 @@ TOOLS.push(
     annotations: { readOnlyHint: false, destructiveHint: false },
     allowed: (u) => can(u, 'bills', 'own') || can(u, 'purchases', 'own'),
     async run(a, user, ctx) {
-      const { r, state, view } = await load(user, ctx);
+      const { r, state, view, c } = await load(user, ctx);
       let unit = null;
       let pbId = (state.purchases || []).find((p) => p.id === a.purchase || buyName(p) === String(a.purchase || '').toUpperCase())?.id || a.purchase;
       if (a.serial) {
-        unit = view.units.find((u) => u.serial.toUpperCase() === String(a.serial).trim().toUpperCase());
+        unit = unitBy(view, c, a.serial);
         need(unit, `No unit with serial ${a.serial}`);
         pbId = unit.pb;
       }
@@ -777,7 +786,7 @@ TOOLS.push(
         .filter((u) => S.purchases.find((p) => p.id === u.pb)?.contact)
         .map((u) => {
           const pb = c.P(u.pb);
-          return { serial: u.serial, item: c.uname(u), status: c.billStatusOf(u), purchase: pb.id, bought_on: pb.date, days: c.unitAge(u), seller: c.C(pb.contact).name, seller_phone: c.C(pb.contact).phone, bought_by: c.staffName(pb.staff) };
+          return { number: c.mx(u), serial: u.serial, item: c.uname(u), status: c.billStatusOf(u), purchase: c.billNo(pb.id), bought_on: pb.date, days: c.unitAge(u), seller: c.C(pb.contact).name, seller_phone: c.C(pb.contact).phone, bought_by: c.staffName(pb.staff) };
         });
       return { count: rows.length, units: rows.slice(0, MAX_ROWS) };
     },

@@ -17,8 +17,8 @@ const WAIT_MS = 600;
 const WAIT_MONEY_MS = 1500;
 
 function ConfirmDialog({ ask, done }) {
-  // `amount`: the money of this entry, named on the button · `stop`: it cannot be saved, only say why
-  const { title, text, lines = [], effect, money, amount, yes: words, no = 'Cancel', word, code, tone = 'primary', warn, backup, run, stop } = ask;
+  // `amount`: the money of this entry, named on the button · `extra`: more to choose, e.g. "Do not send this e-mail" · `stop`: it cannot be saved, only say why
+  const { title, text, lines = [], effect, money, amount, yes: words, no = 'Cancel', word, code, tone = 'primary', warn, backup, run, stop, extra } = ask;
   // where money is saved the button names the amount
   const yes = amount > 0 && !words ? `Yes, save ${inr(amount)}` : words || 'Yes, save';
   const wait = amount !== undefined || effect?.money || effect?.lines?.length ? WAIT_MONEY_MS : WAIT_MS;
@@ -89,15 +89,17 @@ function ConfirmDialog({ ask, done }) {
               {lines.filter(Boolean).map((l, i) => {
                 const [label, value, bold] = Array.isArray(l) ? l : ['', l];
                 const whole = typeof value === 'string' && value.length <= 24; // an amount or a date is never broken
+                const stacked = !whole && typeof value === 'string' && label.length + value.length > 44; // the item on its own line, what it gets under it
                 return (
-                  <div key={i} className="flex items-baseline justify-between gap-4 px-3.5 py-2">
-                    {label && <dt className={cx('text-muted', whole ? 'min-w-0 break-words' : 'shrink-0')}>{label}</dt>}
+                  <div key={i} className={cx('px-3.5 py-2', stacked ? 'grid gap-0.5' : 'flex items-baseline justify-between gap-4')}>
+                    {label && <dt className={cx('text-muted', whole || stacked ? 'min-w-0 break-words' : 'shrink-0')}>{label}</dt>}
                     <dd className={cx(whole ? 'shrink-0' : 'min-w-0 break-words', label && 'text-right', bold && 'font-bold')}>{value}</dd>
                   </div>
                 );
               })}
             </dl>
           )}
+          {extra}
           <EffectBlock effect={effect} className="mt-3" />
           {!effect?.now && !effect?.mine && money !== undefined && !money && <p className="mt-3 text-[13.5px] font-semibold">Money now does not change.</p>}
           {backup && <p className="mt-3 text-[13px] text-muted">A full backup goes to Google Drive first. If it fails, nothing is changed.</p>}

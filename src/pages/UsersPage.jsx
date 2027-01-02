@@ -32,11 +32,11 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { ADD_AREAS, AREAS, addAreasFor, PERMISSIONS, PRICE_SHOWN, ROLES, STRONG_ROLES, can, passwordProblem, priceShown, roleAdds, teamsOf } from '../lib/access.js';
+import { ADD_AREAS, AREAS, PARTNER_ACTIONS, addAreasFor, PERMISSIONS, PRICE_SHOWN, ROLES, STRONG_ROLES, can, passwordProblem, priceShown, roleAdds, teamsOf } from '../lib/access.js';
 import { saveUser, staffWithoutLogin } from '../lib/actions.js';
 import { Sessions } from '../components/mylogin.jsx';
 import { api } from '../sync/client.js';
-import { fmtDateTime } from '../lib/format.js';
+import { fmtDateTime, waNumber } from '../lib/format.js';
 import { useRemove } from '../components/remove.jsx';
 import { useStore } from '../store.jsx';
 /** Everything here is confirmed with the code from the company mailbox, checked on the server. */
@@ -132,9 +132,10 @@ function UserForm({ user, onClose }) {
                       ['Role', user && was.role !== a.role ? `${ROLES[was.role].label} → ${ROLES[a.role].label}` : ROLES[a.role].label, user && was.role !== a.role],
                       a.email && ['E-mail', a.email],
                       ['Password', s ? 'The one you typed. It must be changed at the first sign-in' : user ? 'Stays' : 'They choose it with the login link'],
+                      a.role === 'partner' && ['May do', (Array.isArray(a.adds) ? a.adds : []).map((k) => PARTNER_ACTIONS.find(([x]) => x === k)?.[1].replace('May ', '')).filter(Boolean).join(', ') || 'Nothing, only look'],
                       !strong && a.role !== 'investor' && ['May add', (Array.isArray(a.adds) ? a.adds : roleAdds(a.role)).map((k) => ADD_AREAS.find(([x]) => x === k)?.[1].split(' (')[0]).join(', ') || 'Nothing'],
                     ],
-                    warn: a.role === 'owner' && was.role !== 'owner' ? 'An owner sees and changes everything, and can delete.' : a.role === 'admin' && was.role !== 'admin' ? 'An admin sees all prices, buyers and the profit. Deleting, logins, security and “Live” stay with you.' : '',
+                    warn: a.role === 'partner' && was.role !== 'partner' ? 'A partner sees all prices, buyers, the profit and who invested. No staff salaries, no ID photos, no logins.' : a.role === 'owner' && was.role !== 'owner' ? 'An owner sees and changes everything, and can delete.' : a.role === 'admin' && was.role !== 'admin' ? 'An admin sees all prices, buyers and the profit. Deleting, logins, security and “Live” stay with you.' : '',
                     text: ends ? 'All phones and computers with this login are signed out at once.' : undefined,
                     yes: user ? 'Yes, save' : 'Yes, make the login',
                   },
@@ -200,7 +201,7 @@ function UserForm({ user, onClose }) {
         <Field label="Role">
           <div className="grid gap-2 sm:grid-cols-2">
             {Object.entries(ROLES)
-              .filter(([e]) => i.role === 'owner' || !['owner', 'admin', 'accountant'].includes(e) || user?.id === i.id)
+              .filter(([e]) => i.role === 'owner' || !STRONG_ROLES.includes(e) || user?.id === i.id)
               .map(([e, t]) => (
               <button
                 key={e}
@@ -244,7 +245,7 @@ function UserForm({ user, onClose }) {
             />
           </Field>
         )}
-        {a.role !== 'investor' && (
+        {!['investor', 'partner'].includes(a.role) && (
           <Field label="Staff name of this login" required={a.role === 'staff'} hint={a.role === 'staff' ? '“Bought by” and “Sold by” are filled from it. They see only their own work and salary.' : '“Bought by” and “Sold by” are filled from it'}>
             <Select
               value={a.staffId || ''}
@@ -254,10 +255,10 @@ function UserForm({ user, onClose }) {
           </Field>
         )}
         {!['investor', 'owner', 'admin'].includes(a.role) && (
-          <Field label="May add new entries in">
+          <Field label={a.role === 'partner' ? 'What this partner may do' : 'May add new entries in'} hint={a.role === 'partner' ? 'Nothing ticked: the login only looks. A ticked action goes through the check window like yours, and nothing saved can be changed' : undefined}>
             <div className="grid gap-x-4 sm:grid-cols-2">
               {addAreasFor(a.role).map(([k, label]) => {
-                let list = Array.isArray(a.adds) ? a.adds : roleAdds(a.role);
+                let list = Array.isArray(a.adds) ? a.adds : a.role === 'partner' ? [] : roleAdds(a.role);
                 return (
                   <label key={k} className="flex min-h-10 cursor-pointer items-center gap-3 text-[13.5px]">
                     <input type="checkbox" className="h-5 w-5" checked={list.includes(k)} onChange={(e) => d({ adds: e.target.checked ? [...list, k] : list.filter((x) => x !== k) })} /> {label}
@@ -268,7 +269,7 @@ function UserForm({ user, onClose }) {
           </Field>
         )}
         {a.role === 'investor' && (
-          <Field label="Whose account" required hint="They see only this account, with everything that belongs to it. They cannot change anything.">
+          <Field label="Whose account" required hint="They see only this account: money put in and taken out, profit share, payments. They cannot change anything.">
             <Select
               value={a.investorId}
               onChange={(e) =>
@@ -276,16 +277,16 @@ function UserForm({ user, onClose }) {
                   investorId: e.target.value,
                 })
               }
-              options={S.investors.filter((e) => !e.of).map((e) => [e.id, `${e.name} (${e.kind === 'partner' ? 'partner' : 'investor'})`])}
+              options={S.investors.filter((e) => !e.of).map((e) => [e.id, `${e.name}${e.kind === 'partner' ? ' (partner)' : ''}`])}
             />
           </Field>
         )}
-        {!['investor', 'owner', 'admin'].includes(a.role) && i.role === 'owner' && (
+        {!['investor', 'owner', 'admin', 'partner'].includes(a.role) && i.role === 'owner' && (
           <Field label="Price shown" hint="The only selling price this login sees, on every page and in every export. A sale starts from it: retail, or wholesale if only that is shown.">
             <Segmented value={priceShown(a)} onChange={(v) => d({ priceShown: v })} options={PRICE_SHOWN} />
           </Field>
         )}
-        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by WhatsApp or e-mail, or show a QR code. They choose the password themselves." />}
+        {!user && <Toggle checked={own} onChange={(v) => (setOwn(v), c(''))} label="They get a login link" hint="You send it by WhatsApp. They choose the password themselves." />}
         {(user || !own) && <Field
           label={user ? 'New password (leave empty to keep)' : 'Password'}
           required={!user}
@@ -302,7 +303,7 @@ function UserForm({ user, onClose }) {
         </Field>}
         {user && mode === 'server' && (
           <Field label="Signed in on">
-            <Sessions id={user.id} refresh={signedOut} />
+            <Sessions id={user.id} name={user.name} refresh={signedOut} />
             {user.id !== i.id && (
               <Button
                 size="sm"
@@ -371,40 +372,60 @@ function RoleMatrix() {
     </div>
   );
 }
-const PHONE = /^\+?\d{10,15}$/;
-/** The number as WhatsApp wants it: with 91 for India, digits only. */
-const waNumber = (v) => {
-  const d = String(v || '').replace(/\D/g, '');
-  return /^[6-9]\d{9}$/.test(d) ? `91${d}` : d;
-};
+const phoneOf = (S, u) => u.phone || S.staff.find((x) => x.id === u.staffId)?.phone || '';
+const canWa = (v) => /^\d{10,15}$/.test(waNumber(v));
+/** What the person reads in WhatsApp, in Malayalam and English. */
+const inviteText = (u, url) =>
+  [
+    `Hi ${u.name}, your MARCX login is ready.`,
+    `${u.name}, നിങ്ങളുടെ MARCX ലോഗിൻ റെഡിയാണ്.`,
+    '',
+    `User name: ${u.username}`,
+    url,
+    '',
+    'The link works once, for 24 hours.',
+    'ലിങ്ക് ഒരു തവണ മാത്രം, 24 മണിക്കൂർ വരെ.',
+    '',
+    '1. Open the link / ലിങ്ക് തുറക്കുക',
+    '2. Choose a password / ഒരു പാസ്‌വേഡ് ഉണ്ടാക്കുക',
+    `3. Next time sign in with ${u.username} and your password / പിന്നെ ${u.username}, നിങ്ങളുടെ പാസ്‌വേഡ് എന്നിവ ഉപയോഗിച്ച് കയറുക`,
+    '',
+    'Do not send this link to anybody / ഈ ലിങ്ക് മറ്റാർക്കും അയക്കരുത്',
+  ].join('\n');
+const waOf = (S, u, url) => `https://wa.me/${waNumber(phoneOf(S, u))}?text=${encodeURIComponent(inviteText(u, url))}`;
+const WaButton = ({ href, onClick, children }) => (
+  <a href={href} target="_blank" rel="noreferrer" onClick={onClick} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-ok px-4 text-[14px] font-bold text-white">
+    <MessageCircleIcon className="h-5 w-5" /> {children}
+  </a>
+);
 
-/** A login link for one or several people: by WhatsApp, by e-mail, or as a QR code for somebody beside you. */
-function InviteSheet({ people, onClose }) {
+/** A login link for one person: by WhatsApp, to copy, by e-mail, or as a QR code for somebody beside you. */
+function InviteSheet({ u, onClose }) {
   let { S, toast, saveNow, syncNow, confirm, health } = useStore();
-  let [state, setState] = useState({}); // id → { busy } | { mailed } | { url, img?, wa? } | { error }
-  let one = people.length === 1 ? people[0] : null;
-  let set = (id, v) => setState((x) => ({ ...x, [id]: v }));
-  let phoneOf = (u) => u.phone || S.staff.find((x) => x.id === u.staffId)?.phone || '';
-  let make = async (u, how) => {
+  let [st, set] = useState({}); // { mailed } | { url, img?, wa? }
+  let phone = phoneOf(S, u);
+  let copy = (url) => navigator.clipboard.writeText(url).then(() => toast(`Link copied. Give it only to ${u.name}`), () => toast('Press and hold the link to copy it', 'neg'));
+  let make = async (how) => {
     let saved = await saveNow();
     if (saved.error) return toast(saved.error, 'neg');
-    let words = { mail: `by e-mail to ${u.email}`, whatsapp: `by WhatsApp to ${phoneOf(u)}`, qr: 'as a QR code' }[how];
     await confirm({
       title: `Make a login link for ${u.name}?`,
-      text: `It goes ${words}, works once and for 24 hours.${u.firstLogin ? '' : ` ${u.name} is signed out everywhere and chooses a new password.`}`,
+      lines: [['User name', u.username], how === 'whatsapp' && ['WhatsApp', phone], how === 'mail' && ['E-mail', u.email]].filter(Boolean),
+      text: `It works once and for 24 hours.${u.firstLogin ? '' : ` ${u.name} is signed out everywhere and chooses a new password.`}${how === 'whatsapp' ? ' WhatsApp opens with the message. It goes out when you press send there.' : ''}`,
       money: false,
       yes: 'Yes, make the link',
       run: async () => {
         if (how === 'mail') {
           await api.invite(u.id, { mail: true });
-          set(u.id, { mailed: true });
+          set({ mailed: true });
           toast(`E-mail sent to ${u.email}`);
         } else {
           let r = await api.invite(u.id, { how });
-          let img = '';
-          if (how === 'qr') img = await (await import('qrcode')).default.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' });
-          let text = `${u.name}, your login for MARCX ERP is ready. Open this link on your phone and choose your password. It works once, for 24 hours. Do not send it to anybody.\n${r.url}`;
-          set(u.id, { url: r.url, img, wa: how === 'whatsapp' ? `https://wa.me/${waNumber(phoneOf(u))}?text=${encodeURIComponent(text)}` : '' });
+          let img = how === 'qr' ? await (await import('qrcode')).default.toDataURL(r.url, { margin: 1, width: 440, errorCorrectionLevel: 'M' }) : '';
+          let wa = canWa(phone) ? waOf(S, u, r.url) : '';
+          set({ url: r.url, img, wa, how });
+          if (how === 'copy') copy(r.url);
+          if (how === 'whatsapp') window.open(wa, '_blank', 'noopener'); // when the browser does not allow it, the green button does it
         }
         syncNow();
       },
@@ -414,69 +435,154 @@ function InviteSheet({ people, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={one ? `Login link of ${one.name}` : 'Send the login links'}
+      title={`Login link of ${u.name}`}
       footer={
         <Button variant="secondary" onClick={onClose}>
           Close
         </Button>
       }
     >
-      <div className="grid gap-5 text-[13.5px]">
-        <p>{one ? one.name : 'Each person'} opens the link and chooses the password. The link works once, for 24 hours.</p>
-        {people.map((u) => {
-          let st = state[u.id] || {};
-          let phone = phoneOf(u);
-          return (
-            <div key={u.id} className="grid gap-2.5 border-t border-line pt-4 first:border-0 first:pt-0">
-              {!one && (
-                <b className="text-[14px]">
-                  {u.name} <span className="font-normal text-muted">· {u.username}</span>
-                </b>
-              )}
-              {st.mailed ? (
-                <Badge tone="ok">E-mail sent ✓</Badge>
-              ) : st.wa ? (
-                <a href={st.wa} target="_blank" rel="noreferrer" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-ok px-4 text-[14px] font-bold text-white">
-                  <MessageCircleIcon className="h-5 w-5" /> Open WhatsApp and send it to {u.name}
-                </a>
-              ) : st.img ? (
-                <>
-                  <img src={st.img} alt={`QR code for the login of ${u.name}`} className="mx-auto w-60 rounded-2xl border border-line" />
-                  <Hint>{u.name} points the phone camera at it. Whoever opens it first gets this login, so show it only to {u.name}.</Hint>
-                </>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" icon={MessageCircleIcon} disabled={!PHONE.test(String(phone).replace(/[\s-]/g, ''))} onClick={() => make(u, 'whatsapp')}>
-                    WhatsApp
-                  </Button>
-                  <Button size="sm" variant="secondary" icon={MailIcon} disabled={!u.email || !health?.mail} onClick={() => make(u, 'mail')}>
-                    E-mail
-                  </Button>
-                  <Button size="sm" variant="secondary" icon={QrCodeIcon} onClick={() => make(u, 'qr')}>
-                    QR code
-                  </Button>
-                </div>
-              )}
-              {!st.mailed && !st.url && (!phone || !u.email) && <Hint>{[!phone && 'no mobile number', !u.email && 'no e-mail'].filter(Boolean).join(' and ').replace(/^./, (x) => x.toUpperCase())} saved for {u.name}. Add it with “Edit”.</Hint>}
-              {st.url && (
-                <Button size="sm" variant="ghost" icon={CopyIcon} className="w-fit" onClick={() => navigator.clipboard.writeText(st.url).then(() => toast('Link copied. Give it only to this person'))}>
-                  Copy the link
-                </Button>
-              )}
+      <div className="grid gap-4 text-[13.5px]">
+        <p>{u.name} opens the link and chooses the password. It works once, for 24 hours.</p>
+        {st.mailed ? (
+          <Badge tone="ok">E-mail sent ✓</Badge>
+        ) : st.url ? (
+          <>
+            {st.img && (
+              <>
+                <img src={st.img} alt={`QR code for the login of ${u.name}`} className="mx-auto w-60 rounded-2xl border border-line" />
+                <Hint>{u.name} points the phone camera at it. Whoever opens it first gets this login, so show it only to {u.name}.</Hint>
+              </>
+            )}
+            {st.wa && <WaButton href={st.wa}>Open WhatsApp and send it to {u.name}</WaButton>}
+            <p className="break-all rounded-xl bg-surface2 px-3.5 py-3 font-mono text-[12.5px]">{st.url}</p>
+            <Button variant="secondary" icon={CopyIcon} onClick={() => copy(st.url)}>
+              Copy link
+            </Button>
+          </>
+        ) : (
+          <div className="grid gap-2.5">
+            <Button size="lg" variant="ok" icon={MessageCircleIcon} disabled={!canWa(phone)} onClick={() => make('whatsapp')}>
+              WhatsApp{phone ? ` to ${phone}` : ''}
+            </Button>
+            {!canWa(phone) && <Hint>No mobile number saved for {u.name}. Add it with “Edit”, or copy the link.</Hint>}
+            <Button size="lg" variant="secondary" icon={CopyIcon} onClick={() => make('copy')}>
+              Copy link
+            </Button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <Button variant="ghost" icon={MailIcon} disabled={!u.email || !health?.mail} onClick={() => make('mail')}>
+                E-mail
+              </Button>
+              <Button variant="ghost" icon={QrCodeIcon} onClick={() => make('qr')}>
+                QR code
+              </Button>
             </div>
-          );
-        })}
+          </div>
+        )}
       </div>
     </Sheet>
   );
 }
+
+/** Everybody who has not signed in yet: one WhatsApp chat after another, each with its own link. */
+function InviteAll({ people, onClose }) {
+  let { S, toast, saveNow, syncNow, confirm } = useStore();
+  let [links, setLinks] = useState({}); // id → url
+  let [sent, setSent] = useState({});
+  let [busy, setBusy] = useState('');
+  let ready = people.filter((u) => canWa(phoneOf(S, u)));
+  let without = people.filter((u) => !ready.includes(u));
+  let made = Object.keys(links).length > 0;
+  let next = ready.find((u) => links[u.id] && !sent[u.id]);
+  let make = async () => {
+    let saved = await saveNow();
+    if (saved.error) return toast(saved.error, 'neg');
+    await confirm({
+      title: `Make ${ready.length} login link${ready.length === 1 ? '' : 's'}?`,
+      lines: ready.map((u) => [u.name, phoneOf(S, u)]),
+      text: 'Each link works once and for 24 hours. Nothing is sent before you press send in WhatsApp.',
+      money: false,
+      yes: 'Yes, make them',
+      run: async () => {
+        for (let [i, u] of ready.entries()) {
+          setBusy(`${i + 1} of ${ready.length}`);
+          let r = await api.invite(u.id, { how: 'whatsapp' });
+          setLinks((x) => ({ ...x, [u.id]: r.url }));
+        }
+        setBusy('');
+        syncNow();
+      },
+    });
+    setBusy('');
+  };
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="Send the login links on WhatsApp"
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div className="grid gap-4 text-[13.5px]">
+        {!made ? (
+          <>
+            <p>One chat opens after the other, each with its own link and the message. You press send in WhatsApp every time.</p>
+            <Button size="lg" variant="ok" icon={MessageCircleIcon} disabled={!ready.length || !!busy} onClick={make}>
+              {busy ? `Making link ${busy}…` : `Start with ${ready.length} ${ready.length === 1 ? 'person' : 'people'}`}
+            </Button>
+          </>
+        ) : (
+          <p className="font-semibold">{next ? `Next: ${next.name}. Send it in WhatsApp, then come back here.` : 'All chats were opened.'}</p>
+        )}
+        <ul className="divide-y divide-line rounded-xl border border-line">
+          {ready.map((u) => (
+            <li key={u.id} className="flex items-center gap-3 px-3.5 py-3">
+              <span className="min-w-0 flex-1">
+                <b className="block truncate">{u.name}</b>
+                <span className="text-[12.5px] text-muted">{phoneOf(S, u)}</span>
+              </span>
+              {links[u.id] &&
+                (u === next ? (
+                  <WaButton href={waOf(S, u, links[u.id])} onClick={() => setSent((x) => ({ ...x, [u.id]: true }))}>
+                    Open chat
+                  </WaButton>
+                ) : sent[u.id] ? (
+                  <a href={waOf(S, u, links[u.id])} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 px-2 font-semibold text-ok">
+                    <CheckIcon className="h-4 w-4" /> Opened
+                  </a>
+                ) : (
+                  <span className="text-muted">Waiting</span>
+                ))}
+            </li>
+          ))}
+        </ul>
+        {without.length > 0 && <Callout tone="warn">No mobile number: {without.map((u) => u.name).join(', ')}. Add it with “Edit”.</Callout>}
+      </div>
+    </Sheet>
+  );
+}
+
+/** Not signed in yet → Link sent (how and when) → Active */
+const LinkState = ({ u }) => (
+  <span className="inline-flex flex-col items-start gap-0.5 max-md:items-end">
+    <Badge tone={u.firstLogin === 'sent' ? 'info' : 'warn'}>{u.firstLogin === 'sent' ? 'Link sent' : 'Not signed in yet'}</Badge>
+    {u.firstLogin === 'sent' && u.linkSent && (
+      <span className="text-[12px] text-muted">
+        {u.linkSent.how}, {fmtDateTime(u.linkSent.at)}
+      </span>
+    )}
+  </span>
+);
 
 export function UsersPage() {
   let { S, user, mode } = useStore();
   let logins = useLogins();
   let [r, i] = useState(undefined);
   let del = useRemove('users');
-  let [invite, setInvite] = useState(null);
+  let [invite, setInvite] = useState(null); // one login, or 'all'
   let missing = staffWithoutLogin(S);
   let waiting = S.users.filter((u) => u.firstLogin && u.active && !u.deleted);
   let s = can(user, 'users', 'full');
@@ -494,7 +600,7 @@ export function UsersPage() {
     <>
       <PageHeader
         title="Users"
-        sub="Every person has their own login. The role decides what they see, the ticks what they may add."
+        sub="Every person has their own login. The role decides what they see."
         actions={
           s && (
             <Button icon={UserPlusIcon} onClick={() => i(null)}>
@@ -503,7 +609,7 @@ export function UsersPage() {
           )
         }
       />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
         {l.map(([e, t]) => (
           <div key={e} className="rounded-2xl border border-line bg-surface p-3.5 shadow-card">
             <div className="text-[12px] font-semibold text-muted">{ROLES[e].label}</div>
@@ -529,8 +635,8 @@ export function UsersPage() {
           tone="info"
           title={`${waiting.map((x) => x.name).join(', ')}: not signed in yet`}
           action={
-            <Button size="sm" icon={MailIcon} onClick={() => setInvite(waiting)}>
-              Send the login {waiting.length === 1 ? 'link' : 'links'}
+            <Button size="sm" variant="ok" icon={MessageCircleIcon} onClick={() => setInvite('all')}>
+              Send to all not signed in on WhatsApp
             </Button>
           }
         >
@@ -571,8 +677,7 @@ export function UsersPage() {
               mobile: 'badge',
               render: (e) => (
                 <Badge tone={ROLES[e.role].tone === 'muted' ? 'muted' : ROLES[e.role].tone}>
-                  {ROLES[e.role].label}
-                  {e.admin ? ' · Admin' : ''}
+                  {ROLES[e.role].short}
                 </Badge>
               ),
             },
@@ -600,7 +705,7 @@ export function UsersPage() {
               label: 'Status',
               render: (e) =>
                 e.active && e.firstLogin ? (
-                  <Badge tone={e.firstLogin === 'sent' ? 'info' : 'warn'}>{e.firstLogin === 'sent' ? 'Link sent' : 'Not signed in yet'}</Badge>
+                  <LinkState u={e} />
                 ) : e.active ? (
                   <Badge tone="ok" dot>
                     Active
@@ -624,7 +729,7 @@ export function UsersPage() {
                       onClick={() => i(e)}
                     />
                     {mode === 'server' && e.id !== user.id && (
-                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={KeyRoundIcon} aria-label={`Login link of ${e.name} (new password)`} onClick={() => setInvite([e])}>
+                      <Button size={e.firstLogin ? 'sm' : 'icon-sm'} variant={e.firstLogin ? 'primary' : 'ghost'} icon={KeyRoundIcon} aria-label={`Login link of ${e.name} (new password)`} onClick={() => setInvite(e)}>
                         {e.firstLogin ? 'Login link' : ''}
                       </Button>
                     )}
@@ -652,7 +757,7 @@ export function UsersPage() {
           ]}
         />
         <Hint className="mt-3">
-          Owner, admin and CA need an e-mail: a 6-digit code is sent there after the password. Making, changing or deleting a login needs the code from the company mailbox; switching one off works at once.
+          Owner, admin, partner and CA need an e-mail: on a new phone or computer a 6-digit code is sent there after the password. Making, changing or deleting a login needs the code from the company mailbox; switching one off works at once.
         </Hint>
       </Card>
       {s && gone.length > 0 && (
@@ -677,7 +782,7 @@ export function UsersPage() {
         <RoleMatrix />
       </Card>
       {r !== undefined && <UserForm user={r} onClose={() => i(undefined)} />}
-      {invite && <InviteSheet people={invite} onClose={() => setInvite(null)} />}
+      {invite === 'all' ? <InviteAll people={waiting} onClose={() => setInvite(null)} /> : invite && <InviteSheet u={invite} onClose={() => setInvite(null)} />}
     </>
   );
 }

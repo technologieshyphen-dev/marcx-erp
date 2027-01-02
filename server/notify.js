@@ -10,7 +10,8 @@ import { CAPITAL_KINDS } from '../src/lib/capital.js';
 import { createEngine } from '../src/lib/engine.js';
 import { TODAY, addDays, fmtDate, fmtDateTime, inr } from '../src/lib/format.js';
 import { approvalMails } from '../src/lib/live.js';
-import { PAID_TO_INVESTOR, capitalMail, mailOn } from '../src/lib/mails.js';
+import { PAID_TO_INVESTOR, capitalMail, investorMail, mailOn } from '../src/lib/mails.js';
+import { shownIn } from '../src/lib/names.js';
 import { periodName } from '../src/lib/periods.js';
 import { pfAdvance, pfTotal } from '../src/lib/proforma.js';
 import { planRemoval } from '../src/lib/remove.js';
@@ -51,13 +52,15 @@ export async function sendNow(r, m, { kind, title, name = '', later = (job) => j
   }
 }
 
-/** Sends and notes each mail in the log. → how many arrived at Gmail */
-export async function sendLogged(r, list) {
+const NO_MAIL = 'E-mail is off. Connect the Google account in Settings → Security';
+/** m.skip: it does not go out, the log says why. */
+async function sendEach(list) {
   const done = [];
   for (const m of list) {
-    const entry = { id: m.id || newId(), at: new Date().toISOString(), to: m.to, name: m.name || '', kind: m.kind, subject: m.subject, ref: m.ref || '', who: m.who || '', ok: true };
+    const entry = { id: m.id || newId(), at: new Date().toISOString(), to: m.to, name: m.name || '', kind: m.kind, subject: m.subject, ref: m.ref || '', who: m.who || '', ...(m.as ? { as: m.as, amount: m.amount, date: m.date } : {}), ok: true };
     try {
-      await sendMail(m);
+      if (m.skip) Object.assign(entry, { ok: false, skipped: true, error: m.skip });
+      else await sendMail(m);
     } catch (e) {
       entry.ok = false;
       entry.error = e.message;
@@ -65,75 +68,85 @@ export async function sendLogged(r, list) {
     }
     done.push(entry);
   }
+  return done;
+}
+/** Sends and notes each mail in the log. → how many arrived at Gmail */
+export async function sendLogged(r, list) {
+  const done = await sendEach(list);
   await writeLog(r, done);
   return done.filter((x) => x.ok).length;
 }
 
-// ---- proof to partners and investors --------------------------------------------------------------------------------
-const PROOF = {
-  introduced: ['We received your money', 'Money you gave'],
-  withdrawn: ['Your money was paid back', 'Money you took back'],
-  drawings: ['Money taken out of your account', 'Drawing'],
-  profit_credit: ['Your profit share is written to your account', 'Profit share'],
-  loss_debit: ['Your share of the loss is written to your account', 'Loss share'],
-  profit_paid: ['Your profit was paid', 'Profit paid to you'],
-  moved_in: ['An amount was moved to your account', 'Moved in'],
-  moved_out: ['An amount was moved from your account', 'Moved out'],
+// ---- partners and investors: every money in or out, in simple English and Malayalam -----------------------------------
+/** What an entry means: [the sentence in English, in Malayalam]. a: amount, d: date, h: Cash / Bank / UPI */
+const SAY = {
+  introduced: [(a, d, h) => `You invested ${a} on ${d}${h}.`, (a, d, h) => `${d}-ന് നിങ്ങൾ ${a} നിക്ഷേപിച്ചു${h}.`, 'You invested'],
+  withdrawn: [(a, d, h) => `You took out ${a} on ${d}${h}.`, (a, d, h) => `${d}-ന് നിങ്ങൾ ${a} തിരികെ എടുത്തു${h}.`, 'You took out'],
+  drawings: [(a, d, h) => `You took out ${a} on ${d}${h}.`, (a, d, h) => `${d}-ന് നിങ്ങൾ ${a} എടുത്തു${h}.`, 'You took out'],
+  profit_credit: [(a, d) => `Your profit share ${a} was written to your account on ${d}.`, (a, d) => `${d}-ന് നിങ്ങളുടെ ലാഭവിഹിതം ${a} അക്കൗണ്ടിൽ ചേർത്തു.`, 'Your profit share'],
+  loss_debit: [(a, d) => `Your share of the loss, ${a}, was written to your account on ${d}.`, (a, d) => `${d}-ന് നഷ്ടത്തിന്റെ നിങ്ങളുടെ പങ്ക് ${a} അക്കൗണ്ടിൽ എഴുതി.`, 'Your share of the loss'],
+  profit_paid: [(a, d, h) => `Your profit ${a} was paid to you on ${d}${h}.`, (a, d, h) => `${d}-ന് നിങ്ങളുടെ ലാഭം ${a} തന്നു${h}.`, 'Your profit was paid'],
+  commission: [(a, d, h) => `Your commission ${a} was paid to you on ${d}${h}.`, (a, d, h) => `${d}-ന് നിങ്ങളുടെ കമ്മീഷൻ ${a} തന്നു${h}.`, 'Your commission was paid'],
+  moved_in: [(a, d) => `${a} was moved to your account on ${d}.`, (a, d) => `${d}-ന് ${a} നിങ്ങളുടെ അക്കൗണ്ടിലേക്ക് മാറ്റി.`, 'Moved to your account'],
+  moved_out: [(a, d) => `${a} was moved from your account on ${d}.`, (a, d) => `${d}-ന് ${a} നിങ്ങളുടെ അക്കൗണ്ടിൽ നിന്ന് മാറ്റി.`, 'Moved from your account'],
 };
 const howPaid = (c, x) => [...new Set([x.mode, c.acctOf(x)].filter((v) => v && v !== '—'))].join(' · ') || '—';
-export function proofMail(state, x, { cancelled = false } = {}) {
+/**
+ * The mail about one entry. as: 'new' | 'edit' (amount or date corrected) | 'gone' (taken out again).
+ * { skip: why } when nothing goes out but the log should say so; null when the person has no address or the kind is off.
+ */
+function personMail(state, x, { say, kind, as = 'new', cash = true }) {
+  const at = investorMail(state, x.who, kind);
+  if (!at.to) return null;
   const c = createEngine(state);
   const p = c.person(x.who);
   const owner = c.ownerOf(p);
-  const to = p.email || (owner && c.person(owner).email) || '';
-  if (!to || !PROOF[x.kind]) return null;
   const ids = c.withParts(owner || p.id);
-  const [title, line] = PROOF[x.kind];
   const company = state.settings.company;
-  const balance = ids.reduce((a, id) => a + c.capBalance(id), 0);
-  const subject = cancelled ? `Cancelled: entry ${x.id} · ${inr(x.amount)}` : `${title}: ${inr(x.amount)} · ${x.id}`;
-  const rows = [
-    ['Entry number', x.id],
-    ['Date', fmtDate(x.date)],
-    [line, inr(x.amount), true],
-    ...(CAPITAL_KINDS[x.kind].cash ? [['Payment method', howPaid(c, x)]] : []),
-    ...(owner ? [['Account', p.name]] : []),
-    ...(x.remark ? [['Remark', x.remark]] : []),
-    ['Money you have put in now', inr(c.putIn(ids))],
-    ['New balance of your account', inr(balance), true],
-  ];
-  const intro = cancelled ? `The entry ${x.id} was cancelled${x.cancelReason ? `: ${x.cancelReason}` : ''}. Your account now stands as below.` : `${title}. Please keep this e-mail as proof.`;
-  const text = `Dear ${p.name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please reply or call us today.\n\n${company}`;
-  const html = shell(`<p>Dear ${esc(p.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please reply or call us today.</p>`, company);
-  return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind: cancelled ? 'account' : capitalMail(x.kind, p.kind === 'partner' || !!owner), ref: x.id, subject, text, html };
+  const [en, ml, head] = SAY[say];
+  const amount = inr(x.amount);
+  const day = fmtDate(x.date);
+  const how = cash && howPaid(c, x) !== '—' ? ` (${howPaid(c, x)})` : '';
+  const total = inr(c.putIn(ids));
+  const no = shownIn(state, x.id);
+  const told = {
+    new: [`${head}: ${amount} on ${day}`, en(amount, day, how), ml(amount, day, how)],
+    edit: [`Correction: the entry of ${day} is now ${amount}`, `Correction: the entry of ${day} is now ${amount}. ${en(amount, day, how)}`, `തിരുത്ത്: ${day}-ലെ എൻട്രി ഇപ്പോൾ ${amount} ആണ്.`],
+    gone: [`Correction: the entry of ${day} (${amount}) was cancelled`, `Correction: the entry of ${day} (${amount}) was cancelled. It does not count any more.`, `തിരുത്ത്: ${day}-ലെ എൻട്രി (${amount}) റദ്ദാക്കി. അത് ഇനി കണക്കിൽ ഇല്ല.`],
+  }[as];
+  const now = [`Your total in MARCX is now ${total}.`, `MARCX-ൽ നിങ്ങളുടെ ആകെ തുക ഇപ്പോൾ ${total}.`];
+  const small = [owner && `Account: ${p.name}`, /^(CAP|INV)/.test(no) && `Entry number: ${no}`, x.remark && `Remark: ${shownIn(state, x.remark)}`, x.remarks && `Remark: ${shownIn(state, x.remarks)}`, x.span?.from && `For ${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`].filter(Boolean);
+  const text = [`Dear ${p.name},`, told[1], now[0], `${told[2]}\n${now[1]}`, small.join('\n'), 'If something is not right, please reply or call us today.', company].filter(Boolean).join('\n\n');
+  const html = shell(`<p>Dear ${esc(p.name)},</p><p style="font-size:17px;margin-bottom:4px">${esc(told[1])}</p><p style="font-size:17px;margin-top:0"><b>${esc(now[0])}</b></p><p style="font-size:16px;line-height:1.7">${esc(told[2])}<br>${esc(now[1])}</p>${small.length ? `<p style="color:#536680;font-size:13px">${small.map(esc).join('<br>')}</p>` : ''}<p>If something is not right, please reply or call us today.</p>`, company);
+  return { id: `ML-${x.id}${as === 'gone' ? '-C' : as === 'edit' ? `-E${x.edits || 1}` : ''}`, to: at.to, name: p.name, who: owner || p.id, kind: as === 'gone' ? 'account' : kind, ref: x.id, subject: told[0], text, html, amount: x.amount, date: x.date, as, ...(x.noMail ? { skip: 'Not sent (owner choice)' } : {}) };
 }
-
+export function proofMail(state, x, { as = 'new' } = {}) {
+  const p = (state.investors || []).find((y) => y.id === x.who);
+  if (!SAY[x.kind] || !p) return null;
+  return personMail(state, x, { say: x.kind, kind: capitalMail(x.kind, p.kind === 'partner' || !!p.of), as, cash: !!CAPITAL_KINDS[x.kind]?.cash });
+}
 /** Profit or commission paid to a partner or investor. It is an expense of the business; the money he put in stays as it is. */
-export function paidMail(state, x, { cancelled = false } = {}) {
+export function paidMail(state, x, { as = 'new' } = {}) {
   const kind = PAID_TO_INVESTOR[x.cat];
-  const c = createEngine(state);
-  const p = c.person(x.who);
-  if (!kind || !p.id || p.name === '—') return null;
-  const owner = c.ownerOf(p);
-  const to = p.email || (owner && c.person(owner).email) || '';
-  if (!to) return null;
-  const ids = c.withParts(owner || p.id);
-  const company = state.settings.company;
-  const word = kind === 'profit' ? 'profit' : 'commission';
-  const subject = cancelled ? `Cancelled: ${word} ${inr(x.amount)} of ${fmtDate(x.date)}` : `Your ${word} was paid: ${inr(x.amount)}`;
-  const rows = [
-    ['Date', fmtDate(x.date)],
-    [kind === 'profit' ? 'Profit paid to you' : 'Commission paid to you', inr(x.amount), true],
-    ['Payment method', howPaid(c, x)],
-    ...(x.span?.from ? [['For the days', `${fmtDate(x.span.from)} to ${fmtDate(x.span.to)}`]] : []),
-    ...(x.remarks ? [['Remark', x.remarks]] : []),
-    ['Money you have put in now', inr(c.putIn(ids))],
-    ['New balance of your account', inr(ids.reduce((a, id) => a + c.capBalance(id), 0)), true],
-  ];
-  const intro = cancelled ? `This payment was cancelled. Your account stands as below.` : `Your ${word} was paid. The money you have put in stays as it is.`;
-  const text = `Dear ${p.name},\n\n${intro}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nIf something is not right, please reply or call us today.\n\n${company}`;
-  const html = shell(`<p>Dear ${esc(p.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>If something is not right, please reply or call us today.</p>`, company);
-  return { id: `ML-${x.id}${cancelled ? '-C' : ''}`, to, name: p.name, who: owner || p.id, kind, ref: x.id, subject, text, html };
+  return kind ? personMail(state, x, { say: kind === 'profit' ? 'profit_paid' : 'commission', kind, as }) : null;
+}
+/** "Send again" in the log of an investor: the same mail, with the total of today. */
+export async function mailAgain(r, id) {
+  const { state } = await r.loadState();
+  const was = (state.mails || []).find((m) => m.id === id);
+  if (!was?.ref) throw Object.assign(new Error('This e-mail cannot be sent again'), { status: 404 });
+  const x = (state.capital || []).find((y) => y.id === was.ref) || (state.expenses || []).find((y) => y.id === was.ref) || (state.bin || []).flatMap((b) => b.rows || []).find((y) => y.collection === 'expenses' && y.record?.id === was.ref)?.record;
+  if (!x) throw Object.assign(new Error('The entry is not in the book any more'), { status: 404 });
+  const as = was.as || (/-C$/.test(id) ? 'gone' : /-E\d+$/.test(id) ? 'edit' : 'new');
+  const m = CAPITAL_KINDS[x.kind] ? proofMail(state, x, { as }) : paidMail(state, x, { as });
+  if (!m) throw Object.assign(new Error(investorMail(state, x.who, was.kind).why || 'This e-mail cannot be sent'), { status: 409 });
+  if (!(await mailAvailable())) throw Object.assign(new Error(NO_MAIL), { status: 503 });
+  const [done] = await sendEach([{ ...m, id, skip: '' }]);
+  await r.mutate('System (mail)', (s) => {
+    const at = (s.mails || []).findIndex((y) => y.id === id);
+    if (at >= 0) s.mails[at] = { ...done, again: (s.mails[at].again || 0) + 1 };
+  });
+  return done;
 }
 
 /** The proforma to the customer, with the PDF. */
@@ -142,8 +155,9 @@ export function proformaMail(state, p, to, buffer) {
   const k = c.C(p.contact);
   const company = state.settings.company;
   const adv = pfAdvance(state, p).all;
+  const no = shownIn(state, p.id);
   const rows = [
-    ['Proforma', p.id],
+    ['Proforma', no],
     ['Date', fmtDate(p.date)],
     ...(p.validUntil ? [['Valid until', fmtDate(p.validUntil)]] : []),
     ['Total', inr(pfTotal(p)), true],
@@ -152,7 +166,7 @@ export function proformaMail(state, p, to, buffer) {
   const intro = 'Here is our proforma invoice. The items are kept for you until the date below. It is a price offer and not a tax invoice.';
   const text = `Dear ${k.name},\n\n${intro}\n\n${rows.map(([a, b]) => `${a}: ${b}`).join('\n')}\n\nReply to this e-mail or call us to confirm.\n\n${company}`;
   const html = shell(`<p>Dear ${esc(k.name)},</p><p>${esc(intro)}</p>${tableHtml(rows)}<p>Reply to this e-mail or call us to confirm.</p>`, company);
-  return { to, name: k.name, kind: 'proforma', ref: p.id, subject: `Proforma invoice ${p.id} · ${inr(pfTotal(p))}`, text, html, files: [{ name: `${p.id}.pdf`, mime: 'application/pdf', content: buffer }] };
+  return { to, name: k.name, kind: 'proforma', ref: p.id, subject: `Proforma invoice ${no} · ${inr(pfTotal(p))}`, text, html, files: [{ name: `${no} ${k.name}.pdf`, mime: 'application/pdf', content: buffer }] };
 }
 
 // ---- salary and advance slips for the staff ---------------------------------------------------------------------------
@@ -216,6 +230,7 @@ export async function mailPeople(r, ops) {
   const live = (x) => x.status !== 'cancelled';
   const cap = (x) => !x.opening && CAPITAL_KINDS[x.kind];
   const fresh = of('capital', 'create').filter((x) => cap(x) && live(x));
+  const edited = (ops || []).filter((o) => o.collection === 'capital' && o.op === 'update' && o.record && o.was && cap(o.record) && live(o.record) && o.was.status !== 'cancelled' && ['amount', 'date', 'mode'].some((k) => k in o.was && String(o.was[k] ?? '') !== String(o.record[k] ?? ''))).map((o) => o.record); // `was` holds only what is different
   const gone = (ops || []).filter((o) => o.collection === 'capital' && o.op === 'update' && o.record && cap(o.record) && !live(o.record) && o.was?.status !== 'cancelled').map((o) => o.record);
   const toPeople = (x) => x.who && PAID_TO_INVESTOR[x.cat] && live(x);
   const paid = of('expenses', 'create').filter(toPeople);
@@ -224,29 +239,33 @@ export async function mailPeople(r, ops) {
   const recent = (x) => x.date >= addDays(TODAY, -10);
   const salaries = of('salPay', 'create').filter(recent);
   const advances = of('advances', 'create').filter(recent);
-  if (![fresh, gone, paid, unpaid, salaries, advances].some((l) => l.length)) return 0;
+  if (![fresh, edited, gone, paid, unpaid, salaries, advances].some((l) => l.length)) return 0;
   const { state } = await r.loadState();
-  const on = (m) => m && mailOn(state.settings, m.kind);
   const sent = new Set((state.mails || []).map((m) => m.id));
+  // an entry from before the e-mails started (or that was left out by the owner) gets no mail when it is cancelled
+  const knows = (x) => (state.mails || []).some((m) => m.ref === x.id && m.ok);
   const list = [
     ...fresh.map((x) => proofMail(state, x)),
+    ...edited.map((x) => proofMail(state, x, { as: 'edit' })),
     ...paid.map((x) => paidMail(state, x)),
-    // only when the entry itself was mailed before
-    ...gone.filter((x) => sent.has(`ML-${x.id}`)).map((x) => proofMail(state, x, { cancelled: true })),
-    ...unpaid.filter((x) => sent.has(`ML-${x.id}`)).map((x) => paidMail(state, x, { cancelled: true })),
-  ].filter(on);
+    ...gone.filter(knows).map((x) => proofMail(state, x, { as: 'gone' })),
+    ...unpaid.filter(knows).map((x) => paidMail(state, x, { as: 'gone' })),
+  ].filter(Boolean);
   for (const x of salaries.slice(0, 40)) if (mailOn(state.settings, 'salary')) list.push(withId(await salaryMail(state, { staff: x.staff, period: x.period, paid: x }), `ML-${x.id}`));
   for (const x of advances.slice(0, 40)) if (mailOn(state.settings, 'advance')) list.push(withId(await advanceMail(state, x), `ML-${x.id}`));
   const todo = list.filter((m) => m && !sent.has(m.id));
-  if (!todo.length || !(await mailAvailable())) return 0;
-  return sendLogged(r, todo);
+  if (!todo.length) return 0;
+  // a mail to an investor that cannot go out is noted, so that the owner sees it and can send it later
+  const go = (await mailAvailable()) ? todo : todo.filter((m) => m.as);
+  return go.length ? sendLogged(r, go) : 0;
 }
 const withId = (m, id) => m && { ...m, id };
 
 // ---- approval requests ------------------------------------------------------------------------------------------------
 const WEEKS = 14 * 864e5;
 /** What the request is about, as lines of text. */
-export function requestFacts(state, c) {
+export const requestFacts = (state, c) => factsOf(state, c).map((l) => l.map((x) => (typeof x === 'string' ? shownIn(state, x) : x)));
+function factsOf(state, c) {
   if (c.action === 'deleteMany') {
     const plan = planRemoval(state, c.args?.items || []);
     return plan.rows.slice(0, 40).map((x) => [`${x.how === 'cancel' ? 'Cancel' : x.how === 'blocked' ? 'Not possible' : 'Delete'} ${x.ref}${x.party ? ` · ${x.party}` : ''}`, x.how === 'blocked' ? x.why : inr(x.amount)]);
@@ -257,11 +276,11 @@ export function requestFacts(state, c) {
 export function requestMail(state, c, link) {
   const company = state.settings.company;
   const facts = requestFacts(state, c);
-  const head = [['Who', c.byName || 'Staff'], ['What', c.label], ...(c.ref ? [['Entry', c.ref]] : []), ['When', fmtDateTime(c.at)], ['Reason', c.reason || '—']];
+  const head = [['Who', c.byName || 'Staff'], ['What', c.label], ...(c.ref ? [['Entry', shownIn(state, c.ref)]] : []), ['When', fmtDateTime(c.at)], ['Reason', shownIn(state, c.reason) || '—']];
   const button = (label, bg, a) => `<a href="${esc(`${link}?a=${a}`)}" style="display:inline-block;background:${bg};color:#fff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px;margin:0 10px 10px 0">${label}</a>`;
   const text = `${head.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${facts.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nApprove: ${link}?a=approve\nReject: ${link}?a=reject\n\nNothing changes until you approve. The links work for 14 days.\n\n${company}`;
   const html = shell(`<p><b>${esc(c.byName || 'Staff')}</b> asks for your approval.</p>${tableHtml(head)}<p style="margin-bottom:0"><b>What would change</b></p>${tableHtml(facts)}<p>${button('Approve', '#0a7d4b', 'approve')}${button('Reject', '#b3261e', 'reject')}</p><p style="color:#536680;font-size:13px">A page opens where you confirm it with one tap. Nothing changes until then. The links work for 14 days; do not forward this e-mail.</p>`, company);
-  return { kind: 'approval', ref: c.id, subject: `Approve? ${c.label}${c.ref ? ` · ${c.ref}` : ''} · ${c.byName || 'Staff'}`, text, html };
+  return { kind: 'approval', ref: c.id, subject: `Approve? ${c.label}${c.ref ? ` · ${shownIn(state, c.ref)}` : ''} · ${c.byName || 'Staff'}`, text, html };
 }
 /** Tells the company mail about new requests. → the masked addresses */
 export async function mailRequests(r, origin, asked) {
@@ -324,8 +343,8 @@ export async function decidePage(r, token, a) {
   const { state } = await r.loadState();
   const c = (state.changes || []).find((x) => x.id === t.c);
   if (!c) return { status: 404, html: page('Not found', '<h1>This request is not there any more</h1>') };
-  if (c.status !== 'pending') return { html: page('Decided', `<h1>This is ${esc(c.status)} already</h1><p>${esc(c.label)}${c.ref ? ` · ${esc(c.ref)}` : ''}${c.decidedBy ? `, by ${esc(c.decidedBy)}` : ''}${c.decidedAt ? ` on ${esc(fmtDateTime(c.decidedAt))}` : ''}.</p>`) };
-  const rows = [['Who', c.byName || 'Staff'], ['Entry', c.ref || '—'], ['Reason', c.reason || '—'], ...requestFacts(state, c)];
+  if (c.status !== 'pending') return { html: page('Decided', `<h1>This is ${esc(c.status)} already</h1><p>${esc(c.label)}${c.ref ? ` · ${esc(shownIn(state, c.ref))}` : ''}${c.decidedBy ? `, by ${esc(c.decidedBy)}` : ''}${c.decidedAt ? ` on ${esc(fmtDateTime(c.decidedAt))}` : ''}.</p>`) };
+  const rows = [['Who', c.byName || 'Staff'], ['Entry', shownIn(state, c.ref) || '—'], ['Reason', shownIn(state, c.reason) || '—'], ...requestFacts(state, c)];
   return {
     html: page(
       c.label,

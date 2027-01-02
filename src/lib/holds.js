@@ -1,7 +1,8 @@
 // Items on hold for a proforma. Nothing here changes the books: a hold is worked out from the open proformas.
 //   A line with a serial number holds that unit. A line with only a SKU holds as many units of the SKU as it still needs,
 //   the oldest first; any other unit of the SKU can still be sold as long as enough are left.
-import { TODAY } from './format.js';
+import { itemNo } from './names.js';
+import { TODAY, byNo } from './format.js';
 
 const byId = (list, id) => (list || []).find((x) => x.id === id);
 
@@ -26,7 +27,7 @@ export function holds(state, today = TODAY) {
   const exact = new Set();
   const soft = new Map();
   const short = new Map();
-  const open = (state.proformas || []).filter((p) => holdsNow(p, today)).sort((a, b) => String(a.enteredAt || a.date).localeCompare(String(b.enteredAt || b.date)) || a.id.localeCompare(b.id));
+  const open = (state.proformas || []).filter((p) => holdsNow(p, today)).sort((a, b) => String(a.enteredAt || a.date).localeCompare(String(b.enteredAt || b.date)) || byNo(a.id, b.id));
   if (!open.length) return { byUnit, exact, soft, short };
   const units = new Map((state.units || []).map((u) => [u.id, u]));
   const here = (u) => u && ['in_stock', 'at_dealer'].includes(u.status);
@@ -41,7 +42,7 @@ export function holds(state, today = TODAY) {
   const bought = new Map((state.purchases || []).map((p) => [p.id, p.date]));
   const free = new Map();
   for (const u of state.units || []) if (u.status === 'in_stock' && !byUnit.has(u.id) && u.item) (free.get(u.item) || free.set(u.item, []).get(u.item)).push(u);
-  for (const list of free.values()) list.sort((a, b) => String(bought.get(a.pb) || '').localeCompare(String(bought.get(b.pb) || '')) || a.id.localeCompare(b.id));
+  for (const list of free.values()) list.sort((a, b) => String(bought.get(a.pb) || '').localeCompare(String(bought.get(b.pb) || '')) || byNo(a.id, b.id));
   for (const p of open)
     for (const l of p.lines || []) {
       if (l.unit) continue;
@@ -61,7 +62,7 @@ export function holdProblem(state, unitIds, own = '', today = TODAY) {
   const others = { ...state, proformas: (state.proformas || []).filter((p) => p.id !== own) };
   const h = holds(others, today);
   if (!h.byUnit.size) return '';
-  const name = (u) => u.serial || u.id;
+  const name = (u) => [itemNo(state, u), u.noSerial ? '' : u.serial].filter(Boolean).join(' · ') || u.id;
   const who = (pf) => `${pf} (${byId(state.contacts, byId(state.proformas, pf)?.contact)?.name || 'customer'})`;
   const going = unitIds.map((id) => byId(state.units, id)).filter(Boolean);
   const named = going.find((u) => h.exact.has(u.id));

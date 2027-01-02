@@ -4,10 +4,25 @@ import { useEffect, useState } from 'react';
 import { startVia, AccountField } from './money.jsx';
 import { GSTIN_RE, MOBILE_RE, STATE_CODES, TODAY, inr, stateFromGstin } from '../lib/format.js';
 import { maskId } from '../lib/kyc.js';
+import { asIs, shown } from '../lib/names.js';
 import { AiMark } from './ai.jsx';
 import { KycBadge } from './documents.jsx';
 import { useStore } from '../store.jsx';
 import { Button, Field, Input, Select, Sheet, cx } from './ui.jsx';
+/** A number as people know it, and the one it was saved with small under it: R-26, "old PR/26-27/0026". */
+export function No({ id, now, className }) {
+  const name = now || shown(id);
+  return (
+    <span className={cx('whitespace-nowrap font-semibold text-brand', className)}>
+      {name}
+      {id && name !== id && (
+        <span data-noexport="" className="block text-[11.5px] font-normal text-muted">
+          old {asIs(id)}
+        </span>
+      )}
+    </span>
+  );
+}
 export function ContactPicker({ value, onChange, kind, showGstin, showType, noPhone, ai = {}, children }) {
   let { S } = useStore();
   let [looking, setLooking] = useState(false); // a name is being typed: show who is in the list already

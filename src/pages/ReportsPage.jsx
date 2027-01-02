@@ -1,7 +1,7 @@
 import { DownloadIcon, PrinterIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { can, teamsOf } from '../lib/access.js';
+import { can, isPartner, teamsOf } from '../lib/access.js';
 import {
   Button,
   Callout,
@@ -281,7 +281,7 @@ function StockAgeingReport() {
           hide={cost ? [] : ['v']}
           columns={[
             { key: 'u', label: 'Item', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
-            { key: 's', label: 'Serial', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{u.serial}</span> },
+            { key: 's', label: 'Serial', mobile: 'sub', render: (u) => <span className="text-[12px]"><b className="text-brand">{c.mx(u)}</b> <span className="font-mono">{c.sn(u)}</span></span> },
             { key: 'st', label: 'Where', render: (u) => (u.status === 'at_dealer' ? `At ${c.C(u.dealer).name}` : u.location || 'Office') },
             { key: 'by', label: 'Bought by', render: (u) => c.staffName(c.P(u.pb)?.staff) },
             { key: 'd', label: 'Days', num: true, mobile: 'badge', render: (u) => <b className="text-neg">{c.unitAge(u)}</b> },
@@ -607,12 +607,13 @@ function Discounts() {
           { key: 'd', label: 'Date', mobile: 'sub', render: (n) => fmtDate(n.date) },
           { key: 'k', label: 'Dealer', mobile: 'title', render: (n) => <b>{c.C(n.sale?.contact).name}</b> },
           { key: 'b', label: 'Bill', render: (n) => c.billNo(n.invoice) },
+          { key: 'i', label: 'Item', render: (n) => (n.item ? c.mx(c.U(n.item)) : 'Whole bill') },
           { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (n) => inr(n.amount) },
           { key: 'r', label: 'Reason', render: (n) => n.reason },
           { key: 'by', label: 'Approved by', render: (n) => n.by || c.enteredBy(n) },
           { key: 'n', label: 'Number', render: (n) => n.id },
         ]}
-        foot={rows.length ? ['Total', '', '', inr(total), '', '', ''] : undefined}
+        foot={rows.length ? ['Total', '', '', '', inr(total), '', '', ''] : undefined}
         footMobile={
           <div className="flex justify-between">
             <span>Together</span>
@@ -644,7 +645,7 @@ export function ReportsPage() {
         items={[
           ['report', 'Month report'],
           ['compare', 'Compare two months'],
-          ['saved', 'Saved in Drive'],
+          ...(isPartner(user) ? [] : [['saved', 'Saved in Drive']]),
           ['pl', 'Month by month'],
           ['year', 'Year'],
           ['gst', 'GST'],

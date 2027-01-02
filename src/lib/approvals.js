@@ -45,6 +45,7 @@ export const REQUESTS = {
   approveExpense: { label: 'Expense above the limit', run: (s, a) => A.approveExpense(s, a), target: (a) => ['expenses', a.id] },
   priceOverRange: { label: 'Bought above the price range', run: (s, a) => A.acceptOverRange(s, a), target: (a) => ['purchases', a.id] },
   voidCapital: { label: 'Void partner / investor entry', deletes: true, run: (s, a) => A.voidCapital(s, a), target: (a) => ['capital', a.id] },
+  editCapital: { label: 'Correct partner / investor entry', owner: true, run: (s, a) => A.editCapital(s, a), target: (a) => ['capital', a.id] },
   reopenMonth: { label: 'Re-open a closed month', owner: true, run: (s, a) => A.reopenMonth(s, a), target: (a) => ['closings', a.period] },
   removeDocument: { label: 'Remove a purchase document', deletes: true, run: (s, a) => A.removeDocument(s, a), target: (a) => ['docs', a.id] },
   addSerial: { label: 'Serial number of a sold unit', run: (s, a) => A.addSerial(s, a), target: (a) => ['units', a.unit] },

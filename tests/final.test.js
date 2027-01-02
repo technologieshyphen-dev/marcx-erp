@@ -51,8 +51,8 @@ test('1/2: credit sale ₹5,00,000 → receipt ₹1,00,000 with UTR → balance 
   assert.equal(A.twinReceipt(s, { contact: k, amount: 100000, date: day(1) }).id, pr);
   assert.equal(c.balanceCheck().difference, 0);
   // chosen units by serial
-  const r2 = A.recordDealerReceipt(s, { contact: k, amount: 90000, mode: 'Bank', utr: 'UTRBANK000777', alloc: 'units', units: units.slice(0, 2), date: day(0) });
-  assert.deepEqual(s.pay.find((p) => p.rcpt === r2).units, units.slice(0, 2));
+  const r2 = A.recordDealerReceipt(s, { contact: k, amount: 90000, mode: 'Bank', utr: 'UTRBANK000777', alloc: 'units', units: units.slice(2, 4), date: day(0) });
+  assert.deepEqual(s.pay.find((p) => p.rcpt === r2).units, units.slice(2, 4));
   // a correction goes through approval and keeps the number
   const rid = requestChange(s, { action: 'editReceipt', args: { id: r2, amount: 80000, reason: 'Typed wrong' } }, { id: 'S', name: 'Staff' });
   decideChange(s, { id: rid, approve: true }, owner);
@@ -357,7 +357,7 @@ test('invoice, receipt and register files are made in the month folders; the scr
   const file = id.replace(/\//g, '-');
   assert.ok(await waitFor(() => paths().some((p) => p.includes(`/Receipts/${file} - `) && p.endsWith(`${file}.pdf`))), paths().filter((p) => /Receipts/.test(p)).join('\n'));
   assert.ok(await waitFor(() => pathOf(shot.body.id).join('/').includes(`/Receipts/${file} - `)), pathOf(shot.body.id).join('/'));
-  assert.ok(await waitFor(() => paths().some((p) => /\/Sales\/BOS-.+\/BOS-.+\.pdf$/.test(p))), 'invoice PDF');
+  assert.ok(await waitFor(() => paths().some((p) => /\/Sales\/(BOS|MX)-.+\/(BOS|MX)-.+\.pdf$/.test(p))), 'invoice PDF');
   assert.ok(await waitFor(() => paths().some((p) => /\/Receipts\/Receipts \d{4}-\d{2}\.xlsx$/.test(p))), 'month register');
   const pdf = await fetch(`${api.base}/pdf/receipt/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(pdf.status, 200);
@@ -462,7 +462,7 @@ test('voucher and checklist PDFs: made on save in the purchase folder; staff may
   await save(token, st, (n) => A.saveChecklist(n, { unit: pb.lines[0], checks: { working: true, box: false }, damage: 'Scratch on the panel' }, owner));
   const inFolder = (re) => paths().some((p) => p.includes(`/Purchases/${file} - `) && re.test(p));
   assert.ok(await waitFor(() => inFolder(new RegExp(`Checklist ${file}\\.pdf$`))), paths().filter((p) => /Purchases/.test(p)).join('\n'));
-  assert.ok(await waitFor(() => inFolder(new RegExp(`/${file.replace(/^PB/, 'PV').replace(/^MX-/, 'PV MX-')}\\.pdf$`))), 'voucher');
+  assert.ok(await waitFor(() => inFolder(new RegExp(`/Voucher ${file}\\.pdf$`))), 'voucher');
   const get = (t, kind, id) => fetch(`${api.base}/pdf/${kind}/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${t}` } });
   const nim = (await api.call('POST', '/auth/login', { login: 'nimisha', password: PW })).body.token;
   const mine = (await data(nim)).state.purchases;
@@ -539,7 +539,7 @@ test('real book: logins, partners and settings stay, the demo address goes, chos
   assert.equal(e.closing(), 0);
   assert.ok(!e.alerts().some((a) => a.t === 'Low cash'), 'an empty book has no low-cash alarm');
   assert.ok(e.alerts().some((a) => /address not entered/.test(a.t)));
-  assert.equal(A.createPurchase(r, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1').slice(-4), '0001');
+  assert.equal(A.createPurchase(r, { date: day(0), staff: 'S1', seller, goods: 'received', byAdmin: true, lines: [{ cat: 'AC', brand: 'Daikin', model: '1 ton 3 star', serial: 'REAL1', cond: 'Used', price: 20000 }], payNow: 0 }, 'USR1'), 'MX-1');
   assert.equal(realBook(s, { keep: ['contacts', 'items'] }).contacts.length, s.contacts.length);
 });
 
@@ -618,9 +618,9 @@ test('start real business: checked backup, trial files archived, numbers from 00
   assert.equal(w.res.status, 200, JSON.stringify(w.res.body));
   const pb = (await data(token)).state.purchases;
   assert.equal(pb.length, 1);
-  assert.match(pb[0].id, /^PB\/\d\d-\d\d\/0001$/);
+  assert.equal(pb[0].id, 'MX-1');
   const file = pb[0].id.replace(/\//g, '-');
-  assert.ok(await waitFor(() => live(new RegExp(`^MARCX ERP Data/Periods/[^/]+/Purchases/${file} - First seller/.*PV.*\\.pdf$`)).length), live(/^MARCX ERP Data\/Periods/).join('\n'));
+  assert.ok(await waitFor(() => live(new RegExp(`^MARCX ERP Data/Periods/[^/]+/Purchases/${file} - First seller/Voucher MX-1\\.pdf$`)).length), live(/^MARCX ERP Data\/Periods/).join('\n'));
   await other.read('meta');
   const seen = await other.ensurePath(purchaseFolder((await data(token)).state, pb[0]));
   assert.ok(!pathOf(seen.id).join('/').includes('Before the start'), pathOf(seen.id).join('/'));

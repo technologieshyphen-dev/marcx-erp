@@ -10,6 +10,7 @@ import {
   LandmarkIcon,
   LockIcon,
   MailIcon,
+  MessageCircleIcon,
   ReceiptIcon,
   ShieldCheckIcon,
   UserIcon,
@@ -17,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Button, Logo, cx } from '../components/ui.jsx';
 import { ROLES, passwordProblem } from '../lib/access.js';
+import { askForPin } from '../components/appsetup.jsx';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 
@@ -155,7 +157,7 @@ function TwoStep({ pending, onBack, onNewPassword }) {
     verifyCode(pending.challenge, code, pending.stay).then((res) => {
       setBusy(false);
       if (res.newPassword) onNewPassword(res.newPassword);
-      else if (res.user) keepName(res.user.username);
+      else if (res.user) entered(res.user, pending.stay);
       else if (res.error) {
         setError(res.error);
         if (res.expired) setTimeout(onBack, 1800);
@@ -197,7 +199,7 @@ function TwoStep({ pending, onBack, onNewPassword }) {
       )}
       <div className="mt-5 flex items-start gap-3 rounded-xl border border-line bg-surface2 px-3.5 py-3 text-[12.5px] text-muted">
         <MailIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-        <span>The code works once, for 10 minutes. Not in your inbox? Look in Spam, or go back and sign in again for a new code (3 times in 15 minutes).{pending.stay ? ' On this phone no code is needed for the next 30 days.' : ''}</span>
+        <span>The code works once, for 10 minutes. Not in your inbox? Look in Spam, or go back and sign in again for a new code (3 times in 15 minutes).{pending.stay ? ' On this phone no code is needed again while you use it.' : ''}</span>
       </div>
     </div>
   );
@@ -340,6 +342,110 @@ function ChoosePassword({ name, username, text, stay, setStay, onSave, onBack })
   );
 }
 
+/** WhatsApp to the owner, for somebody who cannot get in. The number comes from the server: it is the one on every bill. */
+function AskOwner({ text, children }) {
+  const [phone, setPhone] = useState('');
+  useEffect(() => {
+    api.help().then((r) => setPhone(r.phone || ''), () => {});
+  }, []);
+  return (
+    <a href={`https://wa.me/${phone}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-ok px-4 text-[14.5px] font-bold text-white">
+      <MessageCircleIcon className="h-5 w-5" /> {children}
+    </a>
+  );
+}
+
+/** "Forgot password?": staff ask the owner on WhatsApp; whoever has an e-mail address gets a code there. */
+function Forgot({ name, mail, onBack, onSetupKey }) {
+  const { take } = useStore();
+  const [login, setLogin] = useState(name);
+  const [sent, setSent] = useState(null); // { challenge }
+  const [f, setF] = useState({ code: '', a: '', b: '' });
+  const [stay, setStay] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setError('');
+    if (!login.trim()) return setError('Type your user name, e-mail or mobile first');
+    setBusy(true);
+    try {
+      setSent(await api.forgot(login.trim()));
+    } catch (e) {
+      setError(e.message);
+    }
+    setBusy(false);
+  };
+  const save = async (e) => {
+    e.preventDefault();
+    const wrong = passwordProblem(f.a) || (f.a !== f.b ? 'The two passwords are not the same' : '');
+    if (wrong) return setError(wrong);
+    setBusy(true);
+    const r = await take(() => api.newPassword({ challenge: sent.challenge, code: f.code, password: f.a, stay }));
+    setBusy(false);
+    if (r.user) entered(r.user, stay);
+    else setError(r.error);
+  };
+  return (
+    <div className="animate-fade-up">
+      <button type="button" onClick={sent ? () => (setSent(null), setError('')) : onBack} className="mb-6 inline-flex min-h-10 items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+        <ArrowLeftIcon className="h-4 w-4" /> Back
+      </button>
+      <h2 className="text-[26px] font-bold">{sent ? 'Choose a new password' : 'Forgot your password?'}</h2>
+      {sent ? (
+        <form onSubmit={save} className="mt-3 flex flex-col gap-4">
+          <p className="text-[14px] text-muted">
+            If <b className="break-all text-ink">{login}</b> has an e-mail address with us, a 6-digit code is on its way. It works for 10 minutes. Look in Spam too.
+          </p>
+          <PinInput value={f.code} onChange={(code) => (setError(''), setF({ ...f, code }))} />
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12.5px] font-semibold">New password</span>
+            <input className="field h-12" type="password" autoComplete="new-password" value={f.a} onChange={(e) => setF({ ...f, a: e.target.value })} />
+            <span className="text-[12px] text-muted">At least 8 characters, letters and numbers</span>
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12.5px] font-semibold">The same password again</span>
+            <input className="field h-12" type="password" autoComplete="new-password" value={f.b} onChange={(e) => setF({ ...f, b: e.target.value })} />
+          </label>
+          <Stay on={stay} set={setStay} />
+          <Wrong text={error} />
+          <Button type="submit" size="lg" className="w-full" disabled={busy || f.code.length !== 6 || !f.a}>
+            {busy ? 'Saving…' : 'Save my password and go in'}
+          </Button>
+        </form>
+      ) : (
+        <div className="mt-5 grid gap-7">
+          <section className="grid gap-3">
+            <h3 className="text-[15px] font-bold">Staff</h3>
+            <p className="text-[13.5px] text-muted">The owner sends you a new login link. Nothing of your work is lost.</p>
+            <AskOwner text={`Please send me a new MARCX login link.${login.trim() ? ` My user name: ${login.trim()}` : ''}`}>Ask the owner on WhatsApp</AskOwner>
+          </section>
+          {mail && (
+            <section className="grid gap-3 border-t border-line pt-6">
+              <h3 className="text-[15px] font-bold">Owner, Admin, Partner, Accountant</h3>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[12.5px] font-semibold">Username / email / mobile</span>
+                <input className="field h-12" autoComplete="username" autoCapitalize="none" value={login} onChange={(e) => setLogin(e.target.value)} />
+              </label>
+              <Wrong text={error} />
+              <Button size="lg" variant="secondary" icon={MailIcon} className="w-full" disabled={busy} onClick={send}>
+                {busy ? 'Sending…' : 'Send a code to my e-mail'}
+              </Button>
+              <button type="button" className="min-h-10 text-[12.5px] font-semibold text-muted underline" onClick={onSetupKey}>
+                Owner without e-mail: reset with the setup key
+              </button>
+            </section>
+          )}
+          {!mail && (
+            <button type="button" className="min-h-10 text-[12.5px] font-semibold text-muted underline" onClick={onSetupKey}>
+              Owner: reset with the setup key
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The secret of a link stands behind the # of the address, so it is never sent to a server log. */
 const linkIn = (kind) => (window.location.hash.match(new RegExp(`^#${kind}=([\\w.-]+)$`)) || [])[1] || '';
 export const isWelcome = () => !!(linkIn('welcome') || linkIn('enter'));
@@ -381,17 +487,21 @@ export function WelcomePage({ onDone }) {
     setBusy(false);
     if (r.error) return setError(r.error), r.error;
     if (r.newPassword) return setFresh(r.newPassword), '';
+    if (r.user) entered(r.user, stay);
     leave(r.user ? '' : r.username);
     return '';
   };
   if (bad)
     return (
       <AuthShell>
-        <h2 className="text-[26px] font-bold">This link does not work any more</h2>
-        <p className="mt-2 text-[14px] text-muted">{bad}</p>
-        <Button size="lg" className="mt-6 w-full" onClick={() => leave()}>
-          Go to sign in
-        </Button>
+        <h2 className="text-[26px] font-bold">{/switched off/.test(bad) ? 'This login is switched off' : 'This link is old'}</h2>
+        <p className="mt-2 text-[15px] text-muted">{/switched off/.test(bad) ? 'Ask the owner.' : 'Ask the owner for a new one. Each link works once, for a short time.'}</p>
+        <div className="mt-6 grid gap-3">
+          <AskOwner text="Please send me a new MARCX login link">Ask for a new link on WhatsApp</AskOwner>
+          <Button size="lg" variant="secondary" className="w-full" onClick={() => leave()}>
+            I have a password: sign in
+          </Button>
+        </div>
       </AuthShell>
     );
   if (!who) return <AuthShell>{<p className="text-[14px] text-muted">Opening…</p>}</AuthShell>;
@@ -482,7 +592,14 @@ const keepName = (v) => {
   } catch {}
 };
 
-export function LoginPage({ name = '' }) {
+/** Somebody is in. On a remembered phone the next page offers the PIN. */
+function entered(user, stay) {
+  keepName(user.username);
+  if (stay) askForPin();
+}
+
+/** saved: the password was chosen just now · why: what the lock page says */
+export function LoginPage({ name = '', why = '', saved = false }) {
   const { login, take, S, health } = useStore();
   const [username, setUsername] = useState(name || rememberedName());
   const [stay, setStay] = useState(true);
@@ -490,9 +607,10 @@ export function LoginPage({ name = '' }) {
   const [finger, setFinger] = useState(false);
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(why);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(null);
+  const [forgot, setForgot] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [mailed, setMailed] = useState('');
   const { mode } = useStore();
@@ -508,7 +626,7 @@ export function LoginPage({ name = '' }) {
   const after = (res) => {
     if (res.twoStep) setPending({ ...res.twoStep, stay });
     else if (res.newPassword) setFresh(res.newPassword);
-    else if (res.user) keepName(res.user.username);
+    else if (res.user) entered(res.user, stay);
     else if (res.error && !res.closed) setError(res.error);
   };
 
@@ -522,7 +640,7 @@ export function LoginPage({ name = '' }) {
           onBack={() => setFresh(null)}
           onSave={async (password) => {
             const r = await take(() => api.newPass(fresh.ticket, password, { stay }));
-            if (r.user) keepName(r.user.username);
+            if (r.user) entered(r.user, stay);
             return r.error;
           }}
         />
@@ -535,6 +653,8 @@ export function LoginPage({ name = '' }) {
             setError('');
           }}
         />
+      ) : forgot ? (
+        <Forgot name={username} mail={mode === 'server' && !!health?.mail} onBack={() => setForgot(false)} onSetupKey={() => (setForgot(false), setRecovering(true))} />
       ) : mailed ? (
         <LinkSent login={mailed} onBack={() => setMailed('')} />
       ) : pending ? (
@@ -557,7 +677,7 @@ export function LoginPage({ name = '' }) {
         >
           <h2 className="text-[28px] font-bold">Welcome back</h2>
           <p className="mt-1 text-[14px] text-muted">
-            {name ? 'Your password is saved. Sign in with it now.' : `Sign in to ${S.settings.brand || 'Marcx'} ERP with your username, email or mobile.`}
+            {saved ? 'Your password is saved. Sign in with it now.' : `Sign in to ${S.settings.brand || 'Marcx'} ERP with your username, email or mobile.`}
           </p>
           <div className="mt-7 flex flex-col gap-4">
             <label className="flex flex-col gap-1.5">
@@ -696,16 +816,10 @@ export function LoginPage({ name = '' }) {
               </div>
             </div>
           )}
-          <p className="mt-8 text-center text-[12px] text-muted">
-            Forgot your password? Ask the owner for a new login link.
-            {mode === 'server' && (
-              <>
-                <br />
-                <button type="button" className="mt-1 font-semibold text-brand underline" onClick={() => setRecovering(true)}>
-                  Owner: reset with the setup key
-                </button>
-              </>
-            )}
+          <p className="mt-7 text-center">
+            <button type="button" className="min-h-11 px-3 text-[14px] font-semibold text-brand underline" onClick={() => setForgot(true)}>
+              Forgot password?
+            </button>
           </p>
         </form>
       )}

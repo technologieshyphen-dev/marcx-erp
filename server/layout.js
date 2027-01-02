@@ -3,10 +3,10 @@
 //   MARCX ERP Data/
 //     Live/                                   current data + MARCX ERP Data.xlsx
 //     Periods/2026-12 (06 Dec 2026 - 05 Jan 2027)/
-//       Purchases/PB-26-27-0001 - Seller/      bill, warranty, photos
-//       Sales/INV-26-27-0001 - Dealer/        invoice and challan PDF
-//       Receipts/PR-26-27-0001 - Anil/        payment screenshots, receipt PDF
-//       Returns/SR-26-27-0001 - Anil/         credit / debit note PDF
+//       Purchases/MX-452 - Seller/             bill, warranty, photos
+//       Sales/MX-451 - Dealer/                invoice and challan PDF
+//       Receipts/R-28 - Anil/                 payment screenshots, receipt PDF
+//       Returns/RET-3 - Anil/                 credit / debit note PDF
 //       Expenses/                             expense bills
 //       Documents/Anil 9000000000/            files of a customer that belong to no bill
 //       Backup/                               monthly Excel + JSON zip
@@ -16,7 +16,9 @@
 //     Backups/Before the start 2026-12-23/    the trial entries: backup, Excel and their files
 //
 // A folder is a list of { name, key }: `key` is kept on the Drive folder, so renaming a party never makes a second folder.
+import { shownIn } from '../src/lib/names.js';
 import { DEFAULT_PERIOD_RULES, periodOf, periodRange } from '../src/lib/periods.js';
+import { billName, buyName } from '../src/lib/series.js';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const longDate = (d) => `${d.slice(8, 10)} ${MON[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
@@ -64,7 +66,7 @@ const party = (state, id) => clean((state.contacts || []).find((k) => k.id === i
 const docFolder = (state, category, rec, contact) => {
   const rules = rulesOf(state);
   const who = party(state, contact);
-  return [...categoryFolder(rec.periodOverride || periodOf(rec.date, rules), category, rules), { name: clean(rec.id) + (who ? ` - ${who}` : ''), key: `doc:${rec.id}` }];
+  return [...categoryFolder(rec.periodOverride || periodOf(rec.date, rules), category, rules), { name: clean(shownIn(state, category === 'Purchases' ? buyName(rec) : category === 'Sales' ? billName(rec) : rec.id)) + (who ? ` - ${who}` : ''), key: `doc:${rec.id}` }];
 };
 
 export const purchaseFolder = (state, pb) => docFolder(state, 'Purchases', pb, pb.contact);

@@ -9,15 +9,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { STRONG_ROLES, hashPassword, mayOpen, passwordProblem, seesPast } from './lib/access.js';
 import { createEngine } from './lib/engine.js';
+import { setBook } from './lib/names.js';
 import { TODAY, uid } from './lib/format.js';
 import { DEFAULT_PERIOD_RULES, periodOf } from './lib/periods.js';
 import { createEmptyData } from './lib/setup.js';
-import { ApiError, api, setServerMode, setSettle, tokenStore } from './sync/client.js';
+import { ApiError, api, askOtherTabs, setServerMode, setSettle, tokenStore, unlockStore } from './sync/client.js';
 import { dateProblem, isLive, needsApproval, olderEntries, stampNew } from './lib/live.js';
 import { diffState } from './sync/diff.js';
 import { effects } from './lib/effects.js';
 import { changedFields } from './lib/changes.js';
 import { hasShifts, renameState } from './sync/renumber.js';
+import { newPhones } from './lib/alerts.js';
 import { BUILD } from './lib/build.js';
 import { DATA_VERSION } from './lib/migrate.js';
 
@@ -32,10 +34,33 @@ const forgetUnsent = () => {
     localStorage.removeItem(UNSENT_KEY);
   } catch {}
 };
+/** The change that was still waiting for “Undo” when the app was closed. → true when something was sent */
+async function sendUnsent(userId, toast) {
+  let unsent = null;
+  try {
+    unsent = JSON.parse(localStorage.getItem(UNSENT_KEY) || 'null');
+  } catch {}
+  const mine = unsent && unsent.user === userId && unsent.v === DATA_VERSION && Date.now() - unsent.at < 86400000;
+  if (mine) {
+    const { v, batch, ops, meta, baseRev } = unsent;
+    // the server knows the batch, so a change that did arrive is not saved twice
+    await api.sync({ v, batch, ops, meta, baseRev }).then(
+      (r) => !r.again && toast('Your last change is saved now'),
+      (e) => {
+        if (e.status === 0 || e.status === 401 || e.status === 503) throw e;
+        toast(`Your last change was not saved: ${e.message}`, 'neg');
+      }
+    );
+  }
+  forgetUnsent();
+  return !!mine;
+}
 const THEME_KEY = 'marcx-theme';
 const POLL_MS = 25000;
-/** Owner, admin and CA are signed out after this time without a touch (the server has the same rule). */
+/** Owner, admin, partner and CA without a PIN are signed out after this time without a touch (the server has the same rule). */
 const IDLE_MS = 30 * 60_000;
+/** With a PIN the app is locked after this time without a touch, and whenever it was closed. */
+const LOCK_MS = 12 * 3600_000;
 const TOUCH_KEY = 'marcx-touch'; // shared by all tabs
 const lastTouch = () => {
   try {
@@ -52,6 +77,7 @@ const touch = () => {
 const dropCache = () => {
   try {
     localStorage.removeItem(SERVER_CACHE_KEY);
+    sessionStorage.removeItem(SERVER_CACHE_KEY);
   } catch {}
 };
 const SAVE_DELAY_MS = 500;
@@ -62,9 +88,9 @@ const POSTED = /GST bill|Normal bill|to invoice|purchase bill|receipt|[Rr]eturn\
 
 const StoreContext = createContext(null);
 
-const readJson = (key) => {
+const readJson = (key, from = localStorage) => {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = from.getItem(key);
     if (raw) {
       const data = JSON.parse(raw);
       if (data.version === DATA_VERSION) return data;
@@ -72,21 +98,22 @@ const readJson = (key) => {
   } catch {}
   return null;
 };
-const writeJson = (key, value) => {
+const writeJson = (key, value, to = localStorage) => {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    to.setItem(key, JSON.stringify(value));
     return true;
   } catch {
     return false;
   }
 };
 /** The last book stays on the device for a quick start, with its day: a login without the old prices reads its own ones of today only. */
-const cacheBook = (state) => writeJson(SERVER_CACHE_KEY, { ...state, cachedOn: TODAY });
+const bookBox = () => (unlockStore.get() ? sessionStorage : localStorage); // with a PIN nothing of the book is left when the app is closed
+const cacheBook = (state) => writeJson(SERVER_CACHE_KEY, { ...state, cachedOn: TODAY }, bookBox());
 const readCache = () => {
   try {
     localStorage.removeItem(OLD_CACHE_KEY);
   } catch {}
-  const { cachedOn, ...book } = readJson(SERVER_CACHE_KEY) || {};
+  const { cachedOn, ...book } = readJson(SERVER_CACHE_KEY, bookBox()) || {};
   const me = book.users?.find((u) => u.id === readSession());
   return me && (seesPast(me) || cachedOn === TODAY) ? book : null;
 };
@@ -107,6 +134,7 @@ const writeSession = (id) => {
 export function StoreProvider({ children }) {
   const [state, setState] = useState(() => readCache() || createEmptyData());
   const [sessionId, setSessionId] = useState(readSession);
+  const [locked, setLocked] = useState(() => !!unlockStore.get() && !tokenStore.get()); // the PIN is asked
   const [toasts, setToasts] = useState([]);
   const [theme, setTheme] = useState(() => {
     try {
@@ -198,6 +226,8 @@ export function StoreProvider({ children }) {
   );
 
   const endSession = useCallback((message) => {
+    unlockStore.set(null); // this sign-in is over: the password comes next
+    setLocked(false);
     // nothing of the book stays on a phone that is signed out; a change that was not sent yet waits in its own place
     dropCache();
     writeSession('');
@@ -252,24 +282,15 @@ export function StoreProvider({ children }) {
       }
       setServerMode(true);
       setSync((s) => ({ ...s, folder: health.folder || null, storage: health.storage, status: 'idle' }));
+      if (unlockStore.get() && !tokenStore.get()) {
+        const token = await askOtherTabs();
+        if (token) tokenStore.set(token);
+      }
+      if (tokenStore.get() && unlockStore.get() && Date.now() - lastTouch() > LOCK_MS) tokenStore.set('');
+      setLocked(!!unlockStore.get() && !tokenStore.get());
       if (tokenStore.get() && readSession()) {
         try {
-          let unsent = null;
-          try {
-            unsent = JSON.parse(localStorage.getItem(UNSENT_KEY) || 'null');
-          } catch {}
-          if (unsent && unsent.user === readSession() && unsent.v === DATA_VERSION && Date.now() - unsent.at < 86400000) {
-            const { v, batch, ops, meta, baseRev } = unsent;
-            // the server knows the batch, so a change that did arrive is not saved twice
-            await api.sync({ v, batch, ops, meta, baseRev }).then(
-              (r) => !r.again && toast('Your last change is saved now'),
-              (e) => {
-                if (e.status === 0 || e.status === 401 || e.status === 503) throw e;
-                toast(`Your last change was not saved: ${e.message}`, 'neg');
-              }
-            );
-          }
-          forgetUnsent();
+          await sendUnsent(readSession(), toast);
           const { state: serverState, rev } = await api.data();
           if (cancelled) return;
           adoptServerState(serverState, rev);
@@ -387,7 +408,8 @@ export function StoreProvider({ children }) {
       if (!force && (pendingRef.current || (syncedRef.current && stateRef.current !== syncedRef.current))) return; // local edits waiting
       try {
         if (!force) {
-          const { rev, app, build, token } = await api.revision((Date.now() - lastTouch()) / 1000);
+          const { rev, app, build, token, unlock } = await api.revision((Date.now() - lastTouch()) / 1000);
+          if (unlock && unlockStore.get()) unlockStore.set({ key: unlock });
           if (token && tokenStore.get()) tokenStore.set(token); // somebody works here: the session goes on
           if (app > DATA_VERSION || build > BUILD) {
             // The site was updated while this page was open. Nothing is waiting to be saved here: load the new version,
@@ -456,7 +478,10 @@ export function StoreProvider({ children }) {
     } catch {}
   }, [theme]);
 
-  const engine = useMemo(() => createEngine(state), [state]);
+  const engine = useMemo(() => {
+    setBook(state); // numbers of before are written as they are called today
+    return createEngine(state);
+  }, [state]);
   const user = useMemo(() => state.users.find((u) => u.id === sessionId && u.active) || null, [state.users, sessionId]);
 
   // ---------- Google Drive space and backups (owner, admin, CA) ----------
@@ -478,7 +503,7 @@ export function StoreProvider({ children }) {
       clearInterval(id);
     };
   }, [watches, loadSystem]);
-  const alerts = useMemo(() => [...(watches ? system.alerts || [] : []), ...engine.alerts().filter((a) => mayOpen(user, a.go))].sort((a, b) => 'crit warn info'.indexOf(a.lvl) - 'crit warn info'.indexOf(b.lvl)), [engine, system, watches, user]);
+  const alerts = useMemo(() => [...(watches ? system.alerts || [] : []), ...(user?.role === 'owner' ? newPhones(state) : []), ...engine.alerts().filter((a) => mayOpen(user, a.go))].sort((a, b) => 'crit warn info'.indexOf(a.lvl) - 'crit warn info'.indexOf(b.lvl)), [engine, system, watches, user, state]);
 
   /** Runs a mutation on a copy of the state; returns '' on success or the error message. */
   const update = useCallback(
@@ -533,18 +558,23 @@ export function StoreProvider({ children }) {
         if (res.newPassword) return { newPassword: { ticket: res.newPassword, name: res.name, username: res.username } };
         if (!res.token) return res;
         touch();
+        unlockStore.set(res.unlock ? { key: res.unlock, uid: res.user.id, name: res.user.name, username: res.user.username, finger: !!res.user.keys?.length } : null);
+        dropCache();
         tokenStore.set(res.token);
-        adoptServerState(res.state, res.rev);
+        const sent = await sendUnsent(res.user.id, toast).catch(() => false);
+        const now = sent ? await api.data().catch(() => res) : res;
+        setLocked(false);
+        adoptServerState(now.state, now.rev);
         writeSession(res.user.id);
         setSessionId(res.user.id);
         // the folder and the Google account are told only to somebody who is signed in
         api.health().then((h) => (setHealth(h), setSync((s) => ({ ...s, folder: h.folder || null }))), () => {});
         return { user: res.user };
       } catch (e) {
-        return { error: e.message, expired: [400, 410, 429].includes(e.status), closed: e.name === 'NotAllowedError' || e.name === 'AbortError' };
+        return { error: e.message, status: e.status, expired: [400, 410, 429].includes(e.status), closed: e.name === 'NotAllowedError' || e.name === 'AbortError' };
       }
     },
-    [adoptServerState]
+    [adoptServerState, toast]
   );
   const login = useCallback(
     async (login, password, stay) => {
@@ -556,6 +586,7 @@ export function StoreProvider({ children }) {
     },
     [take]
   );
+  const unlock = useCallback((pin) => take(() => api.unlock(pin)), [take]);
   const verifyCode = useCallback((challenge, code, stay) => take(() => api.verify(challenge, code, { stay })), [take]);
 
   /**
@@ -610,14 +641,45 @@ export function StoreProvider({ children }) {
     dropCache(); // the next person on this phone starts without this book
     writeSession('');
     setSessionId('');
+    setLocked(false);
     if (modeRef.current === 'server') {
+      unlockStore.set(null);
       tokenStore.set('');
       syncedRef.current = null;
     }
     if (idle) toast('Signed out after 30 minutes without use', 'neg');
   }, [answer, flush, toast]);
 
-  // Owner, admin and CA: signed out after 30 minutes without a touch, in every open tab.
+  /** The PIN is asked again; the session itself goes on. What is not saved yet is sent first. */
+  const lock = useCallback(async () => {
+    await Promise.race([flush(), new Promise((ok) => setTimeout(ok, 8000))]);
+    answer(false);
+    dropCache();
+    tokenStore.set('');
+    syncedRef.current = null;
+    setSessionId('');
+    setLocked(true);
+  }, [answer, flush]);
+  /** From the lock page to the password: the key of this phone is thrown away. */
+  const forgetPin = useCallback(() => {
+    unlockStore.set(null);
+    setLocked(false);
+  }, []);
+  /** Chooses, changes ({ pin }) or turns off ({ off }) the PIN of this phone. */
+  const setPin = useCallback(
+    async (payload) => {
+      const r = await api.pin(payload);
+      const me = stateRef.current.users.find((u) => u.id === readSession());
+      unlockStore.set(r.unlock ? { key: r.unlock, uid: me?.id, name: me?.name, username: me?.username, finger: !!me?.keys?.length } : null);
+      tokenStore.set(r.token);
+      dropCache();
+      cacheBook(stateRef.current);
+    },
+    []
+  );
+
+  // Without a PIN owner, admin, partner and CA are signed out after 30 minutes without a touch, in every open tab.
+  // With one every login is locked after 12 hours.
   const strong = !!user && STRONG_ROLES.includes(user.role) && mode === 'server';
   useEffect(() => {
     if (mode !== 'server' || !user) return;
@@ -629,12 +691,21 @@ export function StoreProvider({ children }) {
     };
     const events = ['pointerdown', 'keydown', 'wheel', 'touchmove'];
     events.forEach((e) => window.addEventListener(e, seen, { passive: true }));
-    const id = strong && setInterval(() => Date.now() - lastTouch() > IDLE_MS && logout({ idle: true }), 20_000);
+    const look = () => {
+      const idle = Date.now() - lastTouch();
+      if (unlockStore.get()) idle > LOCK_MS && lock();
+      else if (strong && idle > IDLE_MS) logout({ idle: true });
+    };
+    // coming back to the app after a night: first the PIN, then the book
+    const back = () => document.visibilityState === 'visible' && look();
+    document.addEventListener('visibilitychange', back);
+    const id = setInterval(look, 20_000);
     return () => {
       events.forEach((e) => window.removeEventListener(e, seen));
+      document.removeEventListener('visibilitychange', back);
       clearInterval(id);
     };
-  }, [mode, user, strong, logout]);
+  }, [mode, user, strong, logout, lock]);
 
   const actNow = useCallback(
     (mutate, audit, okMessage, { undo: canUndo, say } = {}) => {
@@ -768,6 +839,10 @@ export function StoreProvider({ children }) {
     login,
     startSession,
     take,
+    locked,
+    unlock,
+    forgetPin,
+    setPin,
     logout,
     toast,
     toasts,

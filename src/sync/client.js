@@ -9,21 +9,60 @@ export class ApiError extends Error {
   }
 }
 
+const UNLOCK_KEY = 'marcx-unlock';
+/**
+ * A phone with a PIN keeps this key when the app is closed: { key, name, username, finger }. It opens the app only together with
+ * the PIN or the fingerprint, which the server checks.
+ */
+export const unlockStore = {
+  get() {
+    try {
+      return JSON.parse(localStorage.getItem(UNLOCK_KEY) || 'null');
+    } catch {
+      return null;
+    }
+  },
+  set(v) {
+    try {
+      if (v) localStorage.setItem(UNLOCK_KEY, JSON.stringify({ ...unlockStore.get(), ...v }));
+      else localStorage.removeItem(UNLOCK_KEY);
+    } catch {}
+  },
+};
+
+/** With a PIN the sign-in lives only as long as the app is open (sessionStorage); without one it stays on the phone. */
 export const tokenStore = {
   get() {
     try {
-      return localStorage.getItem(TOKEN_KEY) || '';
+      return sessionStorage.getItem(TOKEN_KEY) || (unlockStore.get() ? '' : localStorage.getItem(TOKEN_KEY)) || '';
     } catch {
       return '';
     }
   },
   set(token) {
     try {
-      if (token) localStorage.setItem(TOKEN_KEY, token);
-      else localStorage.removeItem(TOKEN_KEY);
+      const open = unlockStore.get() ? sessionStorage : localStorage;
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+      if (token) open.setItem(TOKEN_KEY, token);
     } catch {}
   },
 };
+/** Another tab of this app that is open hands its sign-in over, so that the PIN is not asked in every tab. */
+const tabs = typeof window === 'undefined' || typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('marcx-open');
+if (tabs)
+  tabs.onmessage = ({ data }) => {
+    if (data?.ask && sessionStorage.getItem(TOKEN_KEY)) tabs.postMessage({ token: tokenStore.get(), user: localStorage.getItem('marcx-session') });
+  };
+export const askOtherTabs = () =>
+  new Promise((ok) => {
+    if (!tabs) return ok('');
+    const done = (v) => (tabs.removeEventListener('message', hear), clearTimeout(t), ok(v));
+    const hear = ({ data }) => data?.token && done(data.token);
+    const t = setTimeout(() => done(''), 250);
+    tabs.addEventListener('message', hear);
+    tabs.postMessage({ ask: 1 });
+  });
 
 /** A number of this phone or computer, made once. It tells the server whether the login was used here before. */
 const DEVICE_KEY = 'marcx-device';
@@ -116,6 +155,12 @@ export const api = {
     const response = await startAuthentication({ optionsJSON: options });
     return request('POST', '/auth/passkey', { body: { ticket, response, ...more, device: deviceId() }, token: '', timeout: 60000 });
   },
+  /** The PIN of this phone: { pin } or { off: true } → { token, unlock? } */
+  pin: (payload) => request('POST', '/auth/pin', { body: { ...payload, device: deviceId() }, timeout: 60000 }),
+  unlock: (pin) => request('POST', '/auth/unlock', { body: { key: unlockStore.get()?.key, pin, device: deviceId() }, token: '', timeout: 60000 }),
+  forgot: (login) => request('POST', '/auth/forgot', { body: { login }, token: '', timeout: 60000 }),
+  newPassword: (payload) => request('POST', '/auth/reset', { body: { ...payload, device: deviceId() }, token: '', timeout: 60000 }),
+  help: () => request('GET', '/auth/help', { token: '', timeout: 20000 }),
   passkeyAdd: async () => {
     const { options, ticket } = await request('POST', '/passkeys/start', { body: {} });
     const { startRegistration } = await import('@simplewebauthn/browser');
@@ -128,7 +173,8 @@ export const api = {
   saveUser: (payload) => request('POST', '/users/save', { body: { ...payload, device: deviceId() }, timeout: 90000 }),
   userOff: (id) => request('POST', `/users/${encodeURIComponent(id)}/off`, { body: {}, timeout: 60000 }),
   userOn: (id, mail) => request('POST', `/users/${encodeURIComponent(id)}/on`, { body: mail, timeout: 60000 }),
-  userSignOut: (id) => request('POST', `/users/${encodeURIComponent(id)}/signout`, { body: {}, timeout: 60000 }),
+  /** session: only that phone; without it every phone and computer */
+  userSignOut: (id, session) => request('POST', `/users/${encodeURIComponent(id)}/signout`, { body: session ? { session } : {}, timeout: 60000 }),
   security: (payload) => request('POST', '/security', { body: payload, timeout: 60000 }),
   /** { mail: true }: the link goes to the saved address. Without it the link comes back, for WhatsApp or a QR code. */
   invite: (id, more = {}) => request('POST', `/users/${encodeURIComponent(id)}/invite`, { body: more, timeout: 60000 }),
@@ -167,6 +213,7 @@ export const api = {
   sendCode: (purpose) => request('POST', '/codes', { body: { purpose }, timeout: 60000 }),
   deletedSheet: () => request('GET', '/deleted-sheet'),
   makeDeletedSheet: () => request('POST', '/deleted-sheet', { body: {}, timeout: 90000 }),
+  mailAgain: (id) => request('POST', '/mail/again', { body: { id }, timeout: 60000 }),
   mailInfo: () => request('GET', '/mail-info'),
   /** { staff, period } or { advance: id } → { sentTo } */
   mailSlip: (payload) => request('POST', '/mail/slip', { body: payload, timeout: 60000 }),
@@ -329,7 +376,9 @@ async function openBlob(path) {
     const b = await res.json().catch(() => ({}));
     throw new ApiError(b.error || (res.status === 404 ? 'File not found or not yours to see' : 'Could not open the file'), res.status);
   }
-  const name = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || '';
+  const head = res.headers.get('content-disposition') || '';
+  const full = head.match(/filename\*=UTF-8''([^;]+)/)?.[1];
+  const name = full ? decodeURIComponent(full) : head.match(/filename="([^"]+)"/)?.[1] || '';
   return { blob: await res.blob(), name };
 }
 

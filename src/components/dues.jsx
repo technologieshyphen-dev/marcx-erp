@@ -19,15 +19,28 @@ export function PendingLines({ lines, side = 'dealers', paidToo }) {
         <li key={l.key}>
           <button type="button" onClick={() => nav(go(l))} className="flex min-h-14 w-full items-center gap-3 px-3.5 py-2 text-left transition hover:bg-brand-soft/40">
             <span className="min-w-0 flex-1">
-              <span className="block text-[13.5px] font-semibold">{l.what || l.bill}</span>
+              <span className="block text-[13.5px] font-semibold">{l.items?.length === 1 ? <><span className="text-brand">{l.items[0].name}</span> {l.items[0].what}</> : l.items?.length > 1 ? `Bill ${l.bill} · ${l.items.length} items` : l.what || l.bill}</span>
               <span className="block text-[12px] text-muted">
-                {[l.what && l.bill, l.kind === 'old' && !l.own ? '' : fmtDate(l.date), l.kind === 'old' && l.bill !== 'Old balance' ? 'old balance' : '', l.paid > 0.5 && `${inr(l.paid)} of ${inr(l.total)} paid`].filter(Boolean).join(' · ')}
+                {[(l.items ? l.items.length === 1 && l.items[0].name !== l.bill : l.what) && l.bill, l.kind === 'old' && !l.own ? '' : fmtDate(l.date), l.kind === 'old' && l.bill !== 'Old balance' ? 'old balance' : '', l.paid > 0.5 && `${inr(l.paid)} of ${inr(l.total)} paid`].filter(Boolean).join(' · ')}
               </span>
             </span>
             {l.kind === 'bill' && side === 'dealers' && c.overdueDays({ date: l.date, contact: c.SL(l.doc)?.contact }) > 0 && l.due > 0.5 && <Badge tone="neg">{l.days} days</Badge>}
             <b className={cx('num shrink-0 text-[14.5px]', l.due <= 0.5 && 'text-muted')}>{paidToo && l.due <= 0.5 ? 'Paid' : inr(l.due)}</b>
             <ChevronRightIcon className="h-4 w-4 shrink-0 text-muted" />
           </button>
+          {side === 'dealers' && l.items?.length > 1 && (
+            <ul className="border-t border-line bg-surface2/50 py-1 pl-7 pr-3.5">
+              {l.items.map((x) => (
+                <li key={x.unit} className="flex items-baseline gap-2 py-1 text-[13px]">
+                  <span className="min-w-0 flex-1">
+                    <b className="text-brand">{x.name}</b> {x.what}
+                    <span className="num block text-[12px] text-muted">{[inr(x.price - x.cut), x.paid > 0.5 && `${inr(x.paid)} paid`, x.cut > 0.5 && `${inr(x.cut)} discount`, x.hold && 'on hold'].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  <b className={cx('num shrink-0', x.due <= 0.5 && 'text-ok')}>{x.due <= 0.5 ? 'Paid' : inr(x.due)}</b>
+                </li>
+              ))}
+            </ul>
+          )}
         </li>
       ))}
     </ul>

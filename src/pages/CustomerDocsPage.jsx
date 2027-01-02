@@ -91,7 +91,7 @@ const madePdfs = (d, user) =>
         : [['receipt', d.id, 'Payment receipt']];
 
 function Deal({ d, open, onToggle }) {
-  const { user, toast, S } = useStore();
+  const { user, toast, S, c } = useStore();
   const nav = useNavigate();
   const [add, setAdd] = useState(false);
   const shot = d.kind === 'Receipt' && d.rec.shot?.id && user.role !== 'staff';
@@ -106,7 +106,7 @@ function Deal({ d, open, onToggle }) {
         <span className="text-[12.5px] text-muted md:text-[13px]">{fmtDate(d.date)}</span>
         <Badge tone={d.kind === 'Purchase' ? 'brand' : d.kind === 'Sale' ? 'ok' : 'accent'} className="justify-self-end md:justify-self-start">{d.kind}</Badge>
         <b className="col-span-2 font-mono text-[12.5px] md:col-span-1">{d.no}</b>
-        <span className="col-span-2 min-w-0 text-[13px] md:col-span-1">{d.units.map((u) => `${u.brand} ${u.model} · ${u.serial}`).join(', ') || 'Payment'}</span>
+        <span className="col-span-2 min-w-0 text-[13px] md:col-span-1">{d.units.map((u) => `${c.mx(u)} ${u.brand} ${u.model} · ${c.sn(u)}`).join(', ') || 'Payment'}</span>
         <b className="num text-[13.5px]">{d.amount == null ? '' : inr(d.amount)}</b>
         <span className="text-right text-[13px] md:text-left"><span className="text-muted md:hidden">Dealt by </span>{d.by || '—'}</span>
         <span className="text-[12.5px] text-muted">{teamsOf(S.settings).find((t) => t.id === d.team)?.name.replace(/ team$/i, '') || '—'}</span>
@@ -199,7 +199,7 @@ function CustomerRoom({ id }) {
       const zip = new JSZip();
       const jobs = [];
       const put = (folder, name, load) => jobs.push({ folder, name, load });
-      const file = (folder, d) => put(folder, `${safe(docLabel(d))}${d.unit ? ` ${safe(c.U(d.unit)?.serial)}` : ''} ${String(d.at).slice(0, 10)}`, () => fetchFile(d.fileId, { download: isKycType(d.type) }));
+      const file = (folder, d) => put(folder, `${safe(docLabel(d))}${d.unit ? ` ${safe(c.tag(d.unit))}` : ''} ${String(d.at).slice(0, 10)}`, () => fetchFile(d.fileId, { download: isKycType(d.type) }));
       for (const d of r.x.deals) {
         const folder = `${safe(d.no)} ${d.kind} ${d.date}`;
         d.files.filter((x) => x.fileId).forEach((x) => file(folder, x));

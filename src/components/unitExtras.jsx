@@ -35,7 +35,7 @@ export function ChecklistSummary({ unit }) {
 }
 
 export function ChecklistSheet({ unit, onClose }) {
-  const { act, user } = useStore();
+  const { act, user, c } = useStore();
   const [checks, setChecks] = useState(() => Object.fromEntries(QC_ITEMS.map(([k]) => [k, unit.qc?.[k] ?? null])));
   const [damage, setDamage] = useState(unit.qc?.damage || '');
   const [note, setNote] = useState(unit.qc?.note || '');
@@ -43,13 +43,13 @@ export function ChecklistSheet({ unit, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={`Quality check · ${unit.serial}`}
+      title={`Quality check · ${c.tag(unit)}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => act((s) => saveChecklist(s, { unit: unit.id, checks, damage, note }, user), { action: 'Saved quality checklist', ref: unit.serial }, 'Checklist saved') && onClose()}>Save checklist</Button>
+          <Button onClick={() => act((s) => saveChecklist(s, { unit: unit.id, checks, damage, note }, user), { action: 'Saved quality checklist', ref: c.mx(unit) }, 'Checklist saved') && onClose()}>Save checklist</Button>
         </>
       }
     >
@@ -91,7 +91,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
   const [date, setDate] = useState(TODAY);
   const [note, setNote] = useState('');
   const movable = S.units.filter((u) => ['in_stock', 'damaged', 'incoming'].includes(u.status) && !unitIds.includes(u.id) && locationOf(u, S.settings) !== to);
-  const found = q.trim() ? movable.filter((u) => textMatch(q, [u.id, u.serial, c.skuWords(u), c.uname(u)])).slice(0, 8) : [];
+  const found = q.trim() ? movable.filter((u) => textMatch(q, [u.id, c.mx(u), u.serial, c.skuWords(u), c.uname(u)])).slice(0, 8) : [];
   // Goods sent together count as one consignment. Staff logins do not carry the cost, so the bill price is used when it is there.
   const worth = unitIds.reduce((a, id) => a + (+c.unitCost(c.U(id)) || 0), 0);
   const ewayNeeded = needsEway(S, worth) && /transit|chennai/i.test(to);
@@ -109,7 +109,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
             icon={MapPinIcon}
             disabled={!unitIds.length}
             onClick={async () =>
-              await act((s) => moveUnits(s, { units: unitIds, to, date, note: [note, eway && `E-way bill ${eway}`].filter(Boolean).join(' · ') }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.U(u)?.serial).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`, { ask: { title: `Move ${unitIds.length} item${unitIds.length === 1 ? '' : 's'} to ${to}?`, lines: unitIds.slice(0, 8).map((u) => c.U(u)?.serial), yes: 'Yes, move' } }) && onClose()
+              await act((s) => moveUnits(s, { units: unitIds, to, date, note: [note, eway && `E-way bill ${eway}`].filter(Boolean).join(' · ') }, user), { action: 'Stock transfer', ref: unitIds.map((u) => c.mx(u)).join(', '), detail: `→ ${to}${note ? ` · ${note}` : ''}` }, `Moved to ${to}`, { ask: { title: `Move ${unitIds.length} item${unitIds.length === 1 ? '' : 's'} to ${to}?`, lines: unitIds.slice(0, 8).map((u) => [c.tag(u), c.uname(c.U(u))]), yes: 'Yes, move' } }) && onClose()
             }
           >
             Move
@@ -125,7 +125,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
                 {unitIds.map((id) => (
                   <li key={id} className="flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
                     <span className="min-w-0 flex-1 truncate">
-                      <b>{c.uname(c.U(id))}</b> <span className="font-mono text-muted">{c.U(id)?.serial}</span>
+                      <b>{c.uname(c.U(id))}</b> <span className="font-mono text-muted">{c.tag(id)}</span>
                     </span>
                     <span className="shrink-0 text-muted">{locationOf(c.U(id), S.settings)}</span>
                     <button type="button" className="text-muted hover:text-neg" aria-label="Take out of the lot" onClick={() => setIds(unitIds.filter((x) => x !== id))}>
@@ -142,7 +142,7 @@ export function MoveSheet({ unitIds: first, onClose }) {
                   <li key={u.id}>
                     <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] hover:bg-surface2" onClick={() => (setIds([...unitIds, u.id]), setQ(''))}>
                       <b className="min-w-0 flex-1 truncate">{c.uname(u)}</b>
-                      <span className="font-mono text-muted">{u.serial}</span>
+                      <span className="font-mono text-muted">{c.tag(u)}</span>
                     </button>
                   </li>
                 ))}
@@ -170,14 +170,14 @@ export function MoveSheet({ unitIds: first, onClose }) {
 }
 
 export function JobSheet({ unit, job, onClose }) {
-  const { act, user, S } = useStore();
+  const { act, user, S, c } = useStore();
   const [f, setF] = useState(() => (job ? { ...job, ...startVia(S, user, 'expense') } : { unit: unit.id, problem: '', shop: '', estimate: '', status: 'Pending', note: '', date: TODAY, cost: '', ...startVia(S, user, 'expense'), backTo: locationsOf(S.settings)[0] }));
   const set = (o) => setF((x) => ({ ...x, ...o }));
   return (
     <Sheet
       open
       onClose={onClose}
-      title={job ? `Job card ${job.id}` : `New repair job · ${unit.serial}`}
+      title={job ? `Job card ${job.id}` : `New repair job · ${c.tag(unit)}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -287,7 +287,7 @@ export async function printLabels(c, units) {
     ${items
       .map(
         ({ u, qr }) =>
-          `<div class="l"><img src="${qr}"><div><b>${esc(c.uname(u))}</b><div class="m">${esc(u.serial)}</div><div>SKU ${esc(u.sku || '—')}</div><div>${esc(u.id)} · ${esc(c.billNo(u.pb))}</div><div>${esc(u.cond || '')}</div></div></div>`
+          `<div class="l"><img src="${qr}"><div><b style="font-size:15px">${esc(c.mx(u))}</b><b>${esc(c.uname(u))}</b><div class="m">${esc(c.sn(u))}</div><div>SKU ${esc(u.sku || '—')}</div><div>${esc(u.cond || '')}</div></div></div>`
       )
       .join('')}</div></body></html>`);
   w.document.close();
@@ -333,8 +333,7 @@ export function SerialTag({ unit, onAdd }) {
   if (!unit) return null;
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span className="font-mono text-[12px]">{unit.serial}</span>
-      {unit.noSerial && <Badge tone="warn">Serial pending</Badge>}
+      {unit.noSerial ? <Badge tone="warn">No serial yet</Badge> : <span className="font-mono text-[12px]">{unit.serial}</span>}
       {unit.noSerial && onAdd && (
         <Button
           size="sm"
@@ -359,15 +358,15 @@ export function AddSerialSheet({ unit, onClose }) {
   const sold = unit.status === 'sold';
   const save = async () => {
     const ok = sold
-      ? await change('addSerial', { unit: unit.id, serial: v, reason: `Serial of ${unit.serial} found` }, { ref: unit.serial, summary: `${unit.serial} → ${v}`, okMessage: 'Serial number added' })
-      : await act((s) => addSerial(s, { unit: unit.id, serial: v }, user), { action: 'Added serial number', ref: unit.serial, detail: `${unit.serial} → ${v} · ${c.uname(unit)}` }, 'Serial number added', { ask: { title: 'Save this serial number?', lines: [['Now', unit.serial], ['Then', v, true]], yes: 'Yes, save' } });
+      ? await change('addSerial', { unit: unit.id, serial: v, reason: `Serial of ${c.mx(unit)} found` }, { ref: c.mx(unit), summary: `${c.sn(unit)} → ${v}`, okMessage: 'Serial number added' })
+      : await act((s) => addSerial(s, { unit: unit.id, serial: v }, user), { action: 'Added serial number', ref: c.mx(unit), detail: `${v} · ${c.uname(unit)}` }, 'Serial number added', { ask: { title: 'Save this serial number?', lines: [['Item', `${c.mx(unit)} ${c.uname(unit)}`], ['Serial', v, true]], yes: 'Yes, save' } });
     if (ok) onClose();
   };
   return (
     <Sheet
       open
       onClose={onClose}
-      title={`Add serial · ${unit.serial}`}
+      title={`Add serial · ${c.mx(unit)}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

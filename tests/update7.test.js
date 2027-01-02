@@ -31,16 +31,19 @@ const oldItem = (s, sku, cat, brand, model) => {
 };
 
 // ---- Part 13 ---------------------------------------------------------------------------------------------------------
-test('13: the SKU is made from category, brand, model and variant, always in one format', () => {
+test('9: the SKU is short: brand, ton / star or size and model; the category only when it is needed', () => {
   const make = (cat, brand, model, variant) => suggestSku({ cat, brand, model, variant }).sku;
   assert.deepEqual(
     [make('AC', 'Daikin', '1.5 ton 3 star'), make('AC', 'LLOYD', '1 ton', '3 star'), make('TV', 'Sony', 'Bravia S25M2 43 inch'), make('iPhone', 'Apple', 'iPhone 17', '256GB'), make('MacBook', 'Apple', 'MacBook Neo')],
-    ['DAI-AC-1.5T-3S', 'LLY-AC-1T-3S', 'SNY-TV-43-S25M2', 'APL-IPH-17-256', 'APL-MAC-NEO']
+    ['DAI-1.5/3', 'LOYD-1/3', 'SNY-43-S25M2', 'APL-IPH17-256', 'APL-MAC-NEO']
   );
+  // LG always names the category; another brand only when it has more than one kind of item
+  assert.deepEqual([make('AC', 'LG', '1 ton 3 star'), make('TV', 'LG', '43 inch UR75')], ['LG-AC-1/3', 'LG-TV-43-UR75']);
+  assert.equal(suggestSku({ cat: 'Fridge', brand: 'Daikin', model: '260 L double door' }, {}, [{ brand: 'Daikin', cat: 'AC' }]).sku, 'DAI-FRG-260L-DD');
   const tv = suggestSku({ cat: 'TV', brand: 'Sony', model: 'Bravia S25M2' });
   assert.match(tv.need, /size/, 'the size is asked for, not guessed');
-  for (const bad of ['dai-ac-1.5T-3S', 'DAI AC 1.5T 3S', 'DAI/AC/1.5T', 'DAI-AC-1.5T-3S-EXTRA-LONG-NAME-123', 'XXX-AC-1T-3S', 'DAI-TV-1T-3S']) assert.ok(skuProblem(bad, { cat: 'AC', brand: 'Daikin' }), bad);
-  assert.equal(skuProblem('DAI-AC-1.5T-3S', { cat: 'AC', brand: 'Daikin' }), '');
+  for (const bad of ['dai-1.5/3', 'DAI 1.5/3', 'DAI/1.5', 'DAI-', 'DAI-1.5/3-EXTRA-LONG-NAME-12345', 'XXX-1/3', 'DAIKIN-1/3']) assert.ok(skuProblem(bad, { cat: 'AC', brand: 'Daikin' }), bad);
+  assert.equal(skuProblem('DAI-1.5/3', { cat: 'AC', brand: 'Daikin' }), '');
   const s = book();
   assert.throws(() => A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star', sku: 'my ac' }));
   A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
@@ -60,16 +63,16 @@ test('13: old SKUs change only when the owner says so; the old code still finds 
   const pb = buy(s, [{ item: ac, serial: 'OLD1', cond: 'Used', price: 9000 }]);
   setPrice(s, { item: ac, wholesale: 10000, retail: 12000 }, 'Hawas');
   const plan = skuPlan(s);
-  assert.deepEqual(plan.map((p) => [p.old, p.next, !!p.need]).sort(), [['acdaik1/3', 'DAI-AC-1T-3S', false], ['tvs25m2', 'SNY-TV-??-S25M2', true]]);
+  assert.deepEqual(plan.map((p) => [p.old, p.next, !!p.need]).sort(), [['acdaik1/3', 'DAI-1/3', false], ['tvs25m2', 'SNY-??-S25M2', true]]);
   assert.equal(s.items[0].sku, 'acdaik1/3', 'nothing changes by looking');
   const same = JSON.stringify({ pay: s.pay, purchases: s.purchases, expenses: s.expenses });
   const before = createEngine(s);
-  assert.throws(() => changeSkus(s, [{ id: tv, sku: 'SNY-TV-??-S25M2' }]));
-  assert.ok(planProblems(s, [{ id: ac, sku: 'DAI-AC-1T-3S' }, { id: tv, sku: 'DAI-AC-1T-3S' }])[tv], 'two items cannot get one SKU');
-  changeSkus(s, [{ id: ac, sku: 'DAI-AC-1T-3S' }, { id: tv, sku: 'SNY-TV-55-S25M2' }]);
-  assert.deepEqual([s.items[0].sku, s.items[0].codes], ['DAI-AC-1T-3S', ['acdaik1/3']]);
-  assert.equal(s.units.find((u) => u.pb === pb).sku, 'DAI-AC-1T-3S');
-  assert.equal(dayPrice(s, ac).sku, 'DAI-AC-1T-3S');
+  assert.throws(() => changeSkus(s, [{ id: tv, sku: 'SNY-??-S25M2' }]));
+  assert.ok(planProblems(s, [{ id: ac, sku: 'DAI-1/3' }, { id: tv, sku: 'DAI-1/3' }])[tv], 'two items cannot get one SKU');
+  changeSkus(s, [{ id: ac, sku: 'DAI-1/3' }, { id: tv, sku: 'SNY-55-S25M2' }]);
+  assert.deepEqual([s.items[0].sku, s.items[0].codes], ['DAI-1/3', ['acdaik1/3']]);
+  assert.equal(s.units.find((u) => u.pb === pb).sku, 'DAI-1/3');
+  assert.equal(dayPrice(s, ac).sku, 'DAI-1/3');
   assert.equal(findBySku(s.items, 'ACDAIK1/3').id, ac, 'the old code is still found');
   assert.equal(JSON.stringify({ pay: s.pay, purchases: s.purchases, expenses: s.expenses }), same, 'no bill, payment or amount changes');
   const now = createEngine(s);
@@ -82,7 +85,7 @@ test('13: old SKUs change only when the owner says so; the old code still finds 
 test('13: colour and condition are fields of the piece, not of the SKU', () => {
   const s = book();
   buy(s, [line({ cat: 'iPhone', brand: 'Apple', model: 'iPhone 17 256GB', serial: '356938035643809', color: 'Black' })]);
-  assert.deepEqual([s.items.at(-1).sku, s.units.at(-1).color, s.units.at(-1).cond], ['APL-IPH-17-256', 'Black', 'Used']);
+  assert.deepEqual([s.items.at(-1).sku, s.units.at(-1).color, s.units.at(-1).cond], ['APL-IPH17-256', 'Black', 'Used']);
 });
 
 // ---- Part 4 ----------------------------------------------------------------------------------------------------------
@@ -98,21 +101,21 @@ test('4.4: the template, the preview with every mistake, and nothing is saved be
   const file = [
     ...template[0].rows,
     row({ SKU: 'dai-ac-1.5t-3s', 'Retail min': '30,500', 'Retail max': '32,000' }),
-    row({ SKU: 'SNY-TV-65-S25M2', Category: 'Television', Brand: 'Sony', 'Model / spec': '65 inch S25M2', 'Retail max': 90000, 'Wholesale min': 95000, 'Wholesale max': 99000 }),
+    row({ SKU: 'SNY-65-S25M2', Category: 'Television', Brand: 'Sony', 'Model / spec': '65 inch S25M2', 'Retail max': 90000, 'Wholesale min': 95000, 'Wholesale max': 99000 }),
     row({ Category: 'TV', Brand: 'Sony', 'Model / spec': '55 inch S25M2', 'Retail max': 5 }),
     row({ SKU: 'tv sony', Category: 'TV', Brand: 'Sony', 'Model / spec': '50 inch', 'Retail max': 5 }),
-    row({ SKU: 'SNY-TV-65-S25M2', 'Retail max': 1 }),
-    row({ SKU: 'VOL-AC-1T-3S', Category: 'AC', Brand: 'Voltas', 'Model / spec': '1 ton 3 star', 'Retail max': 'ask' }),
-    row({ SKU: 'BLU-AC-1T-3S', Category: 'AC', Brand: 'Blue Star', 'Model / spec': '1 ton 3 star', 'Wholesale min': 20000, 'Wholesale max': 19000 }),
-    row({ SKU: 'LLY-AC-1T-3S', Category: 'Air conditioner', Brand: 'Lloyd', 'Model / spec': '1 ton 3 star', 'Retail max': 25000, Notes: 'Example row – delete' }),
+    row({ SKU: 'SNY-65-S25M2', 'Retail max': 1 }),
+    row({ SKU: 'VOL-1/3', Category: 'AC', Brand: 'Voltas', 'Model / spec': '1 ton 3 star', 'Retail max': 'ask' }),
+    row({ SKU: 'BLU-1/3', Category: 'AC', Brand: 'Blue Star', 'Model / spec': '1 ton 3 star', 'Wholesale min': 20000, 'Wholesale max': 19000 }),
+    row({ SKU: 'LOYD-1/3', Category: 'Air conditioner', Brand: 'Lloyd', 'Model / spec': '1 ton 3 star', 'Retail max': 25000, Notes: 'Example row – delete' }),
   ];
   const at = JSON.stringify(s);
   const plan = checkImport(s, readPriceTable(file));
   assert.equal(JSON.stringify(s), at, 'the preview changes nothing');
-  assert.deepEqual(plan.added.map((x) => [x.sku, x.prices.retailMin, x.prices.retail, x.prices.wholesale]), [['SNY-TV-65-S25M2', 90000, 90000, 99000]], 'wholesale above retail is no mistake, one price is min and max');
-  assert.deepEqual(plan.changed.map((x) => [x.sku, x.changes.map((c) => [c.label, c.was, c.now])]), [['DAI-AC-1.5T-3S', [['Retail min', 30000, 30500], ['Retail max', 31000, 32000]]]]);
+  assert.deepEqual(plan.added.map((x) => [x.sku, x.prices.retailMin, x.prices.retail, x.prices.wholesale]), [['SNY-65-S25M2', 90000, 90000, 99000]], 'wholesale above retail is no mistake, one price is min and max');
+  assert.deepEqual(plan.changed.map((x) => [x.sku, x.changes.map((c) => [c.label, c.was, c.now])]), [['DAI-1.5/3', [['Retail min', 30000, 30500], ['Retail max', 31000, 32000]]]]);
   assert.deepEqual(plan.errors.map((x) => x.row), [7, 8, 9, 10, 11, 12], 'the numbers of the rows in Excel');
-  for (const [i, re] of [/missing.*SNY-TV-55-S25M2/, /capital letters/, /twice/, /not a number/, /Wholesale min .* is more than Wholesale max/, /empty the note/].entries()) assert.match(plan.errors[i].text, re);
+  for (const [i, re] of [/missing.*SNY-55-S25M2/, /capital letters/, /twice/, /not a number/, /Wholesale min .* is more than Wholesale max/, /empty the note/].entries()) assert.match(plan.errors[i].text, re);
   const done = applyImport(s, plan, 'Hawas');
   assert.deepEqual([done.updated, done.added, done.errors.length, s.items.length], [1, 1, 6, 2]);
   const p = dayPrice(s, ac);
@@ -128,7 +131,7 @@ test('4.4: a file with new SKUs finds the items that still have their old code, 
   const s = book();
   const ids = [oldItem(s, 'acdaik1.5/5', 'AC', 'Daikin', '1.5 ton 5 star'), oldItem(s, 'macneo', 'Laptop', 'Apple', 'MacBook Neo'), oldItem(s, 'iph17/256', 'iPhone', 'Apple', 'iPhone 17 256GB')];
   const row = (o) => PRICE_COLUMNS.map((h) => o[h] ?? '');
-  const rows = [PRICE_COLUMNS, row({ SKU: 'DAI-AC-1.5T-5S', 'Retail min': 35500, 'Retail max': 36500 }), row({ SKU: 'APL-MAC-NEO', Category: 'MacBook', Brand: 'Apple', 'Model / spec': 'MacBook Neo', 'Retail max': 60000 }), row({ SKU: 'APL-IPH-17-256', 'Wholesale max': 70000 })];
+  const rows = [PRICE_COLUMNS, row({ SKU: 'DAI-1.5/5', 'Retail min': 35500, 'Retail max': 36500 }), row({ SKU: 'APL-MAC-NEO', Category: 'MacBook', Brand: 'Apple', 'Model / spec': 'MacBook Neo', 'Retail max': 60000 }), row({ SKU: 'APL-IPH17-256', 'Wholesale max': 70000 })];
   const plan = checkImport(s, readPriceTable(rows));
   assert.deepEqual([plan.added.length, plan.errors.length, plan.changed.map((x) => x.item)], [0, 0, ids]);
   applyImport(s, plan, 'Hawas');
@@ -137,21 +140,21 @@ test('4.4: a file with new SKUs finds the items that still have their old code, 
   changeSkus(s, skuPlan(s).map((x) => ({ id: x.id, sku: x.next })));
   assert.equal(dayPrice(s, ids[1]).sku, 'APL-MAC-NEO', 'the prices go with the item');
   // the columns of this morning: one retail price, one wholesale price
-  const old = [['SKU', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price'], ['APL-IPH-17-256', '', '', 71000, 68000]];
+  const old = [['SKU', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price'], ['APL-IPH17-256', '', '', 71000, 68000]];
   assert.deepEqual(applyImport(s, checkImport(s, readPriceTable(old)), 'Hawas').errors, []);
   assert.deepEqual(['retailMin', 'retail', 'wholesaleMin', 'wholesale'].map((k) => dayPrice(s, ids[2])[k]), [68000, 68000, 71000, 71000]);
   // the variant of the template repeats the end of the SKU: it is not written into the name
-  const one = checkImport(s, readPriceTable([PRICE_COLUMNS, ['DAI-AC-2T-5S', 'Air conditioner', 'Daikin', '2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4, 'Yes', '']]));
+  const one = checkImport(s, readPriceTable([PRICE_COLUMNS, ['DAI-2/5', 'Air conditioner', 'Daikin', '2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4, 'Yes', '']]));
   applyImport(s, one, 'Hawas');
-  assert.deepEqual([one.added[0].name, s.items.at(-1).model, priceTable(s).find((r) => r[0] === 'DAI-AC-2T-5S').slice(3, 9)], ['Daikin 2 ton 5 star inverter', '2 ton 5 star inverter', ['2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4]]);
+  assert.deepEqual([one.added[0].name, s.items.at(-1).model, priceTable(s).find((r) => r[0] === 'DAI-2/5').slice(3, 9)], ['Daikin 2 ton 5 star inverter', '2 ton 5 star inverter', ['2 ton 5 star inverter', '2T 5S', 1, 2, 3, 4]]);
 });
 
 test('4.4: a Google Sheet with the columns of before is read once more and then gets the new columns', () => {
   const s = book();
   const ac = A.addItem(s, { cat: 'AC', brand: 'Daikin', model: '1.5 ton 3 star' });
-  s.priceList.push({ id: `PL-${ac}`, item: ac, sku: 'DAI-AC-1.5T-3S', name: 'Daikin', team: '', staff: '', cond: '', min: 20000, max: 21000, wholesale: 28000, retail: 26000, from: TODAY, by: 'Hawas', notes: '' });
-  const sheet = [['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price', 'Active (Yes/No)', 'Notes'], ['DAI-AC-1.5T-3S', 'AC', 'Daikin', '1.5 ton', '3 star', 20000, 21000, 28000, 26500, 'Yes', '']];
-  const m = mergeSheet(s, readPriceTable(sheet), { 'DAI-AC-1.5T-3S': [20000, 21000, 28000, 26000, true, ''] });
+  s.priceList.push({ id: `PL-${ac}`, item: ac, sku: 'DAI-1.5/3', name: 'Daikin', team: '', staff: '', cond: '', min: 20000, max: 21000, wholesale: 28000, retail: 26000, from: TODAY, by: 'Hawas', notes: '' });
+  const sheet = [['SKU', 'Category', 'Brand', 'Model / spec', 'Variant', 'Buy min', 'Buy max', 'Wholesale price', 'Retail price', 'Active (Yes/No)', 'Notes'], ['DAI-1.5/3', 'AC', 'Daikin', '1.5 ton', '3 star', 20000, 21000, 28000, 26500, 'Yes', '']];
+  const m = mergeSheet(s, readPriceTable(sheet), { 'DAI-1.5/3': [20000, 21000, 28000, 26000, true, ''] });
   assert.deepEqual([m.fromSheet, m.conflicts.length, m.errors], [1, 0, []]);
   const p = dayPrice(s, ac);
   assert.deepEqual([p.retailMin, p.retail, p.wholesaleMin, p.wholesale, p.min, p.max], [26500, 26500, 28000, 28000, 20000, 21000]);
@@ -190,12 +193,12 @@ test('4.8: each login gets only the price the owner chose, on the server too', (
   assert.deepEqual([priceShown(u()), priceShown(u('wholesale')), priceShown(u('both'))], ['retail', 'wholesale', 'both']);
   const has = (who) => ((t) => [/2812[34]/.test(t), /3145[67]/.test(t)])(JSON.stringify(redactFor(s, who)));
   assert.deepEqual([has(u()), has(u('retail')), has(u('wholesale')), has(u('both'))], [[false, true], [false, true], [true, false], [true, true]]);
-  // staff buy at the retail price, so they always have it; wholesale only when they sell as well
-  assert.deepEqual([has(u('wholesale', 'staff')), has({ ...u('both', 'staff'), adds: ['purchases', 'sales'] })], [[false, true], [true, true]]);
+  // staff buy at the retail price, so they always have it; the wholesale price never, they do not sell
+  assert.deepEqual([has(u('wholesale', 'staff')), has({ ...u('both', 'staff'), adds: ['purchases', 'sales'] })], [[false, true], [false, true]]);
   // the sale of a "wholesale only" login is at the wholesale price, "both" starts from retail
   for (const shown of ['wholesale', 'both']) {
     const x = structuredClone(s);
-    x.users.push({ ...u(shown, 'staff'), adds: ['purchases', 'sales'], username: 'asha' });
+    x.users.push({ ...u(shown, 'ops'), adds: ['purchases', 'sales'], username: 'asha' });
     buy(x, [{ item: ac, serial: 'W1', cond: 'Used', price: 24000 }]);
     const sale = (price) => A.createSale(x, { date: TODAY, tax: 'bos', buyer: { name: 'Buyer', phone: '9847022222', type: 'dealer' }, lines: [{ unit: x.units[0].id, price }], useAdvance: false }, 'U1');
     assert.throws(() => sale(shown === 'both' ? 28123 : 28000), /price of the list/);
@@ -227,7 +230,7 @@ test('15: Home · Purchases · Stock · (+) · Sales · Money · More; for every
   assert.deepEqual(labels({ role: 'owner' }, { bottomNav: ['/', '/today', '/stock', '/sales', '/dues'] }), ['Home', 'Today', 'Stock', 'Sales', 'Dues']);
   for (const role of Object.keys(ROLES).filter((r) => r !== 'investor')) assert.equal(bottomPages({ role, staffId: 'ST1' }).length % 2, 1, `${role}: the + is in the centre`);
   assert.deepEqual(labels({ role: 'staff', staffId: 'ST1' }), ['Home', 'Purchases', 'Check in', 'Prices', 'Contacts'], 'no stock, sales or money for the staff');
-  assert.ok(labels({ role: 'staff', staffId: 'ST1', adds: ['purchases', 'sales'] }).includes('Sales'), 'only when it is ticked');
+  assert.ok(!labels({ role: 'staff', staffId: 'ST1', adds: ['purchases', 'sales'] }).includes('Sales'), 'not even with an old tick');
   assert.equal(BOTTOM_DEFAULT.length, 5);
 });
 
@@ -270,7 +273,7 @@ test('API 13: a wrong SKU is refused, staff cannot change one, two people adding
   const wrong = await send(tok.asha, (x) => x.items.push({ id: 'IX', sku: 'my tv', cat: 'TV', brand: 'Sony', model: '55 inch' }));
   assert.equal(wrong.status, 400);
   assert.match(wrong.body.error, /SKU my tv/);
-  const change = await send(tok.asha, (x) => void (x.items[0].sku = 'DAI-AC-1T-3S'));
+  const change = await send(tok.asha, (x) => void (x.items[0].sku = 'DAI-1/3'));
   assert.equal(change.status, 403);
   const [a, b] = [await data(tok.asha), await data(tok.bala)];
   const both = (staff, serial) => (x) => A.createPurchase(x, { date: TODAY, staff, goods: 'received', byAdmin: true, seller: { name: 'Raju', phone: '9847000001' }, lines: [line({ cat: 'TV', brand: 'Sony', model: '65 inch S25M2', serial })], payNow: 0 }, 'x');
@@ -278,11 +281,11 @@ test('API 13: a wrong SKU is refused, staff cannot change one, two people adding
   const second = await send(tok.bala, both('ST1', 'TWIN2'), b);
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const s = await data();
-  assert.equal(s.items.filter((i) => i.sku === 'SNY-TV-65-S25M2').length, 1);
+  assert.equal(s.items.filter((i) => i.sku === 'SNY-65-S25M2').length, 1);
   assert.equal(new Set(s.units.map((u) => u.item)).size, 1);
   // the owner changes the old one; everybody still finds it
-  assert.equal((await send(tok.hawas, (x) => void changeSkus(x, [{ id: x.items[0].id, sku: 'DAI-AC-1T-3S' }]))).status, 200);
-  assert.equal(findBySku((await data(tok.asha)).items, 'acdaik1/3').sku, 'DAI-AC-1T-3S');
+  assert.equal((await send(tok.hawas, (x) => void changeSkus(x, [{ id: x.items[0].id, sku: 'DAI-1/3' }]))).status, 200);
+  assert.equal(findBySku((await data(tok.asha)).items, 'acdaik1/3').sku, 'DAI-1/3');
 });
 
 test('API 4 and 14: only the owner changes “Price shown” and prices; the money book as PDF for all, cash, bank or UPI', async () => {

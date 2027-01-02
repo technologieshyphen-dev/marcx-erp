@@ -2,7 +2,10 @@
 // changes in Users & roles. The rules live here, not in the browser:
 //   · a code works once, for 10 minutes, and not more than 3 times "send again" in 15 minutes
 //   · 5 wrong passwords lock the login for 15 minutes, and the company mailbox is told
-//   · owner, admin and CA are signed out after 30 minutes without use; other logins stay for a day, or for 30 days on their own phone
+//   · "Remember this phone": the sign-in lasts 30 days and goes on as long as the phone is used
+//   · with a PIN on the phone the app is locked when it is closed or not used for 12 hours; the PIN or the fingerprint opens it,
+//     and after 5 wrong PINs only the password. Owner, admin, partner and CA without a PIN are signed out after 30 minutes without use
+//   · the e-mailed code is asked on a new phone or computer only
 //   · switching a login off, a new password, e-mail or role ends every open session at once
 import crypto from 'node:crypto';
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
@@ -11,14 +14,15 @@ import { config } from './config.js';
 import { codeMail, companyMail, linkMail, mailAvailable, maskEmail, noticeMail } from './mail.js';
 import { sendNow } from './notify.js';
 import { SECRET } from './policy.js';
-import { isOwner, passwordProblem } from '../src/lib/access.js';
+import { STRONG_ROLES, isOwner, passwordProblem, pinProblem } from '../src/lib/access.js';
 import { makeStaffLogins, restoreRecord, saveUser, toggleUser } from '../src/lib/actions.js';
 import { mailOn } from '../src/lib/mails.js';
+import { waNumber } from '../src/lib/format.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 export const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
 /** They sign in with the password (or fingerprint) and an e-mailed code, never with a link alone. */
-export const STRONG = ['owner', 'admin', 'accountant'];
+export const STRONG = STRONG_ROLES;
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MIN = 60_000;
@@ -33,6 +37,9 @@ const LINK_TTL = 15 * MIN;
 const INVITE_MS = DAY;
 export const IDLE_MS = 30 * MIN;
 const REMEMBER_DAYS = 30;
+/** With a PIN: this long without use, then the PIN is asked again. */
+export const LOCK_IDLE_MS = 12 * 60 * MIN;
+const PIN_TRIES = 5;
 const WRONG = 'Wrong username or password';
 const OFF = 'This login is switched off';
 const ENDED = 'Your session has ended. Please sign in again.';
@@ -128,7 +135,9 @@ const deviceOf = (req, body) => ({ id: String(body?.device || '').replace(/[^\w-
 const known = (user, device) => (device.id ? (user.devices || []).find((d) => d.h === sha(device.id)) : null);
 /** This phone was remembered for this login: no e-mailed code for 30 days. */
 const trusted = (user, device) => (known(user, device)?.until || 0) > Date.now();
-const hoursFor = (user, stay) => (STRONG.includes(user.role) ? IDLE_MS / 3600_000 : stay ? REMEMBER_DAYS * 24 : config.sessionHours);
+const hoursFor = (user, stay, pin) => (pin ? LOCK_IDLE_MS / 3600_000 : STRONG.includes(user.role) ? IDLE_MS / 3600_000 : stay ? REMEMBER_DAYS * 24 : config.sessionHours);
+/** What stays on a phone with a PIN when the app is closed. It opens nothing alone: only together with the PIN or the fingerprint. */
+const unlockKey = (user, sid) => signData({ typ: 'unlock', uid: user.id, sid }, REMEMBER_DAYS * DAY);
 const aliveSessions = (user) => (user.sessions || []).filter((s) => s.exp > Date.now() && !(user.out || []).includes(s.id) && !(user.since && s.at < Date.parse(user.since)));
 
 /** Was this token made before the sign-ins of the login were ended (switched off, new password, "Sign out everywhere")? */
@@ -155,23 +164,24 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
   async function enter(r, req, user, body, how) {
     const device = deviceOf(req, body);
     const stay = !!body.stay;
-    const hours = hoursFor(user, stay);
     const sid = crypto.randomBytes(9).toString('base64url');
     const at = Date.now();
     const isNew = !known(user, device);
+    const pin = stay && !!known(user, device)?.pin;
+    const hours = hoursFor(user, stay, pin);
     const { state, rev } = await r.loadState();
     const me = state.users.find((u) => u.id === user.id);
     const note = r
       .mutate(user.name, (s) => {
         const u = s.users.find((x) => x.id === user.id);
-        const open = STRONG.includes(u.role) ? 12 : REMEMBER_DAYS * 24; // a strong session lives on while it is used
-        u.sessions = [...aliveSessions(u), { id: sid, name: device.name, how, at, exp: at + Math.max(hours, open) * 3600_000 }].slice(-20);
-        u.out = (u.out || []).slice(-40);
+        const open = STRONG.includes(u.role) && !pin ? 12 : REMEMBER_DAYS * 24; // a strong session lives on while it is used
+        u.sessions = [...aliveSessions(u), { id: sid, name: device.name, how, at, exp: at + Math.max(hours, open) * 3600_000, ...(device.id ? { dev: sha(device.id).slice(0, 16) } : {}) }].slice(-20);
+        u.out = (u.out || []).slice(-200);
         if (device.id) {
           const h = sha(device.id);
           const was = (u.devices || []).find((d) => d.h === h);
           const until = stay ? at + REMEMBER_DAYS * DAY : how === 'code' ? 0 : was?.until || 0;
-          u.devices = [...(u.devices || []).filter((d) => d.h !== h), { h, name: device.name, at, until }].slice(-20);
+          u.devices = [...(u.devices || []).filter((d) => d.h !== h), { h, name: device.name, at, until, ...(was?.pin ? { pin: was.pin } : {}) }].slice(-20);
         }
         u.lastLogin = new Date(at).toISOString();
         delete u.firstLogin;
@@ -179,8 +189,28 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
       })
       .catch((e) => console.error('[sign-in note]', e.message));
     later(note, '[sign-in]');
-    if (isNew && ['owner', 'admin'].includes(user.role)) later(tell(r, `${user.name} signed in on a new device`, [`${user.name} (${user.username}) signed in on ${device.name}, ${new Date(at + 5.5 * 3600_000).toISOString().replace('T', ' ').slice(0, 16)} India time.`, 'If this was not you: open MARCX ERP → Users & roles → this login → “Sign out everywhere”, and change the password.'], later), '[new device]');
-    return answer(me || user, state, rev, issueToken(user, hours, { sid }));
+    if (isNew && ['owner', 'admin', 'partner'].includes(user.role)) later(tell(r, `${user.name} signed in on a new device`, [`${user.name} (${user.username}) signed in on ${device.name}, ${new Date(at + 5.5 * 3600_000).toISOString().replace('T', ' ').slice(0, 16)} India time.`, 'If this was not you: open MARCX ERP → Users & roles → this login → “Sign out everywhere”, and change the password.'], later), '[new device]');
+    return { ...answer(me || user, state, rev, issueToken(user, hours, { sid, ...(pin ? { pin: 1 } : {}), ...(stay ? { stay: 1 } : {}) })), ...(pin ? { unlock: unlockKey(user, sid) } : {}) };
+  }
+
+  /** The phone that is locked, by the key it kept: the login and its session, when both still count. */
+  async function lockedPhone(r, body) {
+    const t = readData(String(body.key || ''));
+    const gone = Object.assign(httpError(410, 'Sign in with your password once. Then the PIN works again.'), { code: 'full_login' });
+    if (!t || t.typ !== 'unlock') throw gone;
+    const user = (await r.users()).find((u) => u.id === t.uid && !u.deleted);
+    if (!user) throw gone;
+    if (!user.active) throw Object.assign(httpError(410, `${OFF}.`), { code: 'full_login' });
+    if (endedBefore(user.since, t) || (user.out || []).includes(t.sid)) throw gone;
+    return { user, sid: t.sid };
+  }
+  /** The app is open again: a new token for the same session. The key is renewed with every use, so it ends 30 days after the last one. */
+  async function goOn(r, user, sid, how) {
+    const { state, rev } = await r.loadState();
+    await clearPin(r, sid);
+    stretch(r, user, sid, later);
+    later(noteSeen(r, sid), '[seen]');
+    return { ...answer(state.users.find((u) => u.id === user.id) || user, state, rev, issueToken(user, LOCK_IDLE_MS / 3600_000, { sid, pin: 1, stay: 1 })), unlock: unlockKey(user, sid), how };
   }
 
   /** After the password or fingerprint: an e-mailed code on a phone that is not remembered, then maybe a password of his own. */
@@ -226,6 +256,101 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
       return enter(r, req, (await r.users()).find((u) => u.id === t.uid), body, 'password');
     }],
 
+    // ---- the PIN of this phone ----
+    // Chosen while signed in. From now on the app is locked when it is closed; the PIN opens it, and nobody types the password every day.
+    ['POST', '/auth/pin', async ({ req, body }) => {
+      const r = await repo();
+      const { user, session } = await currentUser(req, r, { full: true });
+      const device = deviceOf(req, body);
+      if (!device.id) throw httpError(400, 'This browser keeps nothing. Turn off private mode, then try again.');
+      const h = sha(device.id);
+      const at = Date.now();
+      if (body.off) {
+        await r.mutate(user.name, (s) => {
+          const u = s.users.find((x) => x.id === user.id);
+          u.devices = (u.devices || []).map(({ pin, ...d }) => (d.h === h ? d : pin ? { ...d, pin } : d));
+          s.audit.unshift(logLine(u, 'Turned off the PIN', u.username, device.name));
+        });
+        return { token: issueToken(user, hoursFor(user, true, false), { sid: session.sid, stay: 1 }) };
+      }
+      const wrong = pinProblem(body.pin);
+      if (wrong) throw httpError(400, wrong);
+      await r.mutate(user.name, (s) => {
+        const u = s.users.find((x) => x.id === user.id);
+        const until = at + REMEMBER_DAYS * DAY;
+        u.devices = [...(u.devices || []).filter((d) => d.h !== h), { h, name: device.name, at: known(u, device)?.at || at, until, pin: keepPassword(body.pin) }].slice(-20);
+        const here = (u.sessions || []).find((x) => x.id === session.sid) || { id: session.sid, name: device.name, how: 'password', at, dev: h.slice(0, 16) };
+        u.sessions = [...(u.sessions || []).filter((x) => x !== here), { ...here, exp: until }].slice(-20);
+        s.audit.unshift(logLine(u, 'Chose a PIN', u.username, device.name));
+      });
+      await clearPin(r, session.sid);
+      return { token: issueToken(user, LOCK_IDLE_MS / 3600_000, { sid: session.sid, pin: 1, stay: 1 }), unlock: unlockKey(user, session.sid) };
+    }],
+    ['POST', '/auth/unlock', async ({ req, body }) => {
+      const r = await repo();
+      const { user, sid } = await lockedPhone(r, body);
+      const pin = known(user, deviceOf(req, body))?.pin;
+      const full = (message) => Object.assign(httpError(410, message), { code: 'full_login' });
+      if (!pin) throw full('There is no PIN on this phone any more. Sign in with your password.');
+      if (!passwordOk(String(body.pin || ''), pin)) {
+        const auth = await readAuth(r);
+        const n = (auth.pins?.[sid]?.n || 0) + 1;
+        const pins = Object.fromEntries(Object.entries(auth.pins || {}).filter(([k, x]) => k !== sid && Date.now() - x.at < DAY));
+        await r.storage.write('auth', { ...auth, pins: n >= PIN_TRIES ? pins : { ...pins, [sid]: { n, at: Date.now() } } });
+        if (n < PIN_TRIES) throw httpError(401, `Wrong PIN. ${PIN_TRIES - n} ${PIN_TRIES - n === 1 ? 'try' : 'tries'} left`);
+        const device = deviceOf(req, body);
+        await r.mutate('System', (s) => {
+          const u = s.users.find((x) => x.id === user.id);
+          u.out = [...(u.out || []), sid].slice(-200);
+          u.sessions = (u.sessions || []).filter((x) => x.id !== sid);
+          u.devices = (u.devices || []).map(({ pin, ...d }) => (d.h === sha(device.id) ? d : pin ? { ...d, pin } : d));
+          s.audit.unshift(logLine(u, '5 wrong PINs', u.username, `${device.name} · the password is needed now`));
+        });
+        throw full('5 wrong PINs. Sign in with your password now.');
+      }
+      return goOn(r, user, sid, 'pin');
+    }],
+
+    // ---- "Forgot password": a code to the e-mail of the login, then a new password. Staff without an e-mail ask the owner ----
+    // The answer is the same whether the login exists or not.
+    ['POST', '/auth/forgot', async ({ body }) => {
+      const r = await repo();
+      const needle = String(body.login || '').trim().toLowerCase();
+      if (!needle) throw httpError(400, 'Type your user name, e-mail or mobile first');
+      if (!(await mailAvailable())) throw httpError(503, 'E-mail is off. Ask the owner for a new login link.');
+      const user = findLogin(await r.users(), needle);
+      const settings = (await r.meta())?.settings;
+      const to = user?.active ? await codeTo(user, 'login', settings) : [];
+      if (!to.length) return { challenge: crypto.randomBytes(16).toString('hex') };
+      const { id, code } = await createChallenge(r, { purpose: 'forgot', uid: user.id });
+      later(sendNow(r, { to: to.join(', '), ...codeMail(code, { company: settings?.company, purpose: 'choose a new password' }) }, { kind: 'login', title: 'Code for a new password', name: user.name }), '[forgot]');
+      return { challenge: id };
+    }],
+    ['POST', '/auth/reset', async ({ req, body }) => {
+      const r = await repo();
+      const wrong = passwordProblem(body.password);
+      if (wrong) throw httpError(400, `Password: ${wrong}`);
+      const ch = await spendChallenge(r, String(body.challenge || ''), body.code, 'forgot');
+      await r.mutate('System', (s) => {
+        const u = s.users.find((x) => x.id === ch.uid && x.active && !x.deleted);
+        if (!u) throw httpError(403, `${OFF}.`);
+        endAll(u);
+        delete u.mustChange;
+        Object.assign(u, { pass: keepPassword(body.password), passwordSet: new Date().toISOString() });
+        s.audit.unshift(logLine(u, 'Forgot the password, chose a new one', u.username, 'With the code from the e-mail. All other phones and computers are signed out'));
+      });
+      await clearFails(r, ch.uid);
+      await new Promise((ok) => setTimeout(ok, 5));
+      return enter(r, req, (await r.users()).find((u) => u.id === ch.uid), body, 'code');
+    }],
+    // The sign-in page sends people who cannot get in to the owner's WhatsApp: the number that is on every bill.
+    ['GET', '/auth/help', async () => {
+      const r = await repo();
+      const settings = (await r.meta())?.settings || {};
+      const owner = (await r.users()).find((u) => u.role === 'owner' && u.active && u.phone);
+      return { phone: waNumber(settings.helpPhone || settings.phone || owner?.phone || '') };
+    }],
+
     // ---- the own login ----
     ['POST', '/auth/logout', async ({ req, body }) => {
       const r = await repo();
@@ -237,7 +362,7 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
           endAll(u);
           u.devices = (u.devices || []).map((d) => ({ ...d, until: 0 }));
         } else {
-          u.out = [...(u.out || []), session.sid].slice(-40);
+          u.out = [...(u.out || []), session.sid].slice(-200);
           u.sessions = aliveSessions(u).filter((x) => x.id !== session.sid);
           // "Sign out" on a phone that somebody else will use: the next sign-in asks for the code again
           if (body.forget && forget.id) u.devices = (u.devices || []).map((d) => (d.h === sha(forget.id) ? { ...d, until: 0 } : d));
@@ -306,6 +431,12 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
           }),
           '[passkey]'
         );
+      if (body.key) {
+        // the locked app of this phone: the fingerprint opens it in the place of the PIN
+        const phone = await lockedPhone(r, body);
+        if (phone.user.id !== user.id) throw httpError(403, 'This fingerprint belongs to another login');
+        return goOn(r, user, phone.sid, 'passkey');
+      }
       return next(r, req, user, { ...body, stay: body.stay ?? true }, 'passkey');
     }],
     ['POST', '/passkeys/start', async ({ req }) => {
@@ -433,12 +564,25 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
       });
       return { ok: true };
     }],
-    ['POST', '/users/:id/signout', async ({ req, params }) => {
+    // All phones and computers of a login (owner), or one of them: { session }. Everybody may sign out his own.
+    ['POST', '/users/:id/signout', async ({ req, params, body }) => {
       const r = await repo();
-      const user = await ownerOnly(req, r);
+      const one = String(body?.session || '');
+      const user = one ? await currentUser(req, r) : await ownerOnly(req, r);
+      if (one && !isOwner(user) && user.id !== params.id) throw httpError(403, 'Only the owner can do this');
       await r.mutate(user.name, (s) => {
         const u = s.users.find((x) => x.id === params.id && !x.deleted);
         if (!u) throw httpError(404, 'Login not found');
+        if (one) {
+          const was = (u.sessions || []).find((x) => x.id === one);
+          if (!was) throw httpError(404, 'This phone is signed out already');
+          u.out = [...(u.out || []), one].slice(-200);
+          u.sessions = u.sessions.filter((x) => x.id !== one);
+          // that phone is not trusted any more: password, and the code for owner, admin and partner
+          u.devices = (u.devices || []).map((d) => (was.dev && d.h.startsWith(was.dev) ? { ...d, until: 0 } : d));
+          s.audit.unshift(logLine(user, 'Signed out one phone', u.username, was.name));
+          return;
+        }
         endAll(u);
         u.devices = (u.devices || []).map((d) => ({ ...d, until: 0 }));
         s.audit.unshift(logLine(user, 'Signed a login out everywhere', u.username));
@@ -475,6 +619,7 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
       await r.mutate(user.name, (s) => {
         const u = s.users.find((x) => x.id === target.id);
         u.invite = { hash: sha(key), until, by: user.name, ...(mail ? { mail } : {}) };
+        u.linkSent = { how: mail ? 'E-mail' : SENT_BY[body?.how] || 'Link copied', at: new Date().toISOString() };
         if (u.firstLogin) u.firstLogin = 'sent';
         else endAll(u); // a new link for somebody who had one (lost phone): the old sign-ins end
         s.audit.unshift(logLine(user, mail ? 'Sent a login link by e-mail' : body?.how === 'whatsapp' ? 'Made a login link for WhatsApp' : 'Made a login link', target.username, `${mail ? `To ${maskEmail(mail)}. ` : ''}Works once, for 24 hours`));
@@ -489,15 +634,16 @@ export function loginRoutes({ repo, session: answer, siteOf, later }) {
       const [id, key] = String(body.token || '').split('.');
       const target = (await r.users()).find((u) => u.id === id && !u.deleted);
       const ok = target?.active && target.invite && target.invite.until > new Date().toISOString() && safeEqual(sha(String(key || '')), target.invite.hash);
-      if (!ok) throw httpError(410, target && !target.active ? `${OFF}.` : 'Link expired – ask the owner for a new one');
+      if (!ok) throw httpError(410, target && !target.active ? `${OFF}.` : 'This link is old. Ask the owner for a new one');
       if (body.password === undefined) return { name: target.name, username: target.username, email: target.email || '' };
       const wrong = passwordProblem(body.password);
       if (wrong) throw httpError(400, `Password: ${wrong}`);
       await r.mutate(target.name, (s) => {
         const u = s.users.find((x) => x.id === id);
-        if (!u.invite || u.invite.hash !== target.invite.hash) throw httpError(410, 'Link expired – ask the owner for a new one');
+        if (!u.invite || u.invite.hash !== target.invite.hash) throw httpError(410, 'This link is old. Ask the owner for a new one');
         delete u.invite;
         delete u.firstLogin;
+        delete u.linkSent;
         delete u.mustChange;
         Object.assign(u, { pass: keepPassword(body.password), passwordSet: new Date().toISOString() });
         s.audit.unshift(logLine(target, 'Chose their own password', target.username, 'With the login link'));
@@ -600,6 +746,7 @@ const word = (v) => (v === true ? 'on' : v === false || v == null || v === '' ? 
 export const SECURITY = ['twoStep', 'loginList', 'codeMails'];
 const SECURITY_NAME = { twoStep: 'Two-step sign-in', loginList: 'Names on the sign-in page', codeMails: 'Login codes go to' };
 
+const SENT_BY = { whatsapp: 'WhatsApp', qr: 'QR code', copy: 'Link copied' };
 const rpOf = (site) => new URL(site).hostname;
 async function ownerOnly(req, r) {
   const user = await currentUser(req, r);
@@ -613,6 +760,34 @@ function changed(was, u, s) {
   const names = { name: 'name', username: 'user name', email: 'e-mail', phone: 'mobile', role: 'role', team: 'team', priceShown: 'price shown', active: 'active', staffId: 'staff name', adds: 'may add' };
   const show = (k, v) => (k === 'staffId' ? staff(v) : Array.isArray(v) ? v.join(', ') || 'nothing' : k === 'email' && v ? maskEmail(v) : v === '' || v == null ? 'nothing' : String(v));
   return Object.keys(names).filter((k) => JSON.stringify(was[k] ?? '') !== JSON.stringify(u[k] ?? '')).map((k) => `${names[k]} ${show(k, was[k])} → ${show(k, u[k])}`);
+}
+
+async function clearPin(r, sid) {
+  const auth = await readAuth(r);
+  if (!auth.pins?.[sid]) return;
+  delete auth.pins[sid];
+  await r.storage.write('auth', auth);
+}
+/** A session that is used goes on for 30 more days. Written only when half of the time is over. */
+function stretch(r, user, sid, later) {
+  const now = Date.now();
+  const s = (user.sessions || []).find((x) => x.id === sid);
+  if (!s || s.exp - now > (REMEMBER_DAYS / 2) * DAY) return;
+  later(
+    r.mutate('System', (st) => {
+      const u = st.users.find((x) => x.id === user.id);
+      const until = now + REMEMBER_DAYS * DAY;
+      u.sessions = (u.sessions || []).map((x) => (x.id === sid ? { ...x, exp: until } : x));
+      if (s.dev) u.devices = (u.devices || []).map((d) => (d.h.startsWith(s.dev) && d.until ? { ...d, until } : d));
+    }),
+    '[session]'
+  );
+}
+async function noteSeen(r, sid) {
+  const now = Date.now();
+  touched.set(sid, now);
+  const seen = Object.fromEntries(Object.entries((await r.storage.read('seen').catch(() => null)) || {}).filter(([, at]) => now - at < REMEMBER_DAYS * DAY));
+  await r.storage.write('seen', { ...seen, [sid]: now });
 }
 
 async function clearFails(r, id) {
@@ -678,24 +853,31 @@ export async function checkLogin(r, login, password, later) {
 // ---- still there? --------------------------------------------------------------------------------------------------
 const touched = new Map();
 /**
- * With every look for news (each 25 seconds): when a session was last used, and for owner, admin and CA a new token as long as
- * somebody works with the app. After 30 minutes without a touch no new token comes, and the old one ends.
+ * With every look for news (each 25 seconds): when a session was last used, and a new token as long as somebody works with the
+ * app. Without a touch no new token comes, and the old one ends: after 12 hours on a phone with a PIN, after 30 minutes for
+ * owner, admin, partner and CA without one, after 30 days on the remembered phone of everybody else.
  */
 export function keepAlive(r, req, { user, session }, later) {
   const idle = Math.max(0, Number(req.headers['x-idle']) || 0) * 1000;
   if (idle < 5 * MIN && Date.now() - (touched.get(session.sid) || 0) > 10 * MIN) {
     touched.set(session.sid, Date.now());
-    later(
-      (async () => {
-        const now = Date.now();
-        const seen = Object.fromEntries(Object.entries((await r.storage.read('seen').catch(() => null)) || {}).filter(([, at]) => now - at < REMEMBER_DAYS * DAY));
-        await r.storage.write('seen', { ...seen, [session.sid]: now });
-      })(),
-      '[seen]'
-    );
+    later(noteSeen(r, session.sid), '[seen]');
   }
-  if (!STRONG.includes(user.role) || idle >= IDLE_MS) return {};
   const left = session.exp - Date.now();
-  // the new token ends 30 minutes after the last touch, not after this look
-  return left < IDLE_MS - 5 * MIN && IDLE_MS - idle > left ? { token: issueToken(user, (IDLE_MS - idle) / 3600_000, { sid: session.sid }) } : {};
+  if (session.pin) {
+    // ends 12 hours after the last touch; the key of the phone is renewed with it
+    if (idle >= LOCK_IDLE_MS || left > LOCK_IDLE_MS - 60 * MIN || LOCK_IDLE_MS - idle <= left) return {};
+    stretch(r, user, session.sid, later);
+    return { token: issueToken(user, (LOCK_IDLE_MS - idle) / 3600_000, { sid: session.sid, pin: 1, stay: 1 }), unlock: unlockKey(user, session.sid) };
+  }
+  if (STRONG.includes(user.role)) {
+    if (idle >= IDLE_MS) return {};
+    // the new token ends 30 minutes after the last touch, not after this look
+    return left < IDLE_MS - 5 * MIN && IDLE_MS - idle > left ? { token: issueToken(user, (IDLE_MS - idle) / 3600_000, { sid: session.sid }) } : {};
+  }
+  // "Remember this phone": 30 days from the last use
+  if (!session.stay && session.exp - session.iat < 2 * DAY) return {};
+  if (idle >= 60 * MIN || left > (REMEMBER_DAYS - 1) * DAY) return {};
+  stretch(r, user, session.sid, later);
+  return { token: issueToken(user, REMEMBER_DAYS * 24, { sid: session.sid, stay: 1 }) };
 }

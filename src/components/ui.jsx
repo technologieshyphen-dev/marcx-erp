@@ -282,7 +282,8 @@ export function DefList({ rows, className }) {
     </dl>
   );
 }
-export function Tabs({ value, onChange, items, className }) {
+/** quiet: without the numbers, for logins that do not see how many bills there are in all. */
+export function Tabs({ value, onChange, items, className, quiet }) {
   return (
     <div
       className={cx('no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5', className)}
@@ -302,7 +303,7 @@ export function Tabs({ value, onChange, items, className }) {
             )}
           >
             {r}
-            {i != null && (
+            {i != null && !quiet && (
               <span
                 className={cx(
                   'num rounded-md px-1.5 py-px text-[11px] font-bold',

@@ -2,7 +2,7 @@
 import { AlertTriangleIcon, CheckIcon, FileSpreadsheetIcon, ImageIcon, PencilIcon, PlusIcon, SearchIcon, Share2Icon, TrashIcon, XIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { alive, allocateReceipt, findUtr, isOpenDoc, needsRetype, readingLog, recordDealerReceipt, twinReceipt } from '../lib/actions.js';
-import { canAsk, ownWorkOnly, seesDues } from '../lib/access.js';
+import { canAsk, seesDues } from '../lib/access.js';
 import { canBackdate } from '../lib/live.js';
 import { isApprover, requestChange } from '../lib/approvals.js';
 import { TODAY, fmtDate, inr, waLink } from '../lib/format.js';
@@ -17,7 +17,7 @@ import { AccountField, startVia } from './money.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from './remarks.jsx';
 import { useRemove } from './remove.jsx';
 import { FileButtons, PhotoViewer } from './capture.jsx';
-import { CloseBill, SplitLines, lineName } from './split.jsx';
+import { CloseBill, SplitLines, lineName, splitRows } from './split.jsx';
 import { FilesPanel, localPreviews, openUrl } from './documents.jsx';
 import { Badge, Button, Callout, DataTable, DefList, Field, Hint, Input, Modal, Select, cx } from './ui.jsx';
 import { useOpenRef } from '../lib/openref.js';
@@ -90,22 +90,17 @@ async function keepShot(shot, date) {
 
 const need = (empty) => (empty ? '!border-warn !bg-warn-soft' : '');
 
-/** Units of this dealer that still have something due, picked by tick, pasted serials, or the dealer's list. */
-function UnitPicker({ contact, value, onChange, amount }) {
+/** The dealer's own list of what he paid for: serials pasted, scanned, or from his Excel or photo. Ticks these items only. */
+function TickByList({ lines, onTick }) {
   const { c, toast } = useStore();
   const [paste, setPaste] = useState('');
   const [busy, setBusy] = useState(false);
-  const rows = c
-    .sales()
-    .filter((s) => s.contact === contact && c.saleDue(s) > 0)
-    .flatMap((s) => s.lines.filter((l) => !c.isReturned(s, l)).map((l) => ({ id: l.unit, u: c.U(l.unit), s, price: l.price })))
-    .filter((r) => r.u);
   const add = async (text) => {
     const { matchSerials } = await import('../lib/payread.js');
-    const hit = matchSerials(text, rows.map((r) => r.u)).map((u) => u.id);
+    const hit = matchSerials(text, lines.map((l) => c.U(l.unit)).filter(Boolean)).map((u) => u.id);
     if (!hit.length) return toast('No serial from this list is due from this dealer', 'neg');
-    onChange([...new Set([...value, ...hit])]);
-    toast(`${hit.length} unit${hit.length === 1 ? '' : 's'} ticked`);
+    onTick(lines.filter((l) => hit.includes(l.unit)).map((l) => l.key));
+    toast(`${hit.length} item${hit.length === 1 ? '' : 's'} ticked`);
   };
   const fromFile = async ([file]) => {
     setBusy(true);
@@ -132,55 +127,46 @@ function UnitPicker({ contact, value, onChange, amount }) {
       setBusy(false);
     }
   };
-  const total = rows.filter((r) => value.includes(r.id)).reduce((a, r) => a + r.price, 0);
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-2">
-        <Input value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="Paste or scan serials (many at once)" className="min-w-[220px] flex-1 font-mono" onKeyDown={(e) => e.key === 'Enter' && paste.trim() && (add(paste), setPaste(''))} />
-        <Button variant="secondary" icon={SearchIcon} disabled={!paste.trim()} onClick={() => (add(paste), setPaste(''))}>
-          Tick them
-        </Button>
+    <details className="mt-2 rounded-xl border border-line px-3.5">
+      <summary className="min-h-11 cursor-pointer py-3 text-[13px] font-semibold text-brand">He sent a list of serials? Tick from it</summary>
+      <div className="flex flex-col gap-3 pb-3.5">
+        <div className="flex flex-wrap gap-2">
+          <Input value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="Paste or scan serials (many at once)" className="min-w-[220px] flex-1 font-mono" onKeyDown={(e) => e.key === 'Enter' && paste.trim() && (add(paste), setPaste(''))} />
+          <Button variant="secondary" icon={SearchIcon} disabled={!paste.trim()} onClick={() => (add(paste), setPaste(''))}>
+            Tick them
+          </Button>
+        </div>
+        <FileButtons compact busy={busy} multiple={false} accept=".xlsx,.xls,.csv,.txt,image/*" cameraLabel="Photo of the list" uploadLabel="Dealer's list (Excel / photo)" onFiles={fromFile} />
+        {busy && <Hint>Reading the list…</Hint>}
       </div>
-      <FileButtons compact busy={busy} multiple={false} accept=".xlsx,.xls,.csv,.txt,image/*" cameraLabel="Photo of the list" uploadLabel="Dealer's list (Excel / photo)" onFiles={fromFile} />
-      {busy && <Hint>Reading the list…</Hint>}
-      <ul className="scroll-thin flex max-h-[300px] flex-col gap-1 overflow-y-auto rounded-2xl border border-line p-1.5">
-        {rows.map((r) => (
-          <li key={r.id}>
-            <label className={cx('flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-[13px]', value.includes(r.id) && 'bg-brand-soft')}>
-              <input type="checkbox" className="h-4 w-4" checked={value.includes(r.id)} onChange={(e) => onChange(e.target.checked ? [...value, r.id] : value.filter((x) => x !== r.id))} />
-              <span className="min-w-0 flex-1">
-                <b className="block truncate">{c.uname(r.u)}</b>
-                <span className="font-mono text-[11.5px] text-muted">
-                  {r.u.serial} · {r.s.id}
-                </span>
-              </span>
-              <b className="num">{inr(r.price)}</b>
-            </label>
-          </li>
-        ))}
-        {!rows.length && <li className="p-4 text-center text-[13px] text-muted">No unit of this dealer has a balance due.</li>}
-      </ul>
-      <Hint>
-        {value.length} unit{value.length === 1 ? '' : 's'} ticked · {inr(total)}
-        {amount > 0 && total > 0 && Math.abs(total - amount) > 1 && (total > amount ? ` · the payment covers ${inr(amount)} of it` : ` · ${inr(amount - total)} stays as advance`)}
-      </Hint>
-    </div>
+    </details>
   );
 }
 
 const splitOf = (o) => ({ how: o.how, one: o.one, first: o.first, off: o.off, own: o.own });
-const freshSplit = (extra) => ({ ...NEW_SPLIT, units: [], close: false, closeOn: '', closeReason: '', ...extra });
-const keyOf = (p) => (p.line ? `${p.doc}#${p.line}` : p.doc);
+const freshSplit = (extra) => ({ ...NEW_SPLIT, close: false, closeOn: '', closeReason: '', ...extra });
+/** What a saved payment gave, as lines of the form: { 'MX-451#<unit>': 500 } */
+const given = (c, lines, p) => {
+  if (isOpenDoc(p.doc)) return [[p.line ? `${p.doc}#${p.line}` : p.doc, p.amount]];
+  const key = (unit) => (lines.some((l) => l.key === p.doc) ? p.doc : `${p.doc}#${unit}`);
+  return p.items ? Object.entries(p.items).map(([u, v]) => [key(u), v]) : c.payItems(p).map((x) => [key(x.unit), x.amount]);
+};
 
 /** The split of a saved receipt, as it is put into the form again: the same lines, and amounts by hand only where they were. */
-function savedSplit(lines, edit, rows, cut) {
-  if (edit.alloc === 'units') return freshSplit({ how: 'units', units: rows.flatMap((p) => p.units || []) });
-  const close = cut ? { close: true, closeOn: cut.invoice, closeReason: cut.reason } : {};
-  const mine = Object.fromEntries(rows.filter((p) => p.doc).map((p) => [keyOf(p), p.amount]));
+function savedSplit(c, lines, edit, rows, cut) {
+  const on = cut && (lines.find((l) => l.doc === cut.invoice && (!cut.item || l.unit === cut.item)) || {}).key;
+  const close = cut ? { close: true, closeOn: on || '', closeReason: cut.reason } : {};
+  const mine = {};
+  for (const p of rows.filter((x) => x.doc)) for (const [k, v] of given(c, lines, p)) mine[k] = Math.round(((mine[k] || 0) + v) * 100) / 100;
   if (Object.keys(mine).some((k) => !lines.some((l) => l.key === k))) return freshSplit(close);
   const off = lines.filter((l) => l.due > 0.5 && !(l.key in mine)).map((l) => l.key);
-  const auto = shareOut(lines, edit.amount, { off, ...(cut ? { close: true, closeOn: cut.invoice } : {}) });
+  const auto = shareOut(lines, edit.amount, { off, ...(cut ? { close: true, closeOn: on } : {}) });
   const same = Object.keys({ ...mine, ...auto.manual }).every((k) => Math.abs((mine[k] || 0) - (auto.manual[k] || 0)) < 0.5);
+  // the lines that got nothing are closed only when other open lines got something
+  const plain = shareOut(lines, edit.amount, cut ? { close: true, closeOn: on } : {});
+  const byItself = Object.keys({ ...mine, ...plain.manual }).every((k) => Math.abs((mine[k] || 0) - (plain.manual[k] || 0)) < 0.5);
+  if (byItself) return freshSplit(close);
   return freshSplit({ off, own: same ? {} : Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, String(v)])), ...close });
 }
 
@@ -193,8 +179,6 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
   const { S, c, act, user, toast } = useStore();
   const change = useChange();
   const admin = isApprover(user);
-  // a staff login sells, but the money of a dealer is written down by the office: here it can only ask
-  const asksAll = ownWorkOnly(user);
   const list = buyers(S);
   const sale = bill ? c.SL(bill) : null;
   // Correcting: the book without this receipt, so that every bill of the dealer can be chosen again.
@@ -206,7 +190,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
     if (note) note.status = 'cancelled';
     return { base: copy, cut: note };
   }, [S, edit]);
-  const linesOf = (id) => (id ? (edit ? createEngine(base) : c).dealerLines(id, { all: !!edit }) : []);
+  const linesOf = (id) => (id ? (edit ? createEngine(base) : c).payLines(id, { all: !!edit }) : []);
   const [o, setO] = useState(() => ({
     contact: edit?.contact || sale?.contact || dealer || first?.contact || '',
     date: edit?.date || first?.date || TODAY,
@@ -224,7 +208,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
     paidOn: edit?.paidOn || '',
     note: edit?.note || '',
     payers: [],
-    ...(edit ? savedSplit(linesOf(edit.contact), edit, S.pay.filter((p) => p.rcpt === edit.id && p.status !== 'cancelled'), cut) : freshSplit(sale ? { how: 'one', one: bill, first: [bill], close: !!short } : {})),
+    ...(edit ? savedSplit(c, linesOf(edit.contact), edit, S.pay.filter((p) => p.rcpt === edit.id && p.status !== 'cancelled'), cut) : freshSplit(sale ? { close: !!short } : {})),
   }));
   const [shot, setShot] = useState(first?.file || null);
   const [read, setRead] = useState(first?.read || null);
@@ -248,21 +232,22 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
   const same = !twin && amount > 0 && o.contact ? twinReceipt(S, { contact: o.contact, amount, date: o.date }, edit?.id) : null;
 
   // From a bill of a login that does not see the dues of the dealer, only this bill is offered.
-  const others = !sale || seesDues(user) || ownWorkOnly(user);
-  const lines = useMemo(() => linesOf(o.contact).filter((l) => others || l.key === bill), [base, c, edit, o.contact, others, bill]); // eslint-disable-line react-hooks/exhaustive-deps
-  const units = o.how === 'units';
-  const out = useMemo(() => shareOut(units ? [] : lines, amount, { ...splitOf(o), close: o.close, closeOn: o.closeOn, zero: !!short }), [lines, amount, o, short, units]);
-  const alloc = units ? 'units' : 'manual';
+  const others = !sale || seesDues(user);
+  const [wide, setWide] = useState(false); // opened from a bill: also his other bills
+  const lines = useMemo(() => linesOf(o.contact).filter((l) => others || l.group === bill), [base, c, edit, o.contact, others, bill]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mine = sale ? lines.filter((l) => l.group === bill) : lines;
+  const shownLines = wide ? lines : mine;
+  const out = useMemo(() => shareOut(wide ? lines : lines.filter((l) => !bill || l.group === bill), amount, { ...splitOf(o), close: o.close, closeOn: o.closeOn, zero: !!short }), [lines, wide, bill, amount, o, short]);
   // The split shown before saving is worked out by the same code that saves it.
   const plan = useMemo(() => {
     if (!o.contact || !(amount > 0)) return { rows: [], advance: 0 };
     try {
-      return allocateReceipt(base, { contact: o.contact, alloc, units: o.units, manual: out.manual, amount });
+      return allocateReceipt(base, { contact: o.contact, alloc: 'manual', manual: out.manual, amount });
     } catch (e) {
       return { rows: [], advance: 0, error: e.message };
     }
-  }, [base, o.contact, o.units, alloc, out, amount]);
-  const close = !units && o.close && out.discount ? { invoice: out.discount.doc, amount: out.discount.amount, reason: o.closeReason.trim(), by: admin ? user.name : '' } : null;
+  }, [base, o.contact, out, amount]);
+  const close = o.close && out.discount ? { invoice: out.discount.doc, item: out.discount.item || '', amount: out.discount.amount, reason: o.closeReason.trim(), by: admin ? user.name : '' } : null;
   const freeDate = !!edit || canBackdate(S.settings, user);
   const payerSum = o.payers.reduce((a, p) => a + (+p.amount || 0), 0);
 
@@ -275,7 +260,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
     mode: !o.mode && !nothing ? 'Choose Cash, Bank or UPI' : '',
     utr: twin ? `This payment is already entered on ${twin.rcpt || twin.id}` : '',
     payers: split && o.payers.some((p) => p.name || p.amount) && Math.abs(payerSum - amount) >= 1 ? `The accounts add up to ${inr(payerSum)}, it should be ${inr(amount)}` : '',
-    split: !o.contact || !(amount > 0) ? '' : o.how === 'one' && lines.length && !out.parts.length ? 'Choose the bill' : out.over > 0 || Object.keys(out.wrong).length ? 'The split is not equal to the amount' : plan.error || '',
+    split: !o.contact || !(amount > 0) ? '' : o.how !== 'auto' && shownLines.length && !out.parts.length ? (o.how === 'item' ? 'Choose the item' : 'Choose the bill') : out.over > 0 || Object.keys(out.wrong).length ? 'The split is not equal to the amount' : plan.error || '',
     close: close && close.reason.length < 4 ? 'Choose or write the reason' : '',
     reason: edit && reason.trim().length < 4 ? 'Write why it is corrected (at least 4 letters)' : '',
   };
@@ -327,8 +312,9 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
       return;
     }
     const name = c.C(o.contact).name;
-    const goes = units ? plan.rows.map((r) => [c.billNo(r.doc), r.amount]) : out.parts.filter((p) => p.amount > 0).map((p) => [lineName(p.line), p.amount]);
-    const extra = units ? plan.advance : out.advance;
+    const goes = out.parts.filter((p) => p.amount > 0).map((p) => [`${lineName(p.line)}${p.line.kind === 'bill' && p.line.name !== p.line.bill ? ` (${p.line.bill})` : ''}`, p.amount]);
+    const extra = out.advance;
+    const on = close && (out.discount.name === out.discount.bill ? out.discount.bill : `${out.discount.name} · ${out.discount.bill}`);
     const ask = {
       amount,
       title: nothing ? `Close ${out.discount.bill} with a discount of ${inr(close.amount)}?` : edit ? `Change ${edit.id} to ${inr(amount)}?` : `Save ${inr(amount)} from ${name}?`,
@@ -338,30 +324,25 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
         !nothing && ['Received by', o.mode],
         ['Date', fmtDate(o.date)],
         o.utr && ['UPI / bank number', o.utr],
-        ...goes.map(([to, v]) => [`For ${to}`, inr(v)]),
+        ...splitRows(out),
         extra > 0 && ['Kept as his advance', inr(extra)],
-        close && [admin ? `Discount on ${out.discount.bill}` : `Discount asked for on ${out.discount.bill}`, inr(close.amount), true],
+        close && [admin ? `Discount on ${on}` : `Discount asked for on ${on}`, inr(close.amount), true],
         close && ['Reason', close.reason],
         edit && ['Reason for the change', reason.trim()],
       ].filter(Boolean),
-      ...(close && !admin && !asksAll ? { text: 'The owner or an Admin must say yes to the discount. Until then it stays due on the bill.' } : {}),
+      ...(close && !admin ? { text: 'The owner or an Admin must say yes to the discount. Until then it stays due on the bill.' } : {}),
       ...(nothing ? { amount: 0, yes: admin ? `Yes, give ${inr(close.amount)}` : 'Yes, ask for it' } : {}),
     };
-    const cutArgs = close && { invoice: close.invoice, amount: close.amount, reason: close.reason, date: o.date };
+    const cutArgs = close && { invoice: close.invoice, item: close.item, amount: close.amount, reason: close.reason, date: o.date };
     if (nothing) {
       if (await change('giveDiscount', cutArgs, { ref: out.discount.bill, summary: `${name} · discount ${inr(close.amount)}`, okMessage: `${out.discount.bill} is closed. Discount ${inr(close.amount)}`, ask })) onClose();
-      return;
-    }
-    if (asksAll) {
-      const receipt = { contact: o.contact, amount, date: o.date, mode: o.mode, acct: o.acct, utr: o.utr, payer: o.payer, app: o.app, remark: o.remark, remarkPrint: o.remarkPrint, alloc: 'manual', manual: out.manual };
-      if (await change('paidLess', { receipt, close: cutArgs, reason: close.reason }, { ref: out.discount.bill, summary: `${name} paid ${inr(amount)} by ${o.mode}, discount ${inr(close.amount)}` })) onClose();
       return;
     }
     if (edit) {
       if (
         await change(
           'editReceipt',
-          { id: edit.id, contact: o.contact, date: o.date, time: o.time, acct: o.acct, mode: o.mode, utr: o.utr, payer: o.payer, app: o.app, note: o.note, remark: o.remark, remarkPrint: o.remarkPrint, alloc, amount, manual: units ? undefined : out.manual, units: units ? o.units : undefined, ...(close || cut ? { close: close ? { ...close, by: '' } : null } : {}), reason },
+          { id: edit.id, contact: o.contact, date: o.date, time: o.time, acct: o.acct, mode: o.mode, utr: o.utr, payer: o.payer, app: o.app, note: o.note, remark: o.remark, remarkPrint: o.remarkPrint, alloc: 'manual', amount, manual: out.manual, ...(close || cut ? { close: close ? { ...close, by: '' } : null } : {}), reason },
           { ref: edit.id, summary: [`${inr(edit.amount)} → ${inr(amount)}`, close && `discount ${inr(close.amount)}`].filter(Boolean).join(' · '), okMessage: 'Receipt corrected', ask }
         )
       )
@@ -376,10 +357,10 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
       setBusy('');
       const ok = await act(
         (s) => {
-          const id = recordDealerReceipt(s, { ...o, alloc, units: units ? o.units : [], paidOn: o.paidOn && o.paidOn !== o.date ? o.paidOn : '', manual: out.manual, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [], close: admin ? close : null });
+          const id = recordDealerReceipt(s, { ...o, alloc: 'manual', paidOn: o.paidOn && o.paidOn !== o.date ? o.paidOn : '', manual: out.manual, amount, shot: saved, read, checkedBy: user.name, payers: split ? o.payers : [], close: admin ? close : null });
           if (close && !admin) requestChange(s, { action: 'giveDiscount', args: { ...cutArgs, rcpt: id }, ref: out.discount.bill, summary: `${name} · discount ${inr(close.amount)}` }, user);
         },
-        { action: 'Dealer receipt', detail: [`${name} · ${inr(amount)}`, `for ${goes.map(([to, v]) => `${to} ${inr(v)}`).join(', ') || 'advance'}`, goes.length > 0 && extra > 0 && `${inr(extra)} advance`, close && `${admin ? 'discount' : 'asked for a discount of'} ${inr(close.amount)} on ${out.discount.bill}: ${close.reason}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') },
+        { action: 'Dealer receipt', detail: [`${name} · ${inr(amount)}`, `for ${goes.map(([to, v]) => `${to} ${inr(v)}`).join(', ') || 'advance'}`, goes.length > 0 && extra > 0 && `${inr(extra)} advance`, close && `${admin ? 'discount' : 'asked for a discount of'} ${inr(close.amount)} on ${on}: ${close.reason}`, o.utr && `UTR ${o.utr}`, readingLog(read, { ...o, amount })].filter(Boolean).join(' · ') },
         close && !admin ? `Received ${inr(amount)}. The discount waits for approval` : `Received ${inr(amount)} · balance updated`,
         { ask }
       );
@@ -399,21 +380,20 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
         <Hint>Choose the dealer first.</Hint>
       ) : (
         <>
-          {sale && lines.length > 1 && (
+          {sale && lines.some((l) => l.group !== bill) && (
             <label className="mb-2 flex min-h-11 cursor-pointer items-center gap-3 rounded-xl bg-surface2 px-3.5 text-[13.5px] font-semibold">
-              <input type="checkbox" className="h-5 w-5 shrink-0" checked={o.how === 'auto'} onChange={(e) => set(e.target.checked ? { how: 'auto', first: [bill], off: [], own: {} } : { how: 'one', one: bill })} />
-              Split over his other bills too ({lines.length - 1} more open)
+              <input type="checkbox" className="h-5 w-5 shrink-0" checked={wide} onChange={(e) => (setWide(e.target.checked), set({ ...NEW_SPLIT, first: e.target.checked ? mine.map((l) => l.key) : [] }))} />
+              Split over his other bills too ({new Set(lines.map((l) => l.group)).size - 1} more open)
             </label>
           )}
-          {(!sale || o.how !== 'one') && <SplitLines lines={lines} value={splitOf(o)} out={out} amount={amount} units={!sale} onChange={set} />}
-          {sale && o.how === 'one' && out.parts.length > 0 && (
+          {(!sale || wide || mine.length > 1) && <SplitLines lines={shownLines} value={splitOf(o)} out={out} amount={amount} onChange={set} />}
+          {!sale && lines.length > 1 && <TickByList lines={lines} onTick={(keys) => set({ how: 'auto', first: keys, off: lines.map((l) => l.key).filter((k) => !keys.includes(k)), own: {} })} />}
+          {sale && !wide && mine.length === 1 && out.parts.length > 0 && (
             <p className="num rounded-xl border border-line px-3.5 py-3 text-[14px]">
-              <b>{billName}</b> {inr(out.parts[0].line.due)} → <b>{inr(out.parts[0].after)}</b>
+              <b>{lineName(out.parts[0].line)}</b> {inr(out.parts[0].line.due)} → <b>{inr(out.parts[0].after)}</b>
               {out.advance > 0 && <span className="mt-1 block text-[13px] font-semibold text-accent">{inr(out.advance)} kept as advance. His next bill uses it first.</span>}
             </p>
           )}
-          {units && <div className="mt-3"><UnitPicker contact={o.contact} value={o.units} onChange={(u) => set({ units: u })} amount={amount} /></div>}
-          {units && plan.advance > 0 && <p className="mt-2 text-[13px] font-semibold text-accent">{inr(plan.advance)} kept as advance</p>}
         </>
       )}
       {bad('split') && !out.over && !Object.keys(out.wrong).length && (
@@ -423,7 +403,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
       )}
     </div>
   );
-  const closeBox = !units && (amount > 0 || short) && <CloseBill out={out} value={o} fixed={!!short} admin={admin} asksAll={asksAll} onChange={set} error={bad('close')} />;
+  const closeBox = (amount > 0 || short) && <CloseBill out={out} value={o} fixed={!!short} admin={admin} onChange={set} error={bad('close')} />;
   return (
     <Modal
       open
@@ -452,7 +432,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
             Cancel
           </Button>
           <Button variant="ok" icon={CheckIcon} disabled={busy === 'Saving…' || busy === 'Reading the screenshot…'} onClick={save}>
-            {busy === 'Saving…' ? busy : edit ? 'Save change' : asksAll ? 'Ask for approval' : nothing ? 'Close the bill' : 'Confirm received'}
+            {busy === 'Saving…' ? busy : edit ? 'Save change' : nothing ? 'Close the bill' : 'Confirm received'}
           </Button>
         </>
       }
@@ -542,7 +522,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
             {same.id} is also {inr(same.amount)} on {fmtDate(same.date)}. Save only if this is a second payment.
           </Callout>
         )}
-        {!(short && o.how === 'one') && billBox}
+        {!(short && !wide && mine.length === 1) && billBox}
         {!short && closeBox}
         {!nothing && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -644,7 +624,7 @@ export function ManyScreenshots({ onClose, dealer }) {
       try {
         const shot = await keepShot(r.file, r.date);
         const out = rowSplit(book.current, r);
-        const ok = await act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: canBackdate(S.settings, user) ? r.date : TODAY, paidOn: r.date !== TODAY ? r.date : '', time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'manual', manual: out.manual }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') }, undefined, { ask: { amount: +r.amount, title: `Save ${inr(+r.amount)} from ${c.C(r.contact).name}?`, lines: [['Dealer', c.C(r.contact).name], ['Amount', inr(+r.amount), true], ['Received by', r.mode], ['Date', fmtDate(canBackdate(S.settings, user) ? r.date : TODAY)], r.utr && ['UPI / bank number', r.utr], ...out.parts.filter((p) => p.amount > 0).map((p) => [`For ${lineName(p.line)}`, inr(p.amount)]), out.advance > 0 && ['Kept as his advance', inr(out.advance)]].filter(Boolean) } });
+        const ok = await act((s) => recordDealerReceipt(s, { contact: r.contact, amount: +r.amount, date: canBackdate(S.settings, user) ? r.date : TODAY, paidOn: r.date !== TODAY ? r.date : '', time: r.time, mode: r.mode, acct: r.acct, utr: r.utr, payer: r.payer, app: r.app, shot, read: r.read, checkedBy: user.name, amountChecked: true, amountAgain: r.amountAgain, alloc: 'manual', manual: out.manual }), { action: 'Dealer receipt', detail: [`${c.C(r.contact).name} · ${inr(+r.amount)}`, r.utr && `UTR ${r.utr}`, readingLog(r.read, r)].filter(Boolean).join(' · ') }, undefined, { ask: { amount: +r.amount, title: `Save ${inr(+r.amount)} from ${c.C(r.contact).name}?`, lines: [['Dealer', c.C(r.contact).name], ['Amount', inr(+r.amount), true], ['Received by', r.mode], ['Date', fmtDate(canBackdate(S.settings, user) ? r.date : TODAY)], r.utr && ['UPI / bank number', r.utr], ...splitRows(out), out.advance > 0 && ['Kept as his advance', inr(out.advance)]].filter(Boolean) } });
         if (ok) patch(r.key, { state: 'done', on: false }), n++;
       } catch (e) {
         patch(r.key, { state: 'error', error: e.message, on: false });
@@ -719,14 +699,14 @@ export function ManyScreenshots({ onClose, dealer }) {
   );
 }
 /** The split of one row: oldest bill first, or as it was changed under Fix. */
-const rowSplit = (c, r) => shareOut(c.dealerLines(r.contact), +r.amount, r.split || NEW_SPLIT);
+const rowSplit = (c, r) => shareOut(c.payLines(r.contact), +r.amount, r.split || NEW_SPLIT);
 const lineNames = (c, r) => {
   const out = rowSplit(c, r);
   return [...out.parts.filter((p) => p.amount > 0).map((p) => `${lineName(p.line)} ${inr(p.amount)}`), out.advance > 0 && `advance ${inr(out.advance)}`].filter(Boolean).join(', ');
 };
 function FixRow({ row, onClose, onSave }) {
   const { S, c } = useStore();
-  const lines = row.contact ? c.dealerLines(row.contact) : [];
+  const lines = row.contact ? c.payLines(row.contact) : [];
   const [f, setF] = useState({ split: row.split || NEW_SPLIT, amount: String(row.amount || ''), amountAgain: '', date: row.date, utr: row.utr, payer: row.payer, app: row.app, acct: row.acct, mode: row.mode });
   const big = needsRetype(S, +f.amount);
   const inp = (k, label, extra = {}) => (
@@ -866,7 +846,7 @@ export function ReceiptDetail({ id, onClose }) {
             ...(r.read ? [['Read from the screenshot', `${r.read.amount ? inr(r.read.amount) : 'amount not read'} (${r.read.conf?.amount || 0}% sure)${r.checkedBy ? ` · checked by ${r.checkedBy}` : ''}`]] : []),
             ['UTR / transaction ID', <span className="font-mono">{r.utr || '—'}</span>],
             ['Paid by', r.payer || (r.payers || []).map((p) => `${p.name} ${inr(p.amount)}`).join(', ') || '—'],
-            ...(S.notes || []).filter((n) => n.rcpt === r.id && n.status !== 'cancelled').map((n) => [`Discount on ${c.billNo(n.invoice)}`, `${inr(n.amount)} · ${n.reason} · ${n.id}`]),
+            ...(S.notes || []).filter((n) => n.rcpt === r.id && n.status !== 'cancelled').map((n) => [`Discount ${n.id}`, `${inr(n.amount)} on ${[n.item && c.mx(n.item), c.billNo(n.invoice)].filter(Boolean).join(' · ')} · ${n.reason}`]),
             ...(r.note ? [['Note', r.note]] : []),
             ['Screenshot', r.shot?.id ? <Button size="sm" variant="soft" icon={ImageIcon} onClick={openShot}>Open</Button> : '—'],
             ...(r.status === 'cancelled' ? [['Void', r.cancelReason]] : []),
@@ -878,7 +858,7 @@ export function ReceiptDetail({ id, onClose }) {
           onRow={(p) => p.doc && !isOpenDoc(p.doc) && (onClose(), openRef(p.doc))}
           columns={[
             { key: 'doc', label: 'Set against', mobile: 'title', render: (p) => <b>{c.paidFor(p)}</b> },
-            { key: 'u', label: 'Units', mobile: 'sub', render: (p) => (p.units || []).map((u) => c.U(u)?.serial).join(', ') },
+            { key: 'u', label: 'Items', mobile: 'sub', render: (p) => c.payItems(p).map((x) => <span key={x.unit} className="num block">{x.name} · {inr(x.amount)}</span>) },
             { key: 'due', label: 'Still due', num: true, render: (p) => (p.doc && c.SL(p.doc) ? inr(c.saleDue(c.SL(p.doc))) : '') },
             { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (p) => inr(p.amount) },
           ]}

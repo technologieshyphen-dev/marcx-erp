@@ -1,5 +1,6 @@
 // Any number or id that is shown in a list → the address of the screen that opens that record.
 import { can } from './access.js';
+import { itemNo } from './names.js';
 import { billName, buyName, tempName } from './series.js';
 
 export function refPath(S, user, ref) {
@@ -26,7 +27,7 @@ export function refPath(S, user, ref) {
   if (bill) return go('sales', `/sales?open=${encodeURIComponent(bill.id)}`);
   const buy = /^[A-Z]{2,5}-\d+$/i.test(id) && (S.purchases || []).find((p) => buyName(p) === id.toUpperCase());
   if (buy) return go('purchases', `/purchases?open=${encodeURIComponent(buy.id)}`);
-  const unit = (S.units || []).find((u) => u.id === id || (u.serial && u.serial === tempName(id)));
+  const unit = (S.units || []).find((u) => u.id === id || itemNo(S, u) === id || (u.serial && u.serial === tempName(id)));
   if (unit) return go('stock', `/stock?unit=${encodeURIComponent(unit.id)}`);
   const pay = (S.pay || []).find((p) => p.id === id);
   if (pay) return refPath(S, user, pay.rcpt || pay.doc);

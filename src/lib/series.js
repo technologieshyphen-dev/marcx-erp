@@ -45,11 +45,14 @@ export function sheetPrefix(e) {
   return Object.entries(seen).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 }
 
+/** One series MX-### for purchases and sales together (settings.numbers, see names.js). */
+const oneSeries = (e) => !!e.settings?.numbers && e.n?.MX != null;
 /** The running series in use, or null while the older series are used. */
-export const saleSeries = (e) => (PREFIX_RE.test(e.settings?.saleNo?.prefix || '') && e.n?.[e.settings.saleNo.prefix] != null ? e.settings.saleNo.prefix : null);
+export const saleSeries = (e) => (oneSeries(e) ? 'MX' : PREFIX_RE.test(e.settings?.saleNo?.prefix || '') && e.n?.[e.settings.saleNo.prefix] != null ? e.settings.saleNo.prefix : null);
 /** The number the next sale bill gets, for showing it before it is saved. */
 export const nextSaleName = (e) => (saleSeries(e) ? `${saleSeries(e)}-${(+e.n[saleSeries(e)] || 0) + 1}` : '');
 export function takeSaleNo(e) {
+  if (oneSeries(e)) return takeBuyNo(e);
   const p = saleSeries(e);
   e.n[p] = (+e.n[p] || 0) + 1;
   return `${p}-${e.n[p]}`;
@@ -78,7 +81,8 @@ export function startSaleSeries(e) {
   return p ? setSaleSeries(e, { prefix: p, next: lastSaleNo(e, p) + 1 }) : '';
 }
 
-// ---- purchase bills: MX-444, MX-445 … --------------------------------------------------------------------------------
+// ---- bills: MX-444, MX-445 … -----------------------------------------------------------------------------------------
+//   Until 2 January 2027 only purchases, since then purchases and sales take the next number of the same series.
 //   settings.purchaseNo = { prefix: 'MX', next: 444 }   the owner lines it up with his sheet
 //   n['MX'] = 443                                         the last number given
 // The bills of before keep their number (PB/26-27/0061) in the book; people see the number of the sheet: MX-442.
@@ -100,7 +104,7 @@ export function buyName(p) {
 /** Is this the number of a purchase bill (and not of a sale)? */
 export const isBuyNo = (v) => /^PB\//.test(v || '') || BUY_ID.test(v || '');
 /** A number of the book, not a free text: PM/26-27/0001, MRC-440, MX-444. */
-export const isDocNo = (v) => /\/|^[A-Z]{2,5}-\d+$|^PF-\d\d-\d+$/.test(v || '');
+export const isDocNo = (v) => /\/|^[A-Z]{1,5}-\d+$|^PF-\d\d-\d+$/.test(v || '');
 /** The old number of a bill that is shown with its sheet number, else ''. */
 export const oldBuyNo = (p) => (p && buyName(p) !== p.id ? p.id : '');
 /** Purchases that keep the PB number, because nobody wrote a sheet number on them. */
@@ -109,6 +113,9 @@ export const withoutSheetNo = (e) => (e.purchases || []).filter((p) => !BUY_ID.t
 export function lastBuyNo(e) {
   let last = +e.n?.[BUY] || 0;
   for (const p of e.purchases || []) last = Math.max(last, +(BUY_ID.exec(p.id)?.[1] || 0), ...buySheetNos(p));
+  for (const s of e.sales || []) last = Math.max(last, +(BUY_ID.exec(s.id)?.[1] || 0));
+  // a deleted bill keeps its number too
+  for (const b of e.bin || []) for (const x of b.rows || []) if (['purchases', 'sales'].includes(x.collection)) last = Math.max(last, +(BUY_ID.exec(x.record?.id)?.[1] || 0));
   return last;
 }
 export const buySeries = (e) => !!e.settings?.purchaseNo && e.n?.[BUY] != null;
@@ -116,14 +123,15 @@ export const nextBuyName = (e) => (buySeries(e) ? `${BUY}-${(+e.n[BUY] || 0) + 1
 export function takeBuyNo(e) {
   e.n[BUY] = (+e.n[BUY] || 0) + 1;
   // a number that was written on an older bill meanwhile is not given twice
-  while ((e.purchases || []).some((p) => p.id === `${BUY}-${e.n[BUY]}` || buySheetNos(p).includes(e.n[BUY]))) e.n[BUY]++;
+  const taken = (no) => (e.purchases || []).some((p) => p.id === `${BUY}-${no}` || buySheetNos(p).includes(no)) || (e.sales || []).some((s) => s.id === `${BUY}-${no}`);
+  while (taken(e.n[BUY])) e.n[BUY]++;
   return `${BUY}-${e.n[BUY]}`;
 }
-/** Owner: the number of the next purchase, to line it up with the sheet again. */
+/** Owner: the number of the next bill, to line it up with the sheet again. */
 export function setBuySeries(e, next) {
   const last = lastBuyNo({ ...e, n: {} });
   const n = Math.round(+next);
-  if (!(n > 0) || n > 999999) throw new Error('Type the next purchase number');
+  if (!(n > 0) || n > 999999) throw new Error('Type the next bill number');
   if (n <= last) throw new Error(`${BUY}-${last} is used already. The next number must be ${last + 1} or more`);
   e.settings.purchaseNo = { prefix: BUY, next: n };
   (e.n ||= {})[BUY] = n - 1;

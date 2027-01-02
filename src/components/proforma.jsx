@@ -3,7 +3,7 @@ import { BanknoteIcon, CalendarClockIcon, CircleArrowRightIcon, DownloadIcon, Ma
 import { useMemo, useState } from 'react';
 import { canAdd, isAdmin, isOwner, priceShown, seesCost } from '../lib/access.js';
 import { belowFloor } from '../lib/actions.js';
-import { TODAY, addDays, fmtDate, fmtDateTime, inr, waLink } from '../lib/format.js';
+import { TODAY, addDays, fmtDate, fmtDateTime, inr, waLink, byNo } from '../lib/format.js';
 import { holdsNow, openQty, pfState } from '../lib/holds.js';
 import { textMatch } from '../lib/hooks.js';
 import { listPrice } from '../lib/prices.js';
@@ -129,7 +129,7 @@ export function ProformaForm({ pf, onClose, onSaved }) {
                           <b className="font-mono text-[14px]">{S.items.find((x) => x.id === l.item)?.sku}</b>
                           <span className="block text-[13px] text-muted">
                             {itemName(S, l.item)}
-                            {u && ` · ${u.serial}`}
+                            {u && ` · ${c.tag(u)}`}
                             {l.billed > 0 && ` · ${l.billed} billed already`}
                           </span>
                         </>
@@ -164,7 +164,7 @@ export function ProformaForm({ pf, onClose, onSaved }) {
                             {have.map((x) => (
                               <label key={x.id} className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3">
                                 <input type="checkbox" className="h-5 w-5" checked={l.units.includes(x.id)} onChange={(e) => line(l.key, { units: e.target.checked ? [...l.units, x.id] : l.units.filter((y) => y !== x.id), ...(e.target.checked && l.units.length + 1 > num(l.qty) ? { qty: String(l.units.length + 1) } : {}) })} />
-                                <span className="min-w-0 truncate font-mono text-[12.5px]">{x.serial}</span>
+                                <span className="min-w-0 truncate font-mono text-[12.5px]">{c.tag(x)}</span>
                                 <span className="ml-auto text-muted">{x.cond}</span>
                               </label>
                             ))}
@@ -283,7 +283,7 @@ function ConvertModal({ p, onClose, onDone }) {
         undo: false,
         ask: {
           title: `Make the invoice for ${inr(total)}?`,
-          lines: [['Customer', c.C(p.contact).name], ...lines.slice(0, 8).map((l) => [`${c.uname(c.U(l.unit))} · ${c.U(l.unit)?.serial}`, inr(l.price)]), full && ['GST 18%', inr(gst)], adv > 0 && ['Advance received', `− ${inr(Math.min(adv, total))}`], ['Balance', inr(Math.max(0, total - adv)), true]],
+          lines: [['Customer', c.C(p.contact).name], ...lines.slice(0, 8).map((l) => [`${c.uname(c.U(l.unit))} · ${c.tag(l.unit)}`, inr(l.price)]), full && ['GST 18%', inr(gst)], adv > 0 && ['Advance received', `− ${inr(Math.min(adv, total))}`], ['Balance', inr(Math.max(0, total - adv)), true]],
           text: `The stock goes out and the bill gets its number. It is locked.${pieces(p) - lines.length > 0 ? ' The rest stays on the proforma.' : ''}`,
           amount: total,
         },
@@ -337,7 +337,7 @@ function ConvertModal({ p, onClose, onDone }) {
                   <b className="font-mono text-[13.5px]">{S.items.find((i) => i.id === x.item)?.sku}</b>
                   <span className="block text-[13px] text-muted">
                     {itemName(S, x.item)}
-                    {x.l.unit ? ` · ${c.U(x.l.unit)?.serial}` : ` · ${x.left} open`}
+                    {x.l.unit ? ` · ${c.tag(x.l.unit)}` : ` · ${x.left} open`}
                   </span>
                 </div>
                 <Button size="sm" variant="ghost" className={v.off ? '' : 'text-neg'} onClick={() => set(x.key, { off: !v.off })}>
@@ -367,7 +367,7 @@ function ConvertModal({ p, onClose, onDone }) {
                         {mine.map((u) => (
                           <label key={u.id} className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3 text-[13px]">
                             <input type="checkbox" className="h-5 w-5" checked={v.units.includes(u.id)} disabled={!v.units.includes(u.id) && v.units.length >= n} onChange={(e) => set(x.key, { units: e.target.checked ? [...v.units, u.id] : v.units.filter((y) => y !== u.id) })} />
-                            <span className="min-w-0 truncate font-mono text-[12.5px]">{u.serial}</span>
+                            <span className="min-w-0 truncate font-mono text-[12.5px]">{c.tag(u)}</span>
                             <span className="ml-auto text-muted">{u.cond}</span>
                           </label>
                         ))}
@@ -380,7 +380,7 @@ function ConvertModal({ p, onClose, onDone }) {
           );
         })}
         {low.length > 0 && (
-          <Callout tone="neg" title={`Below the minimum price: ${low.map((x) => `${x.serial} (min ${inr(x.floor)})`).join(', ')}`}>
+          <Callout tone="neg" title={`Below the minimum price: ${low.map((x) => `${c.tag(x.unit)} (min ${inr(x.floor)})`).join(', ')}`}>
             {admin ? (
               <Field label="Reason" required className="mt-2">
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -560,7 +560,7 @@ export function ProformaDetail({ id, onClose, onConverted, onBill }) {
                     <b className="font-mono text-[13.5px]">{S.items.find((x) => x.id === item)?.sku || c.uname(c.U(l.unit))}</b>
                     <span className="block text-[13px] text-muted">
                       {itemName(S, item)}
-                      {l.unit && ` · ${c.U(l.unit)?.serial || ''}`}
+                      {l.unit && ` · ${c.tag(l.unit)}`}
                     </span>
                     <span className="mt-1 flex flex-wrap gap-1.5">
                       {(l.used || []).length > 0 && <Badge tone="ok">{l.used.length} billed</Badge>}
@@ -647,7 +647,7 @@ export function ProformaList({ onOpen }) {
   const [who, setWho] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const all = useMemo(() => (S.proformas || []).filter((p) => !p.deleted).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)), [S.proformas]);
+  const all = useMemo(() => (S.proformas || []).filter((p) => !p.deleted).sort((a, b) => b.date.localeCompare(a.date) || byNo(b.id, a.id)), [S.proformas]);
   const rows = all.filter(
     (p) =>
       (st === 'all' || (st === 'open' ? !['converted', 'cancelled'].includes(pfState(p)) : pfState(p) === st)) &&
@@ -655,7 +655,7 @@ export function ProformaList({ onOpen }) {
       (!who || p.contact === who) &&
       (!from || p.date >= from) &&
       (!to || p.date <= to) &&
-      textMatch(q, [p.id, c.C(p.contact).name, c.C(p.contact).phone, ...p.lines.map((l) => `${itemName(S, l.item || c.U(l.unit)?.item)} ${S.items.find((x) => x.id === l.item)?.sku || ''} ${c.U(l.unit)?.serial || ''}`), ...(p.invoices || [])])
+      textMatch(q, [p.id, c.C(p.contact).name, c.C(p.contact).phone, ...p.lines.map((l) => `${itemName(S, l.item || c.U(l.unit)?.item)} ${S.items.find((x) => x.id === l.item)?.sku || ''} ${c.mx(l.unit)} ${c.U(l.unit)?.serial || ''}`), ...(p.invoices || [])])
   );
   const people = [...new Set(all.map((p) => p.contact))].map((k) => [k, c.C(k).name]).sort((a, b) => a[1].localeCompare(b[1]));
   return (

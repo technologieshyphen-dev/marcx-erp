@@ -4,7 +4,7 @@
 //     lines: [{ key, item, unit?, qty, price, base?, disc?, used: [{ unit, sale }], off? }], invoices: ['MRC-441'], history: [] }
 import { priceShown } from './access.js';
 import { assertNewUtr, checkListPrice, createSale, upsertContact } from './actions.js';
-import { TODAY, addDays, inr, uid } from './format.js';
+import { TODAY, addDays, inr, nextDocNo, uid } from './format.js';
 import { holdProblem, holds, openQty, pfState } from './holds.js';
 import { payVia } from './money.js';
 import { dayPrice, rangeText } from './prices.js';
@@ -19,8 +19,9 @@ export const DEFAULT_DAYS = 7;
 export const validDays = (settings) => Math.max(1, +settings?.proformaDays || DEFAULT_DAYS);
 export const PF_STATES = { draft: ['Draft', 'accent'], sent: ['Sent', 'info'], part: ['Partly billed', 'info'], converted: ['Converted', 'ok'], cancelled: ['Cancelled', 'muted'], expired: ['Expired', 'warn'], released: ['Hold released', 'warn'] };
 
-/** PF-26-0001: its own running number, never a number of the sale bills. */
+/** PF-7 (before 2027: PF-26-0001): its own running number, never a number of the sale bills. */
 function nextNo(e, date) {
+  if (e.settings?.numbers) return nextDocNo(e, 'PF', date);
   const series = `PF-${String(date).slice(2, 4)}`;
   let n = +e.n[series] || 0;
   do n++;
@@ -182,17 +183,11 @@ export function receiveAdvance(e, { id, amount, date, acct, mode, utr }) {
   assert(day <= TODAY, 'The payment date is in the future');
   const via = payVia(e, { acct, mode });
   if (via.mode !== 'Cash' && utr) assertNewUtr(e, utr);
-  const no = nextReceipt(e, day);
+  const no = nextDocNo(e, 'PR', day);
   const ref = String(utr || '').trim();
   e.pay.push({ id: `${no}-ADV`, rcpt: no, kind: 'in', doc: '', pf: id, contact: p.contact, date: day, amount: sum, ...via, payers: [], ref: ref ? `${ref} · advance for ${id}` : `Advance for ${id}`, ...(ref ? { utr: ref } : {}) });
   (e.receipts ||= []).push({ id: no, date: day, contact: p.contact, amount: sum, ...via, alloc: 'advance', pf: id, payers: [], utr: ref, note: `Advance for ${id}`, status: 'ok' });
   return no;
-}
-function nextReceipt(e, date) {
-  const y = +date.slice(0, 4) - (date.slice(5, 7) < '04' ? 1 : 0);
-  const series = `PR/${String(y).slice(2)}-${String(y + 1).slice(2)}`;
-  e.n[series] = (+e.n[series] || 0) + 1;
-  return `${series}/${String(e.n[series]).padStart(4, '0')}`;
 }
 /** The advance goes back to the customer. It was never a sale, so the profit stays the same. */
 export const GIVEN_BACK = 'ADVBACK:';

@@ -174,14 +174,31 @@ export function amountInWords(e) {
   }
   return `Rupees ${n.join(' ')} Only`;
 }
-export const waLink = (e, t) => `https://wa.me/91${e}?text=${encodeURIComponent(t)}`;
+/** WhatsApp to a number as it is saved: 10 digits are Indian, +966… goes as it is. Of two numbers in one field the first counts. */
+export const waNumber = (v) => {
+  const d = String(v || '').split(/[,;/]/)[0].replace(/[^\d+]/g, '');
+  return d.startsWith('+') ? d.slice(1) : d.length === 10 ? `91${d}` : d.replace(/^0+/, '');
+};
+/** Messages name records as people know them; names.js puts its rule in here. */
+let words = (t) => t;
+export const setWords = (f) => (words = f);
+export const waLink = (e, t) => `https://wa.me/${waNumber(e)}?text=${encodeURIComponent(words(t))}`;
 /** The phone of the company for bills and letters. The number of the first demo is never printed: better no number than a wrong one. */
 const DEMO_PHONE = '9847012345';
 export const isDemoPhone = (v) => String(v || '').replace(/\D/g, '').endsWith(DEMO_PHONE);
 export const companyPhone = (settings) => (isDemoPhone(settings?.phone) ? '' : String(settings?.phone || '').trim());
 export const uid = (e = '') => e + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
+/** PR → R-27, PM → P-119 …: numbers without year and slash that never start again (see names.js). Discounts are D-1. */
+export const SHORT_SERIES = { PR: 'R', RR: 'R', PM: 'P', RF: 'P', SR: 'RET', PRN: 'RET', CAP: 'INV', D: 'D', CN: 'CN', DN: 'DN', DC: 'DC', TR: 'TR', CR: 'CR', HR: 'HR', JC: 'JC', PF: 'PF' };
 export function nextDocNo(e, t, n) {
+  let s = e.settings?.numbers && SHORT_SERIES[t];
+  if (s) return `${s}-${(e.n[s] = (+e.n[s] || 0) + 1)}`;
+  if (t === 'D') t = 'CN';
   let r = `${t}/${finYear(n || TODAY)}`;
   e.n[r] = (e.n[r] || 0) + 1;
   return `${r}/${padNum(e.n[r])}`;
 }
+
+const NUMBERS = new Intl.Collator('en', { numeric: true });
+/** Order of two numbers of the book: R-9 before R-28, D-2 before D-10. */
+export const byNo = (a, b) => NUMBERS.compare(String(a ?? ''), String(b ?? ''));

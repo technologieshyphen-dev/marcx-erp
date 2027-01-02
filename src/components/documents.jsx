@@ -2,7 +2,7 @@
 import { BadgeCheckIcon, CameraIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileTextIcon, LockIcon, PencilIcon, RefreshCwIcon, Share2Icon, TagIcon, Trash2Icon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BILL_STATUS, DOC_TYPES, SHAREABLE_DOCS, addDocument, docHome, docLabel, docParty, docTypeLabel, setBillStatus } from '../lib/actions.js';
-import { isAdmin } from '../lib/access.js';
+import { isAdmin, isPartner } from '../lib/access.js';
 import { TODAY, fmtDate, fmtDateTime, inr, waLink } from '../lib/format.js';
 import { AADHAAR_TYPES, KYC_TYPES, canOpenKyc, isKycType, maskId, showPan } from '../lib/kyc.js';
 import { renameText } from '../sync/renumber.js';
@@ -19,7 +19,7 @@ export function BillBadge({ unit, short }) {
   const { c } = useStore();
   if (!unit) return null;
   const st = c.billStatusOf(unit);
-  return <Badge tone={BILL_TONE[st]}>{short ? { received: 'Bill ✓', pending: 'Bill pending', none: 'No bill' }[st] : BILL_STATUS[st]}</Badge>;
+  return <Badge tone={BILL_TONE[st]}>{short ? { received: 'Bill ✓', pending: 'Seller’s bill not added', none: 'No bill' }[st] : BILL_STATUS[st]}</Badge>;
 }
 
 // Photos just uploaded from this phone are shown at once (the server learns about them at the next sync).
@@ -119,7 +119,8 @@ export function useSendFiles() {
  * Adds files to a purchase, a sale, a receipt or a customer. Every file gets its own "What is this?".
  * `kycOnly`: only Aadhaar, PAN and other ID can be chosen (from the seller's profile).
  */
-export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, onClose }) {
+/** first: what the photo is when nothing else is chosen, e.g. 'bill' from “Seller’s bill not added”. */
+export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, first = '', onClose }) {
   const { c, toast, S, mode } = useStore();
   const send = useSendFiles();
   const target = pb ? { pb } : sale ? { sale } : rcpt ? { rcpt } : { contact };
@@ -157,7 +158,7 @@ export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, onClose })
     <Sheet
       open
       onClose={onClose}
-      title={`Add files · ${pb || sale || rcpt || c.C(contact).name}`}
+      title={first === 'bill' ? 'Photo of the seller’s bill' : `Add files · ${pb || sale || rcpt || c.C(contact).name}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -170,7 +171,7 @@ export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, onClose })
       }
     >
       <div className="grid gap-3">
-        <StagedFiles value={files} onChange={setFiles} only={kycOnly ? KYC_TYPES : undefined} hint="PDF up to 5 MB." onRead={!kycOnly && aiOn(S.settings, mode) ? read : undefined} />
+        <StagedFiles value={files} onChange={setFiles} only={kycOnly ? KYC_TYPES : undefined} first={first} hint="PDF up to 5 MB." onRead={!kycOnly && aiOn(S.settings, mode) ? read : undefined} />
         {files.some((x) => isKycType(x.type)) && (
           <Callout tone="warn">
             ID files go to {c.C(party).name}&apos;s profile and stay private: only the owner, an admin and the CA can open them, every opening is logged, and they are never shared outside.
@@ -178,7 +179,7 @@ export function AddDocSheet({ pb, sale, rcpt, contact, unit, kycOnly, onClose })
         )}
         {purchase?.lines.length > 1 && files.some((x) => x.type && !isKycType(x.type)) && (
           <Field label="For which unit">
-            <Select value={f.unit} onChange={(e) => set({ unit: e.target.value })} options={[['', 'Whole purchase'], ...purchase.lines.map((u) => [u, `${c.uname(c.U(u))} · ${c.U(u)?.serial}`])]} />
+            <Select value={f.unit} onChange={(e) => set({ unit: e.target.value })} options={[['', 'Whole purchase'], ...purchase.lines.map((u) => [u, `${c.uname(c.U(u))} · ${c.tag(u)}`])]} />
           </Field>
         )}
         {has('bill') && (
@@ -436,7 +437,7 @@ export function DocRow({ doc, showDeal, note }) {
         {doc.original && (doc.original.shop || doc.original.billNo) && (
           <span className="block text-muted">{[doc.original.shop, doc.original.billNo && `#${doc.original.billNo}`, doc.original.billDate && fmtDate(doc.original.billDate), doc.original.price ? inr(doc.original.price) : ''].filter(Boolean).join(' · ')}</span>
         )}
-        <span className="block text-[11.5px] text-muted">{[showDeal && c.C(docParty(S, doc)).name, showDeal && (deal || 'No bill'), doc.unit && c.U(doc.unit)?.serial, doc.byName, fmtDateTime(doc.at)].filter(Boolean).join(' · ')}</span>
+        <span className="block text-[11.5px] text-muted">{[showDeal && c.C(docParty(S, doc)).name, showDeal && (deal || 'No bill'), doc.unit && c.tag(doc.unit), doc.byName, fmtDateTime(doc.at)].filter(Boolean).join(' · ')}</span>
         {kyc && doc.type !== 'pan' && doc.masked === false && <Badge tone="neg">Old photo, number not covered — replace it</Badge>}
         {locked && <span className="block text-[11.5px] font-semibold text-muted">Only the owner, an admin and the CA can open it</span>}
         {note}
@@ -492,7 +493,7 @@ function RenameSheet({ doc, onClose, onSave }) {
 
 /** Files of a sale, a receipt or a customer: list and "Add files". */
 export function FilesPanel({ sale, rcpt, contact, empty = 'No files yet.' }) {
-  const { S } = useStore();
+  const { S, user } = useStore();
   const [add, setAdd] = useState(false);
   const target = sale ? { sale } : rcpt ? { rcpt } : { contact };
   const [k, id] = docHome(target);
@@ -507,9 +508,11 @@ export function FilesPanel({ sale, rcpt, contact, empty = 'No files yet.' }) {
         </ul>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="soft" icon={CameraIcon} onClick={() => setAdd(true)}>
-          Add files
-        </Button>
+        {!isPartner(user) && (
+          <Button size="sm" variant="soft" icon={CameraIcon} onClick={() => setAdd(true)}>
+            Add files
+          </Button>
+        )}
         {!docs.length && <Hint>{empty}</Hint>}
       </div>
       {add && <AddDocSheet {...target} onClose={() => setAdd(false)} />}
@@ -533,6 +536,7 @@ export function KycCard({ contact, compact }) {
   const [add, setAdd] = useState(false);
   const k = c.C(contact);
   const docs = c.kycOf(contact);
+  if (isPartner(user)) return null; // ID numbers and photos are not for partners
   return (
     <div className="flex flex-col gap-2.5 rounded-2xl border border-line p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -570,13 +574,13 @@ export function DocsPanel({ pb, unit, compact }) {
   const docs = c.docsOf(pb, unit).filter((d) => !isKycType(d.type));
   const purchase = c.P(pb);
   const units = (unit ? [unit] : purchase?.lines || []).map((u) => c.U(u)).filter(Boolean);
-  const canAdd = !!purchase?.contact || ['owner', 'admin', 'accountant', 'ops'].includes(user.role);
+  const canAdd = !isPartner(user) && (!!purchase?.contact || ['owner', 'admin', 'accountant', 'ops'].includes(user.role));
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         {units.map((u) => (
           <span key={u.id} className="inline-flex items-center gap-1.5 text-[12.5px]">
-            {units.length > 1 && <span className="font-mono text-[11.5px]">{u.serial}</span>}
+            {units.length > 1 && <b className="text-[12px]">{c.mx(u)}</b>}
             <BillBadge unit={u} />
             {u.warrantyTill && <Badge tone={u.warrantyTill >= TODAY ? 'ok' : 'muted'}>Warranty till {fmtDate(u.warrantyTill)}</Badge>}
           </span>
@@ -594,7 +598,12 @@ export function DocsPanel({ pb, unit, compact }) {
                 Seller has no bill
               </Button>
             )}
-            <Button size="sm" icon={CameraIcon} onClick={() => setAdd(true)}>
+            {units.some((u) => c.billStatusOf(u) === 'pending') && (
+              <Button size="sm" icon={CameraIcon} onClick={() => setAdd('bill')}>
+                Add photo
+              </Button>
+            )}
+            <Button size="sm" variant={units.some((u) => c.billStatusOf(u) === 'pending') ? 'secondary' : 'primary'} icon={units.some((u) => c.billStatusOf(u) === 'pending') ? undefined : CameraIcon} onClick={() => setAdd('file')}>
               Add file
             </Button>
           </span>
@@ -609,9 +618,9 @@ export function DocsPanel({ pb, unit, compact }) {
       ) : (
         <Hint>No files yet. Add the seller&apos;s original bill, warranty card and condition photos — any time, even weeks later.</Hint>
       )}
-      {purchase?.contact && !unit && <DownloadAll name={`${purchase.id} ${c.C(purchase.contact).name}`} bills={[{ pb: purchase, docs: papersOf(S, purchase) }]} />}
+      {purchase?.contact && !unit && <DownloadAll name={`${c.billNo(purchase.id)} ${c.C(purchase.contact).name}`} bills={[{ pb: purchase, docs: papersOf(S, purchase) }]} />}
       {purchase?.contact && <KycCard contact={purchase.contact} compact={compact} />}
-      {add && <AddDocSheet pb={pb} unit={unit} onClose={() => setAdd(false)} />}
+      {add && <AddDocSheet pb={pb} unit={unit} first={add === 'bill' ? 'bill' : ''} onClose={() => setAdd(false)} />}
     </div>
   );
 }
@@ -634,20 +643,20 @@ export function ShareDocsSheet({ unitIds = [], docs: given, phone, title, onClos
       const ids = uniq.filter((d) => pick[d.id]).map((d) => d.id);
       const r = await api.shareDocs({ docs: ids, days: +days });
       setLink(r.url);
-      act(() => {}, { action: 'Shared bill with dealer', ref: unitIds.map((u) => c.U(u)?.serial).join(', ') || uniq[0]?.pb || uniq[0]?.sale || '', detail: `${ids.length} file(s) · link for ${days} days` });
+      act(() => {}, { action: 'Shared bill with dealer', ref: unitIds.map((u) => c.mx(u)).join(', ') || uniq[0]?.pb || uniq[0]?.sale || '', detail: `${ids.length} file(s) · link for ${days} days` });
     } catch (e) {
       toast(e.message, 'neg');
     } finally {
       setBusy(false);
     }
   };
-  const text = `${S.settings.brand} — documents${unitIds.length ? ` for ${unitIds.map((u) => `${c.uname(c.U(u))} (${c.U(u)?.serial})`).join(', ')}` : ''}:\n${link}`;
+  const text = `${S.settings.brand} — documents${unitIds.length ? ` for ${unitIds.map((u) => `${c.uname(c.U(u))} (${c.tag(u)})`).join(', ')}` : ''}:\n${link}`;
   return (
     <Sheet open onClose={onClose} title={title || 'Share bill with dealer'}>
       {uniq.length ? (
         <div className="grid gap-3">
           {uniq.map((d) => (
-            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${docLabel(d)} · ${c.U(d.unit)?.serial || c.billNo(d.pb || d.sale || d.rcpt || '')}`} hint={d.original?.shop || d.note || ''} />
+            <Toggle key={d.id} checked={!!pick[d.id]} onChange={(v) => setPick({ ...pick, [d.id]: v })} label={`${docLabel(d)} · ${c.mx(d.unit) || c.billNo(d.pb || d.sale || d.rcpt || '')}`} hint={d.original?.shop || d.note || ''} />
           ))}
           <Field label="Link works for">
             <Segmented

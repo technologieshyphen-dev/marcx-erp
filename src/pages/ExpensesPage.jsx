@@ -1,5 +1,5 @@
 import { PlusIcon } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Badge,
@@ -22,7 +22,7 @@ import {
   Toggle,
   cx,
 } from '../components/ui.jsx';
-import { can, canAdd, canAsk, isAdmin, seesInvestors } from '../lib/access.js';
+import { can, canAdd, canAsk, isAdmin, isOwner, seesTotals } from '../lib/access.js';
 import { addCapitalEntry, addExpense } from '../lib/actions.js';
 import { advanceCandidates } from '../lib/salary.js';
 import { ByFilter, EnteredBy, EntryDate } from '../components/entry.jsx';
@@ -32,7 +32,7 @@ import { useChange } from '../lib/useChange.js';
 import { fileUrl, prepareFile, uploadFile } from '../sync/client.js';
 import { FileButtons } from '../components/capture.jsx';
 import { EXPENSE_CATS } from '../lib/constants.js';
-import { INVESTOR_CATS } from '../lib/mails.js';
+import { INVESTOR_CATS, PAID_TO_INVESTOR } from '../lib/mails.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
@@ -40,6 +40,7 @@ import { IncomeButton, IncomeCard, IncomeForm } from '../components/income.jsx';
 import { periodName, periodShort } from '../lib/periods.js';
 import { useStore } from '../store.jsx';
 import { useRemove } from '../components/remove.jsx';
+import { MailLine } from '../components/mails.jsx';
 function ExpenseForm({ onClose, edit }) {
   let change = useChange();
   let [reason, setReason] = useState('');
@@ -52,7 +53,8 @@ function ExpenseForm({ onClose, edit }) {
   let nav = useNavigate();
   let partners = c.partners();
   // Profit and commission for a partner or investor: with the name, only by the owner.
-  let people = seesInvestors(user) ? S.investors.filter((p) => !p.of) : [];
+  let skip = useRef(false); // "Do not send this time"
+  let people = isOwner(user) ? S.investors.filter((p) => !p.of) : [];
   let drawing = !edit && kind === 'drawing';
   let [r, i] = useState({
     spentBy: user.staffId || '',
@@ -95,7 +97,7 @@ function ExpenseForm({ onClose, edit }) {
             disabled={uploading || (drawing && !who)}
             onClick={async () => {
               if (drawing) {
-                await act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved', { ask: { amount: +r.amount, title: `Drawing of ${c.person(who).name}?`, lines: [['Partner', c.person(who).name], ['Amount', inr(+r.amount || 0), true], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)], r.desc && ['For', r.desc]].filter(Boolean), text: 'It goes off the partner’s own account. The profit does not change.' } }) && onClose();
+                await act((e) => addCapitalEntry(e, { who, noMail: skip.current, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved', { ask: { amount: +r.amount, title: `Drawing of ${c.person(who).name}?`, lines: [['Partner', c.person(who).name], ['Amount', inr(+r.amount || 0), true], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)], r.desc && ['For', r.desc]].filter(Boolean), text: 'It goes off the partner’s own account. The profit does not change.', extra: <MailLine who={who} kind="withdraw" skip={skip} /> } }) && onClose();
                 return;
               }
               if (edit) {
@@ -105,7 +107,7 @@ function ExpenseForm({ onClose, edit }) {
               let pending = false;
               await act(
                 (e) => {
-                  let id = addExpense(e, { ...r, byAdmin: isApprover(user) });
+                  let id = addExpense(e, { ...r, noMail: skip.current, byAdmin: isApprover(user) });
                   if (e.expenses.find((x) => x.id === id).status === 'pending') {
                     pending = true;
                     requestChange(e, { action: 'approveExpense', args: { id, reason: `${r.cat} ${inr(+r.amount)} is above the ${inr(limit)} limit` }, ref: id, summary: r.desc || r.cat }, user);
@@ -116,7 +118,7 @@ function ExpenseForm({ onClose, edit }) {
                   action: 'Added expense',
                   detail: `${r.cat} ${inr(r.amount)}`,
                 },
-                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), { ask: { amount: +r.amount, title: 'Save this expense?', lines: [[r.cat, inr(+r.amount || 0), true], r.desc && ['For', r.desc], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)]].filter(Boolean), warn: limit > 0 && +r.amount > limit && !isApprover(user) ? 'Above the limit: it counts only after the owner or an Admin says yes.' : '' } }
+                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), { ask: { amount: +r.amount, title: 'Save this expense?', lines: [[r.cat, inr(+r.amount || 0), true], r.desc && ['For', r.desc], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)]].filter(Boolean), warn: limit > 0 && +r.amount > limit && !isApprover(user) ? 'Above the limit: it counts only after the owner or an Admin says yes.' : '', extra: PAID_TO_INVESTOR[r.cat] && r.who ? <MailLine who={r.who} kind={PAID_TO_INVESTOR[r.cat]} skip={skip} /> : null } }
               ) && onClose();
             }}
           >
@@ -336,7 +338,7 @@ export function ExpensesPage() {
       <Segmented value={income ? 'income' : 'expenses'} onChange={setView} options={[['expenses', 'Expenses'], ['income', 'Other income']]} className="w-full sm:w-80" />
       {income && <IncomeCard openId={openId} onOpen={setOpenId} />}
       <div className={cx('gap-5 lg:grid-cols-[340px_1fr]', income ? 'hidden' : 'grid')}>
-        <Card title="By category" sub={`Total ${inr(p + salaries)}`}>
+        {seesTotals(user) && <Card title="By category" sub={`Total ${inr(p + salaries)}`}>
           <ul className="flex flex-col gap-3">
             {salaries > 0 && (
               <li>
@@ -378,8 +380,8 @@ export function ExpensesPage() {
             ))}
             {!f.length && <li className="text-[13px] text-muted">No expenses in this month.</li>}
           </ul>
-        </Card>
-        <Card>
+        </Card>}
+        <Card className={seesTotals(user) ? '' : 'lg:col-span-2'}>
           <div className="flex flex-col gap-3">
             {maybe.length > 0 && (
               <Callout tone="warn" title={`${maybe.length} salary advance${maybe.length === 1 ? ' is' : 's are'} in Expenses`} action={<Button size="sm" onClick={() => setMoving(true)}>Move into Payroll</Button>}>
@@ -475,8 +477,8 @@ export function ExpensesPage() {
                 },
               ]}
               exportName="expenses"
-              foot={[`${d.length} entries`, '', '', '', '', '', inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0)), '']}
-              footMobile={`${d.length} entries · ${inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0))}`}
+              foot={seesTotals(user) && [`${d.length} entries`, '', '', '', '', '', inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0)), '']}
+              footMobile={seesTotals(user) && `${d.length} entries · ${inr(d.filter((e) => !e.status || e.status === 'ok').reduce((e, t) => e + t.amount, 0))}`}
             />
             <Hint>
               Money lent to somebody or a room advance is not an expense: enter it under Credit. Money for a partner himself is a drawing.

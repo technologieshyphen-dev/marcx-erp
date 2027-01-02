@@ -48,14 +48,14 @@ export function BillsPage() {
   const rows = (tab === 'all' ? units : tab === 'pending' ? pendingHere : tab === 'sold' ? pendingSold : by(tab)).filter((u) => {
     const pb = c.P(u.pb);
     const ob = c.originalBill(u);
-    return textMatch(q, [u.serial, u.id, c.uname(u), c.skuWords(u), pb?.id, c.billNo(u.pb), c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
+    return textMatch(q, [u.serial, u.id, c.mx(u), c.uname(u), c.skuWords(u), pb?.id, c.billNo(u.pb), c.C(pb?.contact).name, c.C(pb?.contact).phone, ob?.shop, ob?.billNo]);
   });
   const open = (S.followups || []).filter((f) => f.status === 'open' && f.kind === 'bill');
   const remind = (u) => {
     const pb = c.P(u.pb);
     act(
-      (s) => addFollowup(s, { party: pb.contact, kind: 'bill', unit: u.id, doc: pb.id, note: `Get original bill for ${c.uname(u)} (${u.serial})`, due: plusDays(2) }, user),
-      { action: 'Follow-up: collect bill', ref: u.serial, detail: c.C(pb.contact).name },
+      (s) => addFollowup(s, { party: pb.contact, kind: 'bill', unit: u.id, doc: pb.id, note: `Get original bill for ${c.uname(u)} (${c.tag(u)})`, due: plusDays(2) }, user),
+      { action: 'Follow-up: collect bill', ref: c.mx(u), detail: c.C(pb.contact).name },
       'Reminder added to Follow-ups'
     );
   };
@@ -63,7 +63,7 @@ export function BillsPage() {
     <>
       <PageHeader title="Seller bills & ID" sub="The customer's original bill (shop / Amazon / Flipkart invoice, warranty card) for every unit we buy — dealers ask for it when we sell." />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="In stock without bill" value={pendingHere.length} sub={pendingSold.length ? `+ ${pendingSold.length} already sold` : ''} tone="warn" onClick={() => setTab('pending')} />
+        <Stat label="Seller’s bill not added" value={pendingHere.length} sub={pendingSold.length ? `+ ${pendingSold.length} already sold` : ''} tone="warn" onClick={() => setTab('pending')} />
         <Stat label="Bill received" value={by('received').length} tone="ok" onClick={() => setTab('received')} />
         <Stat label="Seller has no bill" value={by('none').length} onClick={() => setTab('none')} />
         <Stat label="Purchases without seller ID" value={noId.length} tone={noId.length ? 'neg' : 'ok'} sub={ownWorkOnly(user) ? '' : `${open.length} open reminders`} onClick={() => setTab('kyc')} />
@@ -74,7 +74,7 @@ export function BillsPage() {
             value={tab}
             onChange={setTab}
             items={[
-              ['pending', 'In stock without bill', pendingHere.length, 'neg'],
+              ['pending', 'Seller’s bill not added', pendingHere.length, 'neg'],
               ...(pendingSold.length ? [['sold', 'Sold without bill', pendingSold.length]] : []),
               ['none', 'No bill', by('none').length],
               ['received', 'Received', by('received').length],
@@ -139,8 +139,9 @@ export function BillsPage() {
           empty="Nothing here"
           columns={[
             { key: 'u', label: 'Unit', mobile: 'title', render: (u) => <b>{c.uname(u)}</b> },
-            { key: 'sn', label: 'Serial / IMEI', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{u.serial}</span> },
-            { key: 'pb', label: 'Bought', render: (u) => `${fmtDate(c.P(u.pb)?.date)} · ${c.billNo(u.pb)}` },
+            { key: 'mx', label: 'Item no', mobile: 'sub', render: (u) => <b className="text-brand">{c.mx(u)}</b> },
+            { key: 'sn', label: 'Serial / IMEI', mobile: 'sub', render: (u) => <span className="font-mono text-[12px]">{c.sn(u)}</span> },
+            { key: 'pb', label: 'Bought', render: (u) => fmtDate(c.P(u.pb)?.date) },
             { key: 'seller', label: 'Seller', render: (u) => `${c.C(c.P(u.pb)?.contact).name} · ${c.C(c.P(u.pb)?.contact).phone || ''}` },
             { key: 'staff', label: 'Bought by', render: (u) => c.staffName(c.P(u.pb)?.staff) },
             { key: 'ob', label: 'Original bill', render: (u) => { const ob = c.originalBill(u); return ob ? [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ') || '✓' : ''; } },
@@ -154,14 +155,14 @@ export function BillsPage() {
                 (c.P(u.pb)?.contact || isAdmin(user)) && (
                   <span className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
                     <Button size="sm" icon={CameraIcon} onClick={() => setAdding(u)}>
-                      Attach
+                      Add photo
                     </Button>
                     <Button size="sm" variant="ghost" icon={BellPlusIcon} className={ownWorkOnly(user) ? 'hidden' : ''} onClick={() => remind(u)}>
                       Remind
                     </Button>
                     {c.billStatusOf(u) === 'pending' && (
-                      <Button size="sm" variant="ghost" onClick={() => act((s) => setBillStatus(s, { units: [u.id], status: 'none' }), { action: 'Marked: seller has no bill', ref: u.serial }, 'Marked “no bill”', { ask: { title: `The seller has no bill for ${u.serial}?`, text: 'You can still add a bill later.', yes: 'Yes, mark it' } })}>
-                        No bill
+                      <Button size="sm" variant="ghost" onClick={() => act((s) => setBillStatus(s, { units: [u.id], status: 'none' }), { action: 'Marked: seller has no bill', ref: c.mx(u) }, 'Marked “no bill”', { ask: { title: `The seller has no bill for ${c.mx(u)}?`, text: 'You can still add a bill later.', yes: 'Yes, mark it' } })}>
+                        Seller has no bill
                       </Button>
                     )}
                   </span>
@@ -172,7 +173,7 @@ export function BillsPage() {
         )}
       </Card>
       {kyc && <AddDocSheet pb={kyc.id} kycOnly onClose={() => setKyc(null)} />}
-      {adding && <AddDocSheet pb={adding.pb} unit={adding.id} onClose={() => setAdding(null)} />}
+      {adding && <AddDocSheet pb={adding.pb} unit={adding.id} first="bill" onClose={() => setAdding(null)} />}
       <div className="mt-3 flex items-center gap-2 text-[12.5px] text-muted">
         <FileCheckIcon className="h-4 w-4" /> Adding a file never needs approval and is logged. Only the owner can delete a file.
       </div>

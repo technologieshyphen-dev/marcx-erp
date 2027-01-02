@@ -6,6 +6,7 @@
 //
 // Logins, company settings, the partners and their profit split stay. Nothing is deleted from Drive.
 // It can never be done a second time: from then on records are only cancelled, never removed.
+import { startNumbers } from '../src/lib/names.js';
 import { indiaDate } from '../src/lib/format.js';
 import { periodOf, periodRange } from '../src/lib/periods.js';
 import { OLD_DEMO, DEFAULT_TERMS } from '../src/lib/setup.js';
@@ -36,6 +37,8 @@ export function realBook(state, { keep = [], by = 'System', at = new Date().toIS
   const s = out.settings;
   s.startedOn = day;
   delete s.sheetSkip;
+  // the first bill of the real book is MX-1
+  for (const k of ['numbers', 'purchaseNo', 'saleNo']) delete s[k];
   s.openingDate = periodRange(periodOf(day, rulesOf(state)), rulesOf(state)).start;
   // December 2026 is added from the Excel sheet, live payroll begins with January 2027 (or now, if that is later).
   const now = periodOf(day, rulesOf(state));
@@ -48,6 +51,7 @@ export function realBook(state, { keep = [], by = 'System', at = new Date().toIS
   // The first version came with the example address of the demo. It must not be printed on a real bill.
   if (s.address === OLD_DEMO.address) s.address = '';
   if (s.terms === OLD_DEMO.terms) s.terms = DEFAULT_TERMS;
+  startNumbers(out);
   out.audit = [{ id: `L${Date.parse(at).toString(36)}start`, at, user: by, action: reset ? 'Reset all demo data' : 'Started the real book', ref: day, detail }];
   return out;
 }

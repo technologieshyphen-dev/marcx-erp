@@ -5,7 +5,7 @@ import { MoneyTabs } from '../components/moneyTabs.jsx';
 import { HOW_ICON, TransferSheet } from '../components/money.jsx';
 import { BankCheckPanel, LabelSheet, entryPath } from '../components/bankcheck.jsx';
 import { Badge, Button, Callout, Card, DataTable, Hint, Input, PageHeader, SearchInput, Segmented, Select, Stat, cx } from '../components/ui.jsx';
-import { can, canAsk } from '../lib/access.js';
+import { can, canAsk, isPartner } from '../lib/access.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
 import { HOW, MONEY_RECORDS } from '../lib/money.js';
@@ -19,12 +19,12 @@ const TONES = { Sale: 'ok', Purchase: 'warn', Expense: 'neg', Income: 'ok', Inve
 
 const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 864e5).toISOString().slice(0, 10);
 export function BankingPage() {
-  const { c, month, user, toast } = useStore();
+  const { S, c, month, user, toast } = useStore();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const how = HOW.find((h) => h === params.get('how')) || '';
   const [acct, setAcct] = useState('');
-  const view = params.get('view') || 'book';
+  const view = (!isPartner(user) && params.get('view')) || 'book';
   const go = (p) => setParams((o) => { const n = new URLSearchParams(o); Object.entries(p).forEach(([k, v]) => (v ? n.set(k, v) : n.delete(k))); return n; });
   const [q, setQ] = useState('');
   const [src, setSrc] = useState('');
@@ -55,9 +55,11 @@ export function BankingPage() {
                 Move money
               </Button>
             )}
-            <Button variant="secondary" icon={ScaleIcon} onClick={() => go({ view: view === 'check' ? '' : 'check' })}>
-              {view === 'check' ? 'Back to the book' : 'Bank check'}
-            </Button>
+            {!isPartner(user) && (
+              <Button variant="secondary" icon={ScaleIcon} onClick={() => go({ view: view === 'check' ? '' : 'check' })}>
+                {view === 'check' ? 'Back to the book' : 'Bank check'}
+              </Button>
+            )}
           </>
         }
       />
@@ -134,7 +136,7 @@ export function BankingPage() {
               rows={rows}
               rowKey={(r) => `${r.k?.join(':') || r.src}${r.desc}${r.acct}${r.bal}${r.date}`}
               dense
-              onRow={(r) => (r.k ? nav(entryPath({ ...r, key: r.rcpt ? `rcpt:${r.rcpt}` : '' })) : nav('/sheet?t=opening'))}
+              onRow={(r) => (r.k ? nav(entryPath({ ...r, key: r.rcpt ? `rcpt:${r.rcpt}` : '' }, S)) : nav('/sheet?t=opening'))}
               empty="No entry for these dates"
               columns={[
                 { key: 'date', label: 'Date', mobile: 'sub', render: (r) => fmtDate(r.date) },

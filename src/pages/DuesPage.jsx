@@ -23,7 +23,7 @@ export function DuesPage() {
   const sellers = c.weOwe();
   const list = side === 'dealers' ? dealers : sellers;
   const total = (l) => l.reduce((a, x) => a + x.due, 0);
-  const shown = list.filter((x) => (!who || x.k.id === who) && textMatch(q, [x.k.name, x.k.phone, ...x.lines.flatMap((l) => [l.bill, l.what, l.due])]));
+  const shown = list.filter((x) => (!who || x.k.id === who) && textMatch(q, [x.k.name, x.k.phone, ...x.lines.flatMap((l) => [l.bill, l.doc, l.what, l.due, ...(l.items || []).map((i) => i.name)])]));
   const go = (f, id = '') => setParams({ ...(f === 'sellers' ? { f } : {}), ...(id ? { who: id } : {}) }, { replace: true });
   return (
     <>

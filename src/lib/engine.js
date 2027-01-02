@@ -3,7 +3,7 @@ import { leaveCut } from './attendance.js';
 import { attachDues } from './dues.js';
 import { holds, holdsNow, pfState } from './holds.js';
 import { attachProfit } from './profit.js';
-import { addDays, TODAY, companyPhone, daysBetween, inr } from './format.js';
+import { addDays, TODAY, companyPhone, daysBetween, inr, byNo } from './format.js';
 import { HOW, accountForMode, allAccounts, holder, howLabel } from './money.js';
 import { codesOf } from './sku.js';
 import { attachMoves } from './moves.js';
@@ -17,6 +17,7 @@ import {
   periodsBetween,
   shiftPeriod,
 } from './periods.js';
+import { itemNo } from './names.js';
 import { billName, buyName } from './series.js';
 export function createEngine(e) {
   // "As on" a past day: stateOn() (asof.js) hands over the book as it stood then, and every date question asks for that day.
@@ -121,19 +122,11 @@ export function createEngine(e) {
     let n = O(e) || 1;
     let r = t.price / n;
     let net = e.tax === 'full' ? 100 / 118 : 1;
-    return (
-      t.price * net -
-      C(u(t.unit)) -
-      (e.exp + e.comm) * r -
-      (T(e.id) -
-        y(
-          w(e.id).filter((e) => e.units?.length),
-          (e) => e.amount
-        )) *
-        r *
-        net +
-      E(e.id) * r * net
-    );
+    // a discount that names its item lowers the profit of that item only; the others are spread over the bill
+    let cuts = w(e.id).filter((x) => x.kind === 'credit' && !x.units?.length);
+    let mine = y(cuts.filter((x) => x.item === t.unit), (x) => x.amount);
+    let common = y(cuts.filter((x) => !x.item), (x) => x.amount);
+    return (t.price - mine) * net - C(u(t.unit)) - (e.exp + e.comm) * r - common * r * net + E(e.id) * r * net;
   };
   let ie = () => e.sales.filter(v);
   let ae = () => e.purchases.filter(v);
@@ -220,7 +213,7 @@ export function createEngine(e) {
     }
     let all = (e.notes || [])
       .filter((n) => n.invoice === s.id && n.status !== 'cancelled')
-      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+      .sort((a, b) => a.date.localeCompare(b.date) || byNo(a.id, b.id));
     let at = all.findIndex((n) => n.id === note.id);
     let marginAfter = (upto) => {
       let used = all.slice(0, upto);
@@ -444,7 +437,7 @@ export function createEngine(e) {
       });
     (e.jobs || [])
       .filter((j) => j.status === 'Done' && +j.cost > 0)
-      .forEach((j) => i(j.doneOn || j.date, `Repair · ${j.id} · ${u(j.unit)?.serial || ''}${j.shop ? ` · ${j.shop}` : ''}`, 0, +j.cost, 'Stock', j.id, j.mode || 'Cash', { acct: j.acct, k: ['job', j.id] }));
+      .forEach((j) => i(j.doneOn || j.date, `Repair · ${j.id} · ${api.mx(j.unit)}${j.shop ? ` · ${j.shop}` : ''}`, 0, +j.cost, 'Stock', j.id, j.mode || 'Cash', { acct: j.acct, k: ['job', j.id] }));
     // Sale expenses (delivery, packing) and commission written on an invoice are paid out.
     ie().forEach((s) => {
       if (+s.exp > 0) i(s.date, `Sale expenses · ${s.id}`, 0, +s.exp, 'Sale', s.id, s.expMode || 'Cash', { acct: s.expAcct, k: ['saleExp', s.id] });
@@ -489,14 +482,14 @@ export function createEngine(e) {
       e.returns.forEach((t) => i(t.date, `Credit returned · ${e.to}`, t.amount, 0, 'Credit', e.id, t.mode, { acct: t.acct, k: ['creditBack', e.id], line: t }));
     });
     e.advances.forEach((e) =>
-      i(e.date, `Salary advance · ${g(e.staff)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
+      i(e.date, e.staff ? `Salary advance · ${g(e.staff)}` : 'Salary advances', 0, e.amount, 'Payroll', e.id, e.mode, {
         p: n(e),
         acct: e.acct,
         k: ['advance', e.id],
       })
     );
     (e.salPay || []).forEach((e) =>
-      i(e.date, `Salary ${s(e.period)} · ${g(e.staff)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
+      i(e.date, e.staff ? `Salary ${s(e.period)} · ${g(e.staff)}` : `Salaries ${s(e.period)}`, 0, e.amount, 'Payroll', e.id, e.mode, {
         acct: e.acct,
         k: ['salary', e.id],
       })
@@ -922,7 +915,7 @@ export function createEngine(e) {
       .forEach((e) =>
         t.push({
           lvl: 'info',
-          t: `In stock ${ke(e)} days · ${e.id}`,
+          t: `In stock ${ke(e)} days · ${api.mx(e)}`,
           d: `${m(e)}. Offer it to another dealer or lower the price.`,
           go: `/stock?unit=${encodeURIComponent(e.id)}`,
         })
@@ -931,10 +924,10 @@ export function createEngine(e) {
     if (noBill.length) {
       t.push({
         lvl: 'warn',
-        t: `${noBill.length} item${noBill.length === 1 ? '' : 's'} in stock without the original bill`,
+        t: `Seller’s bill not added on ${noBill.length} item${noBill.length === 1 ? '' : 's'} in stock`,
         d: `Collect from the sellers: ${noBill
           .slice(0, 4)
-          .map((x) => x.serial)
+          .map((x) => api.mx(x))
           .join(', ')}${noBill.length > 4 ? ' …' : ''}`,
         go: '/bills',
       });
@@ -944,7 +937,7 @@ export function createEngine(e) {
       t.push({
         lvl: 'warn',
         t: `${noSn.length} item${noSn.length === 1 ? '' : 's'} without a serial number`,
-        d: `Look for the sticker and add it: ${noSn.slice(0, 4).map((x) => `${x.serial} ${m(x)}`).join(', ')}${noSn.length > 4 ? ' …' : ''}`,
+        d: `Look for the sticker and add it: ${noSn.slice(0, 4).map((x) => `${api.mx(x)} ${m(x)}`).join(', ')}${noSn.length > 4 ? ' …' : ''}`,
         go: '/stock?f=noserial',
       });
     }
@@ -1102,7 +1095,8 @@ export function createEngine(e) {
     (e.docs || []).filter((d) => d.status !== 'removed' && d.pb === pb && (unit === undefined || !d.unit || d.unit === unit));
   let billStatusOf = (unit) => {
     if (!unit) return 'pending';
-    if (docsOf(unit.pb, unit.id).some((d) => d.type === 'bill')) return 'received';
+    // the seller's own shop bill, or the warranty card with it
+    if (docsOf(unit.pb, unit.id).some((d) => ['bill', 'warranty'].includes(d.type))) return 'received';
     return unit.billStatus === 'none' ? 'none' : 'pending';
   };
   let kycOf = (contact) => (e.docs || []).filter((d) => d.contact === contact && d.status !== 'removed' && ['aadhaar_front', 'aadhaar_back', 'pan', 'other_id'].includes(d.type));
@@ -1178,6 +1172,12 @@ export function createEngine(e) {
     staffName: g,
     userName: _,
     /** The number people know a bill by: MRC-386 (sale) or MX-442 (purchase) for the bills that carry the sheet's number. */
+    /** The number of one item for its whole life: that of its purchase bill, MX-443 (MX-460-2 when the bill has more items). */
+    mx: (x) => itemNo(e, typeof x === 'string' ? u(x) : x),
+    /** Serial as people read it. An item without one has only an inside code, which is never shown. */
+    sn: (x) => (!x ? '' : x.noSerial ? 'No serial yet' : x.serial || ''),
+    /** "MX-435 · SN123", "MX-450 · No serial yet": how an item is named in a list or a question. */
+    tag: (x) => ((x = typeof x === 'string' ? u(x) : x) ? [itemNo(e, x), x.noSerial ? 'No serial yet' : x.serial].filter(Boolean).join(' · ') : ''),
     billNo: (id) => (f(id) ? billName(f(id)) : d(id) ? buyName(d(id)) : id || ''),
     live: v,
     docPaid: b,

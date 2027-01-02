@@ -129,7 +129,7 @@ function SideNav({ onPick }) {
 function SideNavFooter({ onPass }) {
   let { user } = useStore();
   let signOut = useSignOut();
-  let look = 'flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-white/[0.07] px-2 text-[13px] font-bold text-white ring-1 ring-white/10 hover:bg-nav-hover';
+  let look = 'flex min-h-11 flex-auto items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.07] px-2 text-[12.5px] font-bold text-white ring-1 ring-white/10 hover:bg-nav-hover';
   return (
     <div className="border-t border-white/[0.06] p-3">
       <div className="flex items-center gap-3 px-2 pb-2.5">
@@ -141,7 +141,7 @@ function SideNavFooter({ onPass }) {
       </div>
       <div className="flex gap-2">
         <button type="button" onClick={onPass} className={look}>
-          <KeyRoundIcon className="h-4 w-4" /> My login
+          <KeyRoundIcon className="h-4 w-4" /> My account
         </button>
         <button type="button" onClick={() => signOut()} className={look}>
           <LogOutIcon className="h-4 w-4" /> Sign out

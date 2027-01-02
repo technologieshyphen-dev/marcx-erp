@@ -117,12 +117,12 @@ export function TodayList({ compact }) {
           ))}
         </Group>
         {noSerial.length > 0 && (
-          <Group title="Serial number pending" count={noSerial.length} tone="warn" more={() => nav('/stock?f=noserial')}>
+          <Group title="No serial number yet" count={noSerial.length} tone="warn" more={() => nav('/stock?f=noserial')}>
             {noSerial.slice(0, SHOW).map((u) => (
               <Row
                 key={u.id}
                 title={c.uname(u)}
-                sub={`${u.serial} · ${u.noSerial.reason}`}
+                sub={`${c.mx(u)} · ${u.noSerial.reason}`}
                 onClick={() => nav(`/stock?unit=${encodeURIComponent(u.id)}`)}
                 action={
                   <Button size="sm" onClick={() => setSerialFor(u)}>
@@ -157,7 +157,7 @@ export function TodayList({ compact }) {
         </Group>
         <Group title={`Old stock (over ${S.settings.stockDays} days)`} count={old.length} tone="warn" empty="Nothing of yours is waiting long." more={() => nav('/stock')}>
           {old.slice(0, SHOW).map((u) => (
-            <Row key={u.id} title={c.uname(u)} sub={`${c.unitAge(u)} days · ${u.serial}`} right={seesCost(user) && inr(c.unitCost(u))} onClick={() => nav(`/stock?unit=${encodeURIComponent(u.id)}`)} />
+            <Row key={u.id} title={c.uname(u)} sub={`${c.unitAge(u)} days · ${c.tag(u)}`} right={seesCost(user) && inr(c.unitCost(u))} onClick={() => nav(`/stock?unit=${encodeURIComponent(u.id)}`)} />
           ))}
         </Group>
       </div>

@@ -31,6 +31,8 @@ import { HomePage } from './pages/HomePage.jsx';
 import { HrPage } from './pages/HrPage.jsx';
 import { InvestorsPage } from './pages/InvestorsPage.jsx';
 import { ItemsPage } from './pages/ItemsPage.jsx';
+import { AppSetup } from './components/appsetup.jsx';
+import { LockPage } from './pages/LockPage.jsx';
 import { LoginPage, WelcomePage, isWelcome } from './pages/LoginPage.jsx';
 import { MyMoneyPage } from './pages/MyMoneyPage.jsx';
 import { PaymentsPage } from './pages/PaymentsPage.jsx';
@@ -143,9 +145,11 @@ function Splash() {
   );
 }
 function AppRoutes() {
-  let { user, ready, mode, needsSetup } = useStore();
+  let { user, ready, mode, needsSetup, locked, forgetPin } = useStore();
+  let [why, setWhy] = useState('');
   let [welcome, setWelcome] = useState(isWelcome);
   let [name, setName] = useState('');
+  let [saved, setSaved] = useState(false);
   if (!ready) return <Splash />;
   if (mode === 'unconfigured') return <StorageMissingPage />;
   if (needsSetup)
@@ -155,7 +159,8 @@ function AppRoutes() {
         <Toasts />
       </>
     );
-  if (welcome && mode === 'server') return <WelcomePage onDone={(n) => (setName(n), setWelcome(false))} />;
+  if (welcome && mode === 'server') return <WelcomePage onDone={(n) => (setName(n), setSaved(!!n), setWelcome(false))} />;
+  if (!user && locked && mode === 'server') return <LockPage onPassword={(n, reason) => (setName(n), setWhy(reason), forgetPin())} />;
   return user ? (
     <AppLayout>
       <Routes>
@@ -173,12 +178,13 @@ function AppRoutes() {
         <Route path="/search" element={<SearchPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <AppSetup />
       <ConfirmHost />
       <Toasts />
     </AppLayout>
   ) : (
     <>
-      <LoginPage name={name} />
+      <LoginPage name={name} why={why} saved={saved} />
       <ConfirmHost />
       <Toasts />
     </>

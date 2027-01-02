@@ -8,7 +8,7 @@
 import { addItem } from './actions.js';
 import { CATEGORIES, categoryNamed, categoryOf } from './catalog.js';
 import { TODAY, indiaDate, inr } from './format.js';
-import { BRAND_CODES, SKU_KINDS, brandOf, findBySku, findItem, kindOfCode, makeSku, modelName, skuProblem, suggestSku } from './sku.js';
+import { BRAND_CODES, SKU_KINDS, brandOf, findBySku, findItem, kindOfCode, makeSku, modelName, skuProblem, suggestSku, toShort } from './sku.js';
 
 const assert = (ok, msg) => {
   if (!ok) throw new Error(msg);
@@ -140,9 +140,9 @@ const HEAD = [
 export const headKey = (h) => HEAD.find(([, re]) => re.test(String(h || '').trim().toLowerCase().replace(/[₹()]/g, ' ').replace(/\s+/g, ' ').trim()))?.[0] || '';
 /** A column this app writes itself, now or before. Every other column of a Google Sheet belongs to the owner. */
 export const ownColumn = (h) => !!headKey(h) || /^(stock in hand|updated on|by)$/i.test(String(h || '').trim());
-const EXAMPLE = { sku: 'DAI-AC-1.5T-5S', retailMin: 35500, retail: 36500, wholesaleMin: 40000, wholesale: 40000 };
+const EXAMPLE = { sku: 'DAI-1.5/5', retailMin: 35500, retail: 36500, wholesaleMin: 40000, wholesale: 40000 };
 /** The grey line of the template, as it was. Somebody who wrote real prices over it and left the note is asked, not ignored. */
-const isExample = (r) => noteIsExample(r) && (/^example, delete/i.test(String(r.notes).trim()) || (r.sku === EXAMPLE.sku && SELL_FIELDS.every((k) => +r[k] === EXAMPLE[k])));
+const isExample = (r) => noteIsExample(r) && (/^example, delete/i.test(String(r.notes).trim()) || ([EXAMPLE.sku, 'DAI-AC-1.5T-5S'].includes(r.sku) && SELL_FIELDS.every((k) => +r[k] === EXAMPLE[k])));
 const noteIsExample = (r) => /^example\b/i.test(String(r.notes ?? '').trim());
 /** Table with a header row (lines of explanation may stand above it) → rows { row, sku, cat, brand, model, variant, retailMin, retail, wholesaleMin, wholesale, active, notes }. A column that is missing stays undefined. */
 export function readPriceTable(table) {
@@ -185,11 +185,12 @@ export function checkImport(e, rows) {
       assert(!noteIsExample(r), `The note says “${String(r.notes).trim()}”. Is this a real line? Then empty the note`);
       const guess = { cat: categoryNamed(r.cat)?.key, brand: r.brand, model: r.model, variant: r.variant };
       if (!r.sku) {
-        const s = guess.cat && r.brand && r.model ? suggestSku(guess, own) : null;
+        const s = guess.cat && r.brand && r.model ? suggestSku(guess, own, e.items) : null;
         throw new Error(`The SKU is missing${s?.sku && !s.need ? `. It could be ${s.sku}` : ''}`);
       }
       assert(!r.cat || guess.cat, `The category “${r.cat}” is not known (${CATEGORIES.map((c) => c.key).join(', ')})`);
-      const sku = r.sku.toUpperCase();
+      // a file of before has the long SKUs (DAI-AC-1.5T-5S): accepted until the old codes end
+      const sku = TODAY <= (e.settings.shortSkus?.till || '9999') ? toShort(r.sku, {}, own, e.items) : r.sku.toUpperCase();
       const found = findBySku(e.items, r.sku) || (skuProblem(sku) ? undefined : findItem(e.items, { ...guess, sku }, own));
       const key = found?.id || sku;
       assert(!seen.has(key), `This SKU is in the file twice (row ${seen.get(key)} too)`);
@@ -209,7 +210,8 @@ export function checkImport(e, rows) {
         else out.same++;
         continue;
       }
-      const cat = guess.cat || kindOfCode(sku.split('-')[1]);
+      const cat = guess.cat || kindOfCode(sku.split('-')[1]) || (/^APL-IPH/.test(sku) ? 'iPhone' : '');
+      assert(cat, 'This is a new SKU: fill the category');
       const brand = r.brand || brandOf(sku.split('-')[0], own, e.items);
       const bad = skuProblem(sku, { cat, brand }, own);
       assert(!bad, bad);
@@ -251,7 +253,7 @@ function itemOfRow(e, r) {
   assert(r.brand && r.model, `${r.sku || 'Row'} is new: fill Category, Brand and Model too`);
   assert(cat || !r.cat, `${r.sku}: the category “${r.cat}” is not known (${CATEGORIES.map((c) => c.key).join(', ')})`);
   assert(cat, `${r.sku || `${r.brand} ${r.model}`} is new: fill the category too`);
-  return { id: addItem(e, { cat: cat.key, brand: r.brand, model: r.model, variant: r.variant, sku: r.sku || makeSku({ cat: cat.key, brand: r.brand, model: r.model, variant: r.variant }, own) }), isNew: true };
+  return { id: addItem(e, { cat: cat.key, brand: r.brand, model: r.model, variant: r.variant, sku: r.sku ? toShort(r.sku, r, own, e.items) : makeSku({ cat: cat.key, brand: r.brand, model: r.model, variant: r.variant }, own, e.items) }), isNew: true };
 }
 /**
  * The list as a table for Excel and the Google Sheet: every item, with or without stock. No buying rate.
@@ -281,8 +283,9 @@ export function priceTemplate(brands) {
   const usual = Object.keys(BRAND_CODES);
   const place = (b) => (usual.includes(b.brand) ? usual.indexOf(b.brand) : 999);
   const guide = [
-    title('SKU format: BRAND-CATEGORY-MODEL-VARIANT   (example APL-IPH-17-256)'),
-    ['Capital letters, numbers, dot and hyphen only. No spaces, no slash. Colour and condition are NOT in the SKU.'],
+    title('SKU format: BRAND-MODEL   (example DAI-1.5/3)'),
+    ['Capital letters, numbers, dot, hyphen and slash. No spaces. Colour and condition are NOT in the SKU.'],
+    ['The category code stands after the brand only when the brand has more than one kind of item, and always for LG and Apple (LG-AC-1/3, APL-IPH17-256).'],
     [],
     title('Category codes'),
     ['Code', 'Category', 'Pattern'],
@@ -294,16 +297,17 @@ export function priceTemplate(brands) {
     [],
     title('Examples'),
     ['SKU', 'Item'],
-    ['APL-IPH-17-256', 'iPhone 17 256GB'],
-    ['APL-IPH-16PM-512', 'iPhone 16 Pro Max 512GB'],
+    ['APL-IPH17-256', 'iPhone 17 256GB'],
+    ['APL-IPH16PM-512', 'iPhone 16 Pro Max 512GB'],
     ['APL-MAC-AIR13-M4-16-512', 'MacBook Air 13 M4 16GB 512GB'],
     ['APL-MAC-NEO', 'MacBook Neo'],
-    ['SAM-MOB-S25U-12-256', 'Samsung S25 Ultra 12/256'],
-    ['DEL-LAP-INSP15-I5-16-512', 'Dell Inspiron 15 i5 16/512'],
-    ['SNY-TV-65-S25M2', 'Sony 65 inch S25M2'],
-    ['DAI-AC-1.5T-5S', 'Daikin 1.5 ton 5 star'],
-    ['BLU-AC-2T-3S', 'Blue Star 2 ton 3 star'],
-    ['LGE-FRG-260L-DD', 'LG 260 L double door'],
+    ['SAM-S25U-12-256', 'Samsung S25 Ultra 12/256'],
+    ['DEL-INSP15-I5-16-512', 'Dell Inspiron 15 i5 16/512'],
+    ['SNY-65-S25M2', 'Sony 65 inch S25M2'],
+    ['DAI-1.5/5', 'Daikin 1.5 ton 5 star'],
+    ['BLU-2/3', 'Blue Star 2 ton 3 star'],
+    ['LG-FRG-260L-DD', 'LG 260 L double door'],
+    ['LG-TV-43-UR75', 'LG 43 inch UR75'],
   ];
   const rowsWith = (test) => guide.map((r, i) => (test(r, i) ? i + 1 : 0)).filter(Boolean);
   return [
@@ -326,7 +330,7 @@ export function priceTemplate(brands) {
         widths: [22, 16, 14, 26, 12, 12, 12, 14, 14, 14, 30],
       },
     },
-    { name: 'SKU guide', rows: guide, style: { heads: rowsWith((r) => r[0] === 'Code' || (r[0] === 'SKU' && r[1] === 'Item')), titles: rowsWith((r, i) => r.length === 1 && i !== 1), notes: [2], widths: [24, 44, 44] } },
+    { name: 'SKU guide', rows: guide, style: { heads: rowsWith((r) => r[0] === 'Code' || (r[0] === 'SKU' && r[1] === 'Item')), titles: rowsWith((r, i) => r.length === 1 && i !== 1 && i !== 2), notes: [2, 3], widths: [24, 44, 44] } },
   ];
 }
 

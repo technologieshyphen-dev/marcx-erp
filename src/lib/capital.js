@@ -2,7 +2,7 @@
 // Plain Indian partnership terms: capital introduced, capital withdrawn, drawings, profit share
 // credited, profit paid out, loss debited. Money is pooled, so an investor whose share depends on
 // capital is paid on capital × days (capital-days) for the month.
-import { TODAY, daysBetween } from './format.js';
+import { TODAY, daysBetween, byNo } from './format.js';
 
 export const CAPITAL_KINDS = {
   introduced: { label: 'Capital introduced', sign: 1, cash: 'in' },
@@ -95,7 +95,7 @@ export function attachCapital(e, api) {
     const ids = Array.isArray(who) ? who : [who];
     const all = entries()
       .filter((x) => ids.includes(x.who))
-      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+      .sort((a, b) => a.date.localeCompare(b.date) || byNo(a.id, b.id));
     let bal = sum(all.filter((x) => x.date < from), signed);
     const opening = bal;
     const rows = all

@@ -1,6 +1,6 @@
 // Delete and cancel: tick boxes on the lists, the summary before it happens, the e-mailed code, the recycle bin.
 import { BanIcon, MailIcon, SendIcon, Trash2Icon, XIcon } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isOwner } from '../lib/access.js';
 import { requestChange } from '../lib/approvals.js';
@@ -9,6 +9,7 @@ import { BIN_DAYS, CANCEL_ONLY, GST_NUMBERS, REMOVABLE, planRemoval, removeMany 
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
 import { EffectBlock } from './effect.jsx';
+import { MailLine } from './mails.jsx';
 import { Button, Callout, Field, Input, Modal, Sheet, cx } from './ui.jsx';
 
 /** Asks for a 6-digit code by e-mail and gives { challenge, code } back when it is typed. */
@@ -71,8 +72,11 @@ export function RemoveDialog({ items, onClose, onDone }) {
   const [reason, setReason] = useState('');
   const [mail, setMail] = useState({ challenge: '', code: '' });
   const [busy, setBusy] = useState(false);
+  const quiet = useRef(false); // "Do not send this time": the correction to a partner or investor
   const plan = useMemo(() => planRemoval(S, items), [S, items]);
   const owner = isOwner(user);
+  // entries the person was told about by e-mail: he gets a short correction
+  const about = plan.rows.filter((r) => ['capital', 'expenses'].includes(r.collection) && r.how !== 'blocked' && (S.mails || []).some((m) => m.ref === r.id && m.ok)).map((r) => (S[r.collection] || []).find((x) => x.id === r.id)).filter((x) => x?.who);
   const go = [...plan.del, ...plan.cancel];
   const chosen = go.map((r) => ({ collection: r.collection, id: r.id }));
   const word = !plan.del.length ? 'Cancel' : !plan.cancel.length ? 'Delete' : 'Delete / cancel';
@@ -85,7 +89,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
     try {
       const saved = await saveNow();
       if (saved.error) throw new Error(saved.error);
-      const r = await api.remove({ items: chosen, reason, challenge: mail.challenge, code: mail.code });
+      const r = await api.remove({ items: chosen, reason, ...(quiet.current ? { quiet: about.map((x) => x.id) } : {}), challenge: mail.challenge, code: mail.code });
       await syncNow();
       const del = r.done.filter((d) => d.how === 'delete').length;
       const can = r.done.length - del;
@@ -167,6 +171,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
         </Part>
         <Part title={`Not possible — these stay as they are (${plan.blocked.length})`} tone="text-neg" list={plan.blocked} />
         <EffectBlock effect={effect} />
+        {owner && about.length > 0 && <MailLine who={about[0].who} kind="account" skip={quiet} />}
         {go.length > 0 && (
           <Field label="Reason" required hint="Kept in the audit log">
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Entered twice / test entry" />
@@ -189,7 +194,7 @@ export function useRemove(collection, { toItem, onDone } = {}) {
   const { user } = useStore();
   const [ids, setIds] = useState([]);
   const [items, setItems] = useState(null);
-  const allowed = !!user && user.role !== 'investor';
+  const allowed = !!user && !['investor', 'partner'].includes(user.role); // view only: no delete, and nothing to ask for
   const item = (id) => toItem?.(id) || { collection, id };
   const cancels = CANCEL_ONLY.includes(collection);
   const owner = isOwner(user);

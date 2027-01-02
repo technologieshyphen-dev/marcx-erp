@@ -1,16 +1,17 @@
-import { ArrowLeftRightIcon, LockIcon, LockOpenIcon, MailCheckIcon, MailXIcon, PencilIcon, PiggyBankIcon, PlusIcon, Trash2Icon, UserPlusIcon } from 'lucide-react';
+import { ArrowLeftRightIcon, LockIcon, LockOpenIcon, PencilIcon, PiggyBankIcon, PlusIcon, Trash2Icon, UserPlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { CapitalEntryForm, MoveCapitalForm, StatementBody } from '../components/capital.jsx';
 import { Info, MoneyLines } from '../components/entry.jsx';
 import { InvestorProfit } from '../components/investorprofit.jsx';
+import { InvestorMailLog } from '../components/mails.jsx';
 import { PayProfitSheet } from '../components/profit.jsx';
 import { useRemove } from '../components/remove.jsx';
-import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PromptDialog, Select, Sheet, Stat, Tabs } from '../components/ui.jsx';
-import { canAdd, isAdmin } from '../lib/access.js';
+import { Badge, Button, Callout, Card, DataTable, Empty, Field, Hint, Input, Modal, PageHeader, PromptDialog, Select, Sheet, Stat, Tabs, Toggle } from '../components/ui.jsx';
+import { canAdd, isAdmin, isOwner } from '../lib/access.js';
 import { closeShare, payShare, savePerson } from '../lib/actions.js';
 import { GROUPS } from '../lib/capital.js';
-import { fmtDate, fmtDateTime, inr } from '../lib/format.js';
+import { fmtDate, inr } from '../lib/format.js';
 import { INVESTOR_MAILS } from '../lib/mails.js';
 import { useOpenParams } from '../lib/hooks.js';
 import { periodName } from '../lib/periods.js';
@@ -53,6 +54,7 @@ function PersonForm({ person, onClose }) {
         <Field label="E-mail" hint="They get an e-mail when money comes in or goes out, and when a commission, a profit or a profit share is paid">
           <Input type="email" inputMode="email" autoCapitalize="none" value={f.email || ''} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="name@gmail.com" />
         </Field>
+        <Toggle checked={!f.mailOff} onChange={(on) => setF({ ...f, mailOff: !on })} label="E-mail on" hint={f.email ? 'Off: this person gets no e-mail about money in or out' : 'Without an address nothing is sent'} />
         <Field label="Mobile (for WhatsApp)">
           <Input inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value.replace(/[^\d]/g, '').slice(-10) })} />
         </Field>
@@ -130,7 +132,7 @@ function ShareCard({ x, name, own, start }) {
           )}
         </div>
       )}
-      {pay && <PayProfitSheet name={name} what={`Profit share, ${shareName(x)}`} open={x.toPay} run={(s, f) => payShare(s, { ...f, id: x.rec.id })} onClose={() => setPay(false)} />}
+      {pay && <PayProfitSheet name={name} who={x.who} what={`Profit share, ${shareName(x)}`} open={x.toPay} run={(s, f) => payShare(s, { ...f, id: x.rec.id })} onClose={() => setPay(false)} />}
       <PromptDialog open={again} onClose={() => setAgain(false)} title={`Open ${shareName(x)} again?`} label="Reason" okText="Open again" tone="danger" onOk={async (reason) => await change('reopenShare', { id: x.rec.id, reason }, { ref: `${name} · ${shareName(x)}`, okMessage: 'Open again' }) && setAgain(false)} />
     </li>
   );
@@ -157,7 +159,7 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
       sub={`${GROUPS[group].one}${p.kind === 'partner' ? ` · ${c.splitAt(c.curPeriod())[p.id] ?? 0}% of the final profit` : ''}`}
       footer={
         <>
-          {!(S.capital || []).some((x) => x.who === id) && !c.paidTo(id).length && (
+          {canAdd(user, 'investors') && !(S.capital || []).some((x) => x.who === id) && !c.paidTo(id).length && (
             <Button variant="ghost" icon={Trash2Icon} className="mr-auto text-neg" onClick={() => del.ask(id)}>
               {del.word}
             </Button>
@@ -180,7 +182,7 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
         </>
       }
     >
-      <Tabs value={tab} onChange={setTab} className="mb-4" items={[...(group === 'company' ? [] : [['profit', 'Profit']]), ['account', 'History'], ...(shares.length ? [['share', 'Share by month', shares.length]] : []), ['mails', 'E-mails sent', mails.length]]} />
+      <Tabs value={tab} onChange={setTab} className="mb-4" items={[...(group === 'company' ? [] : [['profit', 'Profit']]), ['account', 'History'], ...(shares.length ? [['share', 'Share by month', shares.length]] : []), ...(isOwner(user) ? [['mails', 'E-mails', mails.length]] : [])]} />
       {tab === 'profit' && <InvestorProfit id={id} />}
       {tab === 'account' && <StatementBody who={id} />}
       {tab === 'share' && (
@@ -193,21 +195,7 @@ function PersonDetail({ id, onClose, onEdit, onEntry, onMove }) {
         </div>
       )}
       {tab === 'mails' &&
-        (mails.length ? (
-          <ul className="divide-y divide-line rounded-xl border border-line">
-            {mails.map((m) => (
-              <li key={m.id} className="flex items-start gap-3 px-3.5 py-2.5 text-[13px]">
-                {m.ok ? <MailCheckIcon className="mt-0.5 h-[18px] w-[18px] shrink-0 text-ok" /> : <MailXIcon className="mt-0.5 h-[18px] w-[18px] shrink-0 text-neg" />}
-                <span className="min-w-0 flex-1">
-                  <b className="block">{m.subject}</b>
-                  <span className="text-muted">{fmtDateTime(m.at)} · {m.to}{m.ok ? '' : ` · not sent: ${m.error}`}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty text={p.email ? 'No e-mail was sent yet. The next entry sends one.' : 'No e-mail address is entered. Press Edit and add it; then every entry sends a proof.'} />
-        ))}
+        <InvestorMailLog list={mails} empty={p.mailOff ? 'E-mail is switched off for this person (Edit).' : p.email ? 'No e-mail was sent yet. The next entry sends one.' : 'No e-mail saved for this investor. Press Edit and add it; then every money in or out sends one.'} />}
       {del.ui}
     </Modal>
   );
@@ -276,7 +264,7 @@ function AllPeople() {
     <>
       <PageHeader
         title="Partners & investors"
-        sub="Who put how much money into the company, in separate groups. Only you see this page"
+        sub={`Who put how much money into the company, in separate groups.${isOwner(user) ? ' Only you and a Partner login see this page' : ''}`}
         actions={
           <>
             {admin && (

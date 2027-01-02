@@ -79,13 +79,13 @@ test('prices from Excel: found by the SKU, updated and never doubled; a new SKU 
   const table = priceTable(S);
   const at = (h) => table[0].indexOf(h);
   const sku = S.items.find((i) => i.id === ac).sku;
-  assert.equal(sku, 'DAI-AC-1.5T-3S');
+  assert.equal(sku, 'DAI-1.5/3');
   const row = table.find((r) => r[0] === sku);
   row[at('Retail min')] = 21500;
   row[at('Retail max')] = '';
   row[at('Wholesale max')] = 20500;
   const more = (o) => table[0].map((h) => o[h] ?? '');
-  table.push(more({ SKU: 'LGE-TV-55-UR75', Category: 'TV', Brand: 'LG', 'Model / spec': '55 inch UR75', 'Retail max': 27000 }), more({ SKU: 'NOPE1', 'Retail max': 4 }));
+  table.push(more({ SKU: 'LG-TV-55-UR75', Category: 'TV', Brand: 'LG', 'Model / spec': '55 inch UR75', 'Retail max': 27000 }), more({ SKU: 'NOPE1', 'Retail max': 4 }));
   const out = importPrices(S, readPriceTable(table), 'Hawas');
   assert.deepEqual([out.updated, out.added, out.errors.length], [1, 1, 1], JSON.stringify(out));
   assert.match(out.errors[0], /NOPE1/);
@@ -161,7 +161,8 @@ test('the wholesale price does not leave the server for a login without the tick
     const text = JSON.stringify(redactFor(S, u));
     assert.ok(!/2012[34]|20,12[34]/.test(text), u.role);
     assert.match(text, /22000/, `${u.role} sees the retail price`);
-    assert.match(JSON.stringify(redactFor(S, { ...u, wholesale: true, ...(u.role === 'staff' ? { adds: ['purchases', 'sales'] } : {}) })), /20124/, `${u.role} with the tick`);
+    if (u.role === 'staff') assert.ok(!/2012[34]/.test(JSON.stringify(redactFor(S, { ...u, wholesale: true, adds: ['purchases', 'sales'] }))), 'staff buy at the retail price and never sell');
+    else assert.match(JSON.stringify(redactFor(S, { ...u, wholesale: true })), /20124/, `${u.role} with the tick`);
   }
   assert.match(JSON.stringify(redactFor(S, { ...OWNER })), /20124/);
   assert.equal(S.priceList[0].wholesale, 20124, 'the book itself is not touched');
@@ -199,13 +200,18 @@ test('server: only the owner writes prices, nobody ticks his own wholesale switc
     };
     const saved = await saveLogin({ priceShown: 'both', adds: ['purchases', 'sales'] });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
-    assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, 20000);
+    assert.equal((await api.call('GET', '/records/priceList', undefined, st.token)).body.records[0].wholesale, undefined, 'staff never get the wholesale price');
     const rec = (price) => ({ id: `MRC-${price}`, date: S.purchases[0].date, contact: S.contacts[0].id, lines: [{ unit, price }], tax: 'bos', status: 'confirmed', exp: 0, comm: 0 });
     const send = (tok, r) => api.call('POST', '/sync', { v: 10, ops: [{ op: 'create', collection: 'sales', id: r.id, record: r }] }, tok);
-    const no = await send(st.token, rec(21000));
+    const no = await send(st.token, rec(22000));
     assert.equal(no.status, 403);
-    assert.match(no.body.error, /price of the list is ₹21,900 – ₹22,100/);
-    assert.equal((await send(st.token, rec(22000))).status, 200, 'between min and max');
+    assert.match(no.body.error, /cannot add sales/, 'staff make no sale, whatever is ticked');
+    await saveLogin({ role: 'ops', priceShown: 'retail', adds: ['purchases', 'sales'] });
+    const office = (await api.call('POST', '/auth/login', { login: 'asha', password: 'Staff#Pass1' })).body.token;
+    const low = await send(office, rec(21000));
+    assert.equal(low.status, 403);
+    assert.match(low.body.error, /price of the list is ₹21,900 – ₹22,100/);
+    assert.equal((await send(office, rec(22000))).status, 200, 'between min and max');
 
     // the Google Sheet, made, changed by the owner in Google, and read back
     assert.equal((await api.call('POST', '/prices/sheet', { do: 'create' }, ad.token)).status, 403);
@@ -219,13 +225,13 @@ test('server: only the owner writes prices, nobody ticks his own wholesale switc
     const line = [2, 3].find((n) => ws.getRow(n).getCell(1).value === price.sku);
     const col = (h) => ws.getRow(1).values.indexOf(h);
     ws.getRow(line).getCell(col('Retail max')).value = 23000;
-    ws.addRow(['APL-IPH-16-128', 'iPhone', 'Apple', 'iPhone 16', '128GB', 50000, 52000, 58000, 58000]);
+    ws.addRow(['APL-IPH16-128', 'iPhone', 'Apple', 'iPhone 16', '128GB', 50000, 52000, 58000, 58000]);
     file.content = Buffer.from(await wb.xlsx.writeBuffer());
     const sync = await api.call('POST', '/prices/sheet', { do: 'sync' }, h.token);
     assert.deepEqual([sync.body.done.fromSheet, sync.body.done.added, sync.body.conflicts.length], [2, 1, 0], JSON.stringify(sync.body));
     const now = (await api.call('GET', '/data', undefined, h.token)).body.state;
     assert.equal(now.priceList.find((r) => r.id === price.id).retail, 23000);
-    assert.ok(now.items.some((i) => i.sku === 'APL-IPH-16-128'));
+    assert.ok(now.items.some((i) => i.sku === 'APL-IPH16-128'));
     assert.equal((await api.call('POST', '/prices/sheet', { do: 'unlink' }, h.token)).body.link, '');
   } finally {
     await api.close();

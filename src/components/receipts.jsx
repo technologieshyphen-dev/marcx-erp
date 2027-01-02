@@ -324,7 +324,7 @@ export function DealerReceiptForm({ dealer, onClose, edit, first, bill, short })
         !nothing && ['Received by', o.mode],
         ['Date', fmtDate(o.date)],
         o.utr && ['UPI / bank number', o.utr],
-        ...splitRows(out),
+        ...splitRows(out, !!close && !admin),
         extra > 0 && ['Kept as his advance', inr(extra)],
         close && [admin ? `Discount on ${on}` : `Discount asked for on ${on}`, inr(close.amount), true],
         close && ['Reason', close.reason],

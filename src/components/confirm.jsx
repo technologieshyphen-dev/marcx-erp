@@ -29,6 +29,7 @@ function ConfirmDialog({ ask, done }) {
   const [error, setError] = useState('');
   const box = useRef(null);
   const cancel = useRef(null);
+  const going = useRef(false); // at once, also when two taps come before the window is drawn again
   useEffect(() => {
     const t = setTimeout(() => setAwake(true), wait);
     if (!word && !code) cancel.current?.focus();
@@ -55,7 +56,8 @@ function ConfirmDialog({ ask, done }) {
   }, [busy, done]);
   const ready = awake && !busy && (!word || typed.trim().toUpperCase() === word) && (!code || mail.code.length === 6);
   const go = async () => {
-    if (!ready) return;
+    if (!ready || going.current) return;
+    going.current = true;
     setError('');
     try {
       if (backup) {
@@ -64,10 +66,14 @@ function ConfirmDialog({ ask, done }) {
       }
       setBusy('Saving…');
       const ok = run ? await run({ challenge: mail.challenge, code: mail.code }) : true;
-      if (ok === false) return setBusy('');
+      if (ok === false) {
+        going.current = false;
+        return setBusy('');
+      }
       done(true);
     } catch (e) {
       if (/expired|Too many/i.test(e.message)) setMail({ challenge: '', code: '' });
+      going.current = false;
       setBusy('');
       setError(e.message);
     }

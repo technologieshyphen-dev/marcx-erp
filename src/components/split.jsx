@@ -9,8 +9,8 @@ export const lineName = (l) => (l.kind === 'bill' ? [l.name, l.what].filter(Bool
 const isOwn = (own, key) => own[key] !== undefined;
 const REASONS = ['Dealer paid less', 'Price agreed lower', 'Damage / transport cut'];
 const sum = (list, f) => list.reduce((a, x) => a + f(x), 0);
-/** The check window: what each item and old balance gets, with its due before and after. */
-export const splitRows = (out) => out.parts.filter((p) => p.amount > 0).map((p) => [`For ${lineName(p.line)}${p.line.kind === 'bill' && p.line.name !== p.line.bill ? ` · ${p.line.bill}` : ''}`, `${inr(p.amount)} · due ${inr(p.line.due)} → ${inr(p.after)}`]);
+/** The check window: what each item and old balance gets, with its due before and after. asked: the discount still waits for a yes, so the rest stays due. */
+export const splitRows = (out, asked = false) => out.parts.filter((p) => p.amount > 0).map((p) => [`For ${lineName(p.line)}${p.line.kind === 'bill' && p.line.name !== p.line.bill ? ` · ${p.line.bill}` : ''}`, `${inr(p.amount)} · due ${inr(p.line.due)} → ${inr(asked && out.discount ? Math.max(0, p.line.due - p.amount) : p.after)}`]);
 
 /** value: { how, one, first, off, own } · out: shareOut(...) · onChange(part of value) · lines: engine.payLines */
 export function SplitLines({ lines, value, out, amount, onChange }) {

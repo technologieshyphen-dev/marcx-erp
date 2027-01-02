@@ -1,4 +1,5 @@
 // The reports of one month (6th → 5th) or of any days: the same lists on the screen, in the Excel file and in the PDF.
+import { discountsGiven } from './actions.js';
 import { attendanceOf } from './attendance.js';
 import { CAPITAL_KINDS } from './capital.js';
 import { stateOn } from './asof.js';
@@ -23,6 +24,7 @@ export const REPORTS = {
   payroll: 'Payroll',
   receipts: 'Money from dealers',
   dealers: 'Dealers owe us',
+  discounts: 'Discounts given',
   payments: 'Money paid to sellers',
   sellers: 'We owe sellers',
   credit: 'Credit given and returned',
@@ -63,6 +65,7 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
         ['Sales, after returns and reductions', r2(pl.turnover)],
         ['Cost of the items sold', r2(-pl.costs)],
         ['Profit from sales', r2(pl.gross)],
+        ...(pl.discounts ? [['Discounts given (already taken off above)', r2(pl.discounts)]] : []),
         ['Delivery and commission written on the bills', r2(-pl.sexp)],
         ...Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => [`Expense: ${k}`, r2(-v)]),
         ['Salaries and advances paid', r2(-pl.sal)],
@@ -105,6 +108,10 @@ export function buildReports(S, when, only = Object.keys(REPORTS)) {
     purchases() {
       const rows = c.purchases().filter(inR).sort(byDate).map((p) => [c.billNo(p.id), p.date, c.C(p.contact).name, p.lines.map((u) => c.uname(c.U(u))).join(' | '), c.staffName(p.staff), r2(c.pbNet(p)), r2(c.pbPaid(p)), r2(c.pbDue(p))]);
       return { head: ['Bill', 'Date', 'Seller', 'Items', 'Bought by', 'Amount', 'Paid', 'Still to pay'], rows, right: [5, 6, 7], foot: [`${rows.length} bills`, '', '', '', '', r2(sum(rows, (r) => r[5])), r2(sum(rows, (r) => r[6])), r2(sum(rows, (r) => r[7]))] };
+    },
+    discounts() {
+      const rows = discountsGiven(S).filter(inR).sort(byDate).map((n) => [n.date, c.C(c.SL(n.invoice)?.contact).name, c.billNo(n.invoice), r2(n.amount), n.reason, n.by || c.enteredBy(n), n.id]);
+      return { head: ['Date', 'Dealer', 'Bill', 'Amount', 'Reason', 'Approved by', 'Number'], rows, right: [3], foot: ['Total', '', '', r2(sum(rows, (r) => r[3])), '', '', ''] };
     },
     stock() {
       const where = { in_stock: 'In stock', at_dealer: 'At dealer', damaged: 'Damaged' };

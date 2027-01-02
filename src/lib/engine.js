@@ -658,6 +658,8 @@ export function createEngine(e) {
       invested: A,
       withdrawn: j,
       credit: l,
+      /** Price reductions after the bill, without goods coming back: already taken off the sales above. */
+      discounts: y(o.filter((x) => x.kind === 'credit' && !x.units?.length), (x) => exGst(f(x.invoice), x.amount)),
       debit: d,
       gstBills: y(r.filter(de), O),
       normalBills: y(
@@ -683,8 +685,9 @@ export function createEngine(e) {
   let De = () => e.units.filter((e) => e.status === 'in_stock' || e.status === 'at_dealer');
   let Oe = () => e.units.filter((e) => e.status === 'incoming');
   let ke = (e) => {
+    // a login that sells sees items of others without their purchase bill
     let t = d(e.pb);
-    return daysBetween(t.receivedOn || t.date, NOW());
+    return t ? daysBetween(t.receivedOn || t.date, NOW()) : 0;
   };
   function Ae(t) {
     let n = l(t);
@@ -712,7 +715,7 @@ export function createEngine(e) {
         w(e.id).forEach((e) =>
           r.push({
             date: e.date,
-            type: e.kind === 'credit' ? (e.units?.length ? 'Sales return' : 'Credit note') : 'Debit note',
+            type: e.kind === 'credit' ? (e.units?.length ? 'Sales return' : e.discount ? 'Discount' : 'Credit note') : 'Debit note',
             ref: e.id,
             debit: e.kind === 'debit' ? e.amount : 0,
             credit: e.kind === 'credit' ? e.amount : 0,
@@ -800,7 +803,7 @@ export function createEngine(e) {
         .filter((e) => e.s);
       let l = y(c, (e) => e.profit);
       let p = c.length
-        ? y(c, (e) => daysBetween(d(e.u.pb).receivedOn || d(e.u.pb).date, e.s.date)) / c.length
+        ? y(c, (e) => (d(e.u.pb) ? daysBetween(d(e.u.pb).receivedOn || d(e.u.pb).date, e.s.date) : 0)) / c.length
         : 0;
       let m = c.length ? (y(c, (e) => e.profit) / (y(c, (e) => e.l.price) || 1)) * 100 : 0;
       let h = typeof t == 'string' ? _e(e, t) : null;
@@ -960,7 +963,7 @@ export function createEngine(e) {
     (e.jobs || [])
       .filter((j) => ['Pending', 'At shop'].includes(j.status) && daysBetween(j.date, NOW()) > 7)
       .forEach((j) =>
-        t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, NOW())} days · ${j.id}`, d: `${m(u(j.unit) || {})} · ${j.shop || j.status}`, go: '/stock?f=repair' })
+        t.push({ lvl: 'info', t: `Repair open ${daysBetween(j.date, NOW())} days · ${j.id}`, d: `${api.uname(api.U(j.unit))} · ${j.shop || j.status}`, go: '/stock?f=repair' })
       );
     if (money().below)
       t.push({

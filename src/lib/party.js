@@ -15,8 +15,9 @@ export function partyBook(c, S, id, from = '', to = '9999-12-31') {
   notes.forEach((n) =>
     rows.push({
       date: n.date,
-      type: n.units?.length ? 'Sales return' : n.kind === 'credit' ? 'Credit note' : 'Debit note',
+      type: n.units?.length ? 'Sales return' : n.discount ? 'Discount' : n.kind === 'credit' ? 'Credit note' : 'Debit note',
       ref: n.id,
+      what: n.reason,
       debit: n.kind === 'debit' ? n.amount : 0,
       credit: n.kind === 'credit' ? n.amount : 0,
     })

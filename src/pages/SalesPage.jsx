@@ -1,4 +1,5 @@
 import {
+  BadgePercentIcon,
   ChevronDownIcon,
   ArrowLeftRightIcon,
   BanIcon,
@@ -23,9 +24,10 @@ import { useNavigate } from 'react-router';
 import { AccountField, startVia } from '../components/money.jsx';
 import { FilesPanel } from '../components/documents.jsx';
 import { RemarkLine, RemarkSheet, RemarksField } from '../components/remarks.jsx';
+import { DealerReceiptForm } from '../components/receipts.jsx';
 import { useRemove } from '../components/remove.jsx';
 import { SerialTag } from '../components/unitExtras.jsx';
-import { ContactPicker, Panel, PaymentDialog, PaymentFields, StepRow } from '../components/shared.jsx';
+import { ContactPicker, Panel, PaymentFields, StepRow } from '../components/shared.jsx';
 import { ScanButton } from '../components/scan.jsx';
 import { PayStatus, SaleStatus, TAX_LABELS } from '../components/status.jsx';
 import {
@@ -67,7 +69,7 @@ import {
   createSalesReturn,
   createSale,
   deliverSale,
-  recordPayment,
+  noteWord,
   setLineHold,
   shipSale,
 } from '../lib/actions.js';
@@ -77,7 +79,7 @@ import { SkuLine } from '../components/skupicker.jsx';
 import { ReadWithAi } from '../components/ai.jsx';
 import { requestChange } from '../lib/approvals.js';
 import { SharePdfButton } from '../components/receipts.jsx';
-import { GSTIN_RE, TODAY, daysBetween, fmtDate, inr, stateFromGstin } from '../lib/format.js';
+import { GSTIN_RE, TODAY, fmtDate, inr, stateFromGstin } from '../lib/format.js';
 import { textMatch, useFilterParam, useOpenParams } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
 import { useStore } from '../store.jsx';
@@ -231,7 +233,7 @@ function SaleForm({ open, onClose, preset, onSaved }) {
       await act(
             (t) => (e = createSale(t, data, user.id)),
             { action: tax === 'bos' ? 'Created Normal bill' : 'Created GST bill', detail: `${g.length} item(s) · ${inr(total)}${low.length ? ` · below minimum price: ${floorReason}` : ''}` },
-            eway ? 'Saved. Make the e-way bill before the goods move.' : tax === 'bos' ? 'Normal bill saved and locked' : 'GST bill saved and locked', { ask: { title: `Save this ${tax === 'bos' ? 'normal bill' : 'GST bill'} for ${inr(total)}?`, lines: [['Buyer', l.buyer.name || ''], ...g.slice(0, 6).map((x) => [c.uname(c.U(x.unit)), inr(+x.price || 0)]), g.length > 6 && `and ${g.length - 6} more`, +l.recvNow > 0 && ['Received now', inr(+l.recvNow), true]], warn: low.length ? 'The price is below the minimum.' : '', text: 'A saved bill is locked. It is only cancelled with a reason, and keeps its number.', yes: 'Yes, save the bill' } }
+            eway ? 'Saved. Make the e-way bill before the goods move.' : tax === 'bos' ? 'Normal bill saved and locked' : 'GST bill saved and locked', { ask: { title: `Save this ${tax === 'bos' ? 'normal bill' : 'GST bill'} for ${inr(total)}?`, lines: [['Buyer', l.buyer.name || ''], ...g.slice(0, 6).map((x) => [c.uname(c.U(x.unit)), inr(+x.price || 0)]), g.length > 6 && `and ${g.length - 6} more`, ['Date', fmtDate(l.date)], +l.recvNow > 0 && ['Received now', `${inr(+l.recvNow)} · ${c.acctOf(l)}`, true], total - (+l.recvNow || 0) > 0.5 && ['Still to get', inr(total - (+l.recvNow || 0))]].filter(Boolean), amount: total, warn: low.length ? 'The price is below the minimum.' : '', text: 'A saved bill is locked. It is only cancelled with a reason, and keeps its number.' } }
           );
     if (ok) {
       onSaved?.(e);
@@ -281,8 +283,7 @@ function SaleForm({ open, onClose, preset, onSaved }) {
                         {listOf(e).retail > 0 && <b className="text-ok">{` · retail ${rangeText(listOf(e).retailMin, listOf(e).retail)}`}</b>}
                         {costs && minProfit > 0 && ` · min ${inr(floorOf(e))}`}
                         {' · '}
-                        {daysBetween(c.P(e.pb).receivedOn || c.P(e.pb).date, TODAY)}
-                        {' days '}
+                        {c.P(e.pb) ? `${c.unitAge(e)} days ` : ''}
                         {e.status === 'at_dealer' && <b className="text-warn">{`· at ${e.dealer ? c.C(e.dealer).name : 'a dealer'}`}</b>}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1">
@@ -650,7 +651,7 @@ function SaleDetail({ id, onClose, onProforma }) {
   let [retype, setRetype] = useState(false);
   let [sharing, setSharing] = useState(false);
   let o = useNavigate();
-  let [s, c] = useState(false);
+  let [s, c] = useState(false); // false | true: record a payment | 'short': close it with a discount
   let [d, f] = useState(null);
   let [p, m] = useState(null);
   let h = n.SL(id);
@@ -692,6 +693,12 @@ function SaleDetail({ id, onClose, onProforma }) {
       }
       footer={
         h.status !== 'cancelled' &&
+        !C &&
+        ownWorkOnly(user) && canAdd(user, 'sales') && h.enteredBy === user.id && y > 0.5 ? (
+          <Button variant="secondary" icon={BadgePercentIcon} onClick={() => c('short')}>
+            Discount / short paid
+          </Button>
+        ) : h.status !== 'cancelled' &&
         C && (
           <>
             <MoreActions>
@@ -699,6 +706,11 @@ function SaleDetail({ id, onClose, onProforma }) {
               Cancel
             </Button>
             <SharePdfButton kind="sale" id={h.id} phone={_.phone} text={T} />
+            {y > 0.5 && (
+              <Button variant="secondary" icon={BadgePercentIcon} onClick={() => c('short')}>
+                Discount / short paid
+              </Button>
+            )}
             {can(user, 'returns') && <>
             <Button
               variant="secondary"
@@ -773,7 +785,7 @@ function SaleDetail({ id, onClose, onProforma }) {
                       action: 'Marked delivered',
                       ref: h.id,
                     },
-                    'Marked delivered', { ask: { title: `Is ${c.billNo(h.id)} delivered?`, yes: 'Yes, delivered' } }
+                    'Marked delivered', { ask: { title: `Is ${n.billNo(h.id)} delivered?`, yes: 'Yes, delivered' } }
                   )
                 }
               >
@@ -976,11 +988,7 @@ function SaleDetail({ id, onClose, onProforma }) {
                   mobile: 'badge',
                   render: (e) => (
                     <Badge tone={e.kind === 'credit' ? 'neg' : 'ok'}>
-                      {e.kind === 'credit'
-                        ? e.units?.length
-                          ? 'Sales return'
-                          : 'Credit note'
-                        : 'Debit note'}
+                      {noteWord(e)}
                       {e.history?.length ? ' · edited' : ''}
                     </Badge>
                   ),
@@ -988,7 +996,12 @@ function SaleDetail({ id, onClose, onProforma }) {
                 {
                   key: 'r',
                   label: 'Reason',
-                  render: (e) => <span className="text-muted">{e.reason}</span>,
+                  render: (e) => (
+                    <span className="text-muted">
+                      {e.reason}
+                      {e.by ? ` · approved by ${e.by}` : ''}
+                    </span>
+                  ),
                 },
                 {
                   key: 'act',
@@ -1067,29 +1080,7 @@ function SaleDetail({ id, onClose, onProforma }) {
           />
         </div>
       </div>
-      <PaymentDialog
-        open={s}
-        onClose={() => c(false)}
-        title={`Money received for ${no}`}
-        from="in"
-        max={y}
-        onSave={async (e) =>
-          await act(
-            (t) =>
-              recordPayment(t, {
-                kind: 'in',
-                doc: h.id,
-                ...e,
-              }),
-            {
-              action: 'Payment received',
-              ref: h.id,
-              detail: inr(e.amount),
-            },
-            'Payment received · cash updated', { ask: { title: `Save ${inr(+e.amount || 0)} as received?`, lines: [['Bill', c.billNo(h.id)], ['Date', fmtDate(e.date)]], yes: 'Yes, the money is received' } }
-          ) && c(false)
-        }
-      />
+      {s && <DealerReceiptForm bill={h.id} short={s === 'short'} onClose={() => c(false)} />}
       {d && <NoteForm s={h} {...d} onClose={() => f(null)} />}
       <PromptDialog
         open={!!p}
@@ -1158,7 +1149,7 @@ function SaleDetail({ id, onClose, onProforma }) {
   );
 }
 function NoteForm({ s: e, kind, ret, note, onClose }) {
-  let { c: i, act } = useStore();
+  let { c: i, act, user } = useStore();
   let change = useChange();
   let [mode, setMode] = useState(ret ? 'return' : 'note');
   let [s, c] = useState({
@@ -1176,9 +1167,14 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
   let full = kind === 'credit' && +s.amount >= net - 0.5 && +s.amount > 0;
   let due = i.saleDue(e);
   let blockPending = kind === 'credit' && !note && due > 0.5 && !notPending;
+  let admin = isAdmin(user);
+  // A price reduction lowers the profit: only the owner and Admin give it, everyone else asks for it.
+  let asks = kind === 'credit' && !note && !admin;
+  let askLines = { title: `Save this ${l.toLowerCase()} for ${inr(+s.amount || 0)}?`, lines: [['Buyer', i.C(e.contact).name], ['Bill', i.billNo(e.id)], ['Amount', note && Math.abs(note.amount - s.amount) > 0.5 ? `${inr(note.amount)} → ${inr(+s.amount)}` : inr(+s.amount || 0), true], ['Date', fmtDate(s.date)], ['Reason', s.reason]] };
   let save = async () => {
+    if (asks) return await change('creditNote', { kind, invoice: e.id, ...s, units: [] }, { ref: i.billNo(e.id), summary: `${i.C(e.contact).name} · ${inr(+s.amount || 0)}` }) && onClose();
     if (note) {
-      return await change('editNote', { id: note.id, ...s }, { ref: note.id, summary: `${inr(note.amount)} → ${inr(+s.amount)}`, okMessage: `${l} updated` }) && onClose();
+      return await change('editNote', { id: note.id, ...s }, { ref: note.id, summary: `${inr(note.amount)} → ${inr(+s.amount)}`, okMessage: `${l} updated`, ask: { amount: +s.amount, ...askLines, title: `Change ${note.id}?` } }) && onClose();
     }
     return (
       await act(
@@ -1194,7 +1190,7 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
           ref: e.id,
           detail: s.reason,
         },
-        `${l} saved`, { ask: { title: `Save this ${l.toLowerCase()} for ${inr(+s.amount || 0)}?`, lines: [['Bill', c.billNo(e.id)], ['Reason', s.reason]], yes: 'Yes, save it' } }
+        `${l} saved`, { ask: { amount: +s.amount, ...askLines }  }
       ) && onClose()
     );
   };
@@ -1202,14 +1198,14 @@ function NoteForm({ s: e, kind, ret, note, onClose }) {
     <Sheet
       open
       onClose={onClose}
-      title={`${note ? `Edit ${note.id}` : l} · ${e.id}`}
+      title={`${note ? `Edit ${note.id}` : l} · ${i.billNo(e.id)}`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={save} disabled={blockPending || (full && !note && s.purpose !== 'price')}>
-            {note ? 'Save change' : `Save ${l.toLowerCase()}`}
+            {note ? 'Save change' : asks ? 'Ask for approval' : `Save ${l.toLowerCase()}`}
           </Button>
         </>
       }
@@ -1365,7 +1361,7 @@ export function SalesReturnForm({ s: e, onClose }) {
                     refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || canRefund },
                   }),
                 { action: 'Sales return', ref: e.id, detail: f.reason },
-                'Sales return saved · units back in stock', { ask: { title: `Take ${picked.length} item${picked.length === 1 ? '' : 's'} back from the buyer?`, lines: [['Bill', i.billNo(e.id)], ['Reason', f.reason], f.refundMode !== 'adjust' && ['Money given back', inr(+f.refund || canRefund)]], text: 'The items are in stock again.', yes: 'Yes, they are back' } }
+                'Sales return saved · units back in stock', { ask: { amount: value, title: `Take ${picked.length} item${picked.length === 1 ? '' : 's'} back from the buyer?`, lines: [['Buyer', i.C(e.contact).name], ['Bill', i.billNo(e.id)], ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money given back', `${inr(+f.refund || canRefund)} · ${i.acctOf(f)}`] : ['Money given back', canRefund > 0.5 ? `Not now, ${inr(canRefund)} is kept for him` : 'None, he owes less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items are in stock again.' } }
               ) && onClose()
             }
           >

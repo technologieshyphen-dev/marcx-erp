@@ -1,4 +1,5 @@
 // Pieces of the Profit page that other pages use too: which list stands behind each line, paying a profit share.
+import { discountsGiven } from '../lib/actions.js';
 import { useState } from 'react';
 import { CAPITAL_KINDS } from '../lib/capital.js';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
@@ -46,7 +47,8 @@ export function behindMonth(c, S, period, id) {
   const inM = (x) => c.pOf(x) === period;
   const sub = `${periodName(period)} · ${periodSpan(period, c.RULES)}`;
   if (id === 'gross')
-    return { title: 'Profit from sales', sub: `${sub}. Sale price − purchase price of each sold item.`, rows: c.profitRows(period).map((r, i) => ({ key: i, label: c.uname(r.u) || r.sale.id, sub: `${c.billNo(r.sale.id)} · ${fmtDate(r.date)} · sold ${inr(r.price)} − bought ${inr(r.cost)}${r.type === 'return' ? ' · came back' : r.type === 'note' ? ' · price changed' : ''}`, amount: r.profit, go: `/sales?open=${enc(r.sale.id)}` })), page: [`/staff-profit?m=${period}`, 'By staff'] };
+    return { title: 'Profit from sales', sub: `${sub}. Sale price − purchase price of each sold item.`, rows: c.profitRows(period).map((r, i) => ({ key: i, label: c.uname(r.u) || r.sale.id, sub: `${c.billNo(r.sale.id)} · ${fmtDate(r.date)} · sold ${inr(r.price)} − bought ${inr(r.cost)}${r.type === 'return' ? ' · came back' : r.type === 'note' ? (S.notes.find((n) => n.id === r.note)?.discount ? ' · discount' : ' · price changed') : ''}`, amount: r.profit, go: `/sales?open=${enc(r.sale.id)}` })), page: [`/staff-profit?m=${period}`, 'By staff'] };
+  if (id === 'discounts') return { title: 'Discounts given', sub: `${sub}. The dealer paid less, the item stayed sold. They are already taken off the profit from sales.`, rows: discountsGiven(S).filter(inM).map((n) => ({ key: n.id, label: `${c.C(c.SL(n.invoice)?.contact).name} · ${c.billNo(n.invoice)}`, sub: `${n.id} · ${fmtDate(n.date)} · ${n.reason}${n.by ? ` · approved by ${n.by}` : ''}`, amount: n.amount, go: `/sales?open=${enc(n.invoice)}` })), page: ['/reports?f=discounts', 'Report'] };
   if (id === 'sexp') return { title: 'Delivery and commission on the bills', sub, rows: c.sales().filter((s) => inM(s) && s.exp + s.comm > 0).map((s) => ({ key: s.id, label: c.billNo(s.id), sub: `${c.C(s.contact).name} · ${fmtDate(s.date)}`, amount: s.exp + s.comm, go: `/sales?open=${enc(s.id)}` })) };
   if (id === 'sal') {
     const pays = [
@@ -62,9 +64,9 @@ export function behindMonth(c, S, period, id) {
 
 /** "Mark paid": pays the profit of a partner or investor out of an account. Saves with `run(state, form)`. */
 export function PayProfitSheet({ name, what, open, run, onClose }) {
-  const { S, act, user } = useStore();
+  const { S, c, act, user } = useStore();
   const [f, setF] = useState({ amount: String(open), date: TODAY, remark: '', ...startVia(S, user, 'capital') });
-  const save = async () => await act((s) => run(s, f), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid. The e-mail with the entry number goes out if an address is entered', { ask: { title: `Pay ${what} to ${name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], text: 'It cannot be edited later, only taken back with a new entry.', yes: `Yes, pay ${inr(+f.amount || 0)}` } }) && onClose();
+  const save = async () => await act((s) => run(s, f), { action: 'Paid profit', ref: name, detail: `${what} · ${inr(+f.amount)}` }, 'Paid. The e-mail with the entry number goes out if an address is entered', { ask: { title: `Pay ${what} to ${name}?`, amount: +f.amount, lines: [['To', name], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It cannot be edited later, only taken back with a new entry.' } }) && onClose();
   return (
     <Sheet
       open

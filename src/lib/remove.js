@@ -138,23 +138,26 @@ const HOW = {
     pb.total -= +u.price || 0;
     return { ref: u.serial, party: byId(e.contacts, pb.contact)?.name || '', amount: +u.price || 0, links: [`taken off ${buyName(pb)}`, d.length && plural(d.length, 'file')].filter(Boolean), line: { pb: pb.id, unit: u.id, price: +u.price || 0 } };
   },
-  receipts(e, r, rows) {
+  receipts(e, r, rows, reason) {
     openMonth(e, r);
     const mine = e.pay.filter((p) => p.rcpt === r.id);
     if (mine.some((p) => String(p.doc).startsWith('ADVBACK:'))) no(`A part of ${r.id} was given back to the customer. Delete that refund first`);
     const docs = mine.map((p) => p.doc).filter(Boolean);
     const moved = e.pay.find((p) => p.type === 'realloc' && p.amount < 0 && docs.includes(p.doc) && p.status !== 'cancelled');
     if (moved) no(`A part of this money was moved to another bill (${moved.ref}) — correct the receipt instead`);
+    // a discount that was given with this money goes with it
+    const cuts = (e.notes || []).filter((n) => n.rcpt === r.id && n.status !== 'cancelled');
+    cuts.forEach((n) => voidNote(e, { id: n.id, reason: `${r.id} deleted: ${reason}` }));
     take(e, rows, 'receipts', (x) => x === r);
     take(e, rows, 'pay', (p) => mine.includes(p));
     const d = take(e, rows, 'docs', (x) => x.rcpt === r.id && x.status !== 'removed');
-    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [docs.length && `on ${[...new Set(docs)].map((x) => nameOf(e, x)).join(', ')}`, r.shot?.id && 'screenshot', d.length && plural(d.length, 'file')].filter(Boolean) };
+    return { ref: r.id, party: byId(e.contacts, r.contact)?.name || '', amount: r.amount, links: [docs.length && `on ${[...new Set(docs)].map((x) => nameOf(e, x)).join(', ')}`, r.shot?.id && 'screenshot', ...cuts.map((n) => `the discount ${n.id} of ${inr(n.amount)} goes with it`), d.length && plural(d.length, 'file')].filter(Boolean), ...(cuts.length ? { cuts: cuts.map((n) => n.id) } : {}) };
   },
-  pay(e, p, rows) {
+  pay(e, p, rows, reason) {
     if (p.type === 'realloc') no('This line only moves money between two bills — it goes away with them');
     if (p.rcpt) {
       const r = byId(e.receipts, p.rcpt);
-      if (r) return HOW.receipts(e, r, rows);
+      if (r) return HOW.receipts(e, r, rows, reason);
     }
     openMonth(e, p);
     take(e, rows, 'pay', (x) => x === p);
@@ -338,6 +341,7 @@ export function removeMany(e, { items, reason, approvedBy, askedBy }, user) {
       links: out.links,
       ...(out.line ? { line: out.line } : {}),
       ...(out.back ? { back: out.back } : {}),
+      ...(out.cuts ? { cuts: out.cuts } : {}),
       rows: out.rows,
     });
   }
@@ -409,6 +413,7 @@ export function restoreBin(e, id) {
     c.returns.splice(Math.min(b.back.at, c.returns.length), 0, b.back.line);
   }
   for (const { collection, record } of b.rows) (e[collection] ||= []).push(record);
+  for (const n of (e.notes || []).filter((x) => b.cuts?.includes(x.id) && x.status === 'cancelled')) Object.assign(n, { status: 'ok', cancelReason: '' });
   for (const { collection, record } of b.rows) if (collection === 'docs') markBill(e, record);
   const eng = createEngine(e);
   for (const { collection, record: r } of b.rows) {

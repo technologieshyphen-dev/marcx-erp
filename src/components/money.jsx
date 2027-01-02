@@ -44,12 +44,12 @@ export function startVia(S, user, use = 'out', mode = '') {
 }
 
 /** "How was it paid": every money form has it. onChange({ acct, mode }) */
-export function AccountField({ label = 'Paid by', acct, mode, onChange, use = 'out', className, hint }) {
+export function AccountField({ label = 'Paid by', acct, mode, onChange, use = 'out', className, hint, error }) {
   const { S, user } = useStore();
   const cur = allAccounts(S).find((a) => a.id === acct);
   const now = cur || mode ? howLabel(cur?.kind, mode) : '';
   return (
-    <Field label={label} required className={className} hint={hint}>
+    <Field label={label} required className={className} hint={hint} error={error}>
       <Segmented
         value={now}
         onChange={(how) => {
@@ -147,7 +147,7 @@ export function MoneyPoolCard() {
           <Input type="date" max={TODAY} value={f.date} disabled={!admin || final} onChange={(e) => setF({ ...f, date: e.target.value })} />
         </Field>
         {admin && !final && (
-          <Button className="sm:mt-[26px]" disabled={!changed || f.amount === ''} onClick={() => act((s) => setPoolOpening(s, f), { action: 'Changed the money of the first day', detail: `${o.entered ? `${inr(o.amount)} → ` : ''}${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Saved', { ask: { title: 'Change the money of the first day?', lines: [o.entered && ['Now', inr(o.amount)], ['Then', inr(+f.amount || 0), true], ['On', fmtDate(f.date)]], yes: 'Yes, change it' } })}>
+          <Button className="sm:mt-[26px]" disabled={!changed || f.amount === ''} onClick={() => act((s) => setPoolOpening(s, f), { action: 'Changed the money of the first day', detail: `${o.entered ? `${inr(o.amount)} → ` : ''}${inr(+f.amount || 0)} on ${fmtDate(f.date)}` }, 'Saved', { ask: { title: 'Change the money of the first day?', lines: [o.entered && ['Now', inr(o.amount)], ['Then', inr(+f.amount || 0), true], ['On', fmtDate(f.date)]].filter(Boolean), amount: +f.amount } })}>
             Save
           </Button>
         )}
@@ -213,7 +213,7 @@ export function TransferSheet({ onClose }) {
   const [f, setF] = useState({ way: 'in', amount: '', date: TODAY, ref: '', note: '' });
   const set = (x) => setF((o) => ({ ...o, ...x }));
   const words = f.way === 'in' ? 'Cash put into the bank' : 'Cash taken from the bank';
-  const save = async () => await act((s) => addTransfer(s, { ...f, from: f.way === 'in' ? cash.id : bank.id, to: f.way === 'in' ? bank.id : cash.id }, user), { action: 'Moved money', detail: `${words} · ${inr(+f.amount || 0)}` }, 'Noted. Money now stays the same', { ask: { title: `${words}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], yes: 'Yes, note it' }, undo: true }) && onClose();
+  const save = async () => await act((s) => addTransfer(s, { ...f, from: f.way === 'in' ? cash.id : bank.id, to: f.way === 'in' ? bank.id : cash.id }, user), { action: 'Moved money', detail: `${words} · ${inr(+f.amount || 0)}` }, 'Noted. Money now stays the same', { ask: { amount: +f.amount, title: `${words}?`, lines: [['From', f.way === 'in' ? 'Cash' : 'Bank'], ['To', f.way === 'in' ? 'Bank' : 'Cash'], ['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]] }, undo: true }) && onClose();
   return (
     <Sheet
       open

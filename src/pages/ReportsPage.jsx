@@ -15,7 +15,7 @@ import {
   Tabs,
   cx,
 } from '../components/ui.jsx';
-import { alive } from '../lib/actions.js';
+import { alive, discountsGiven } from '../lib/actions.js';
 import { TODAY, daysBetween, fmtDate, inr } from '../lib/format.js';
 import { useFilterParam } from '../lib/hooks.js';
 import { downloadExcel } from '../lib/xlsx.js';
@@ -590,6 +590,39 @@ function Ageing() {
     </>
   );
 }
+/** Bills that were closed with less: the dealer paid less and the item stayed sold. */
+function Discounts() {
+  const openRef = useOpenRef();
+  const { c, S } = useStore();
+  const rows = discountsGiven(S).map((n) => ({ ...n, sale: c.SL(n.invoice) }));
+  const total = rows.reduce((a, n) => a + n.amount, 0);
+  return (
+    <Card title="Discounts given" sub="The dealer paid less, or the price was lowered after the bill. The item stayed sold. Each one is already taken off the profit.">
+      <DataTable
+        exportName="discounts-given"
+        rows={rows}
+        onRow={(n) => openRef(n.invoice)}
+        empty="No discount was given"
+        columns={[
+          { key: 'd', label: 'Date', mobile: 'sub', render: (n) => fmtDate(n.date) },
+          { key: 'k', label: 'Dealer', mobile: 'title', render: (n) => <b>{c.C(n.sale?.contact).name}</b> },
+          { key: 'b', label: 'Bill', render: (n) => c.billNo(n.invoice) },
+          { key: 'a', label: 'Amount', num: true, mobile: 'amount', render: (n) => inr(n.amount) },
+          { key: 'r', label: 'Reason', render: (n) => n.reason },
+          { key: 'by', label: 'Approved by', render: (n) => n.by || c.enteredBy(n) },
+          { key: 'n', label: 'Number', render: (n) => n.id },
+        ]}
+        foot={rows.length ? ['Total', '', '', inr(total), '', '', ''] : undefined}
+        footMobile={
+          <div className="flex justify-between">
+            <span>Together</span>
+            <b className="num">{inr(total)}</b>
+          </div>
+        }
+      />
+    </Card>
+  );
+}
 export function ReportsPage() {
   let [e, t] = useFilterParam('report');
   let { user, S } = useStore();
@@ -616,6 +649,7 @@ export function ReportsPage() {
           ['year', 'Year'],
           ['gst', 'GST'],
           ['ageing', 'Dues & buyers'],
+          ['discounts', 'Discounts given'],
           ['stock', 'Old stock'],
           ['fast', 'Fast sellers'],
           ...(staffReport ? [['staff', 'Staff & teams']] : []),
@@ -629,6 +663,7 @@ export function ReportsPage() {
         {e === 'gst' && <ProfitTrend />}
         {e === 'year' && <YearlyPL />}
         {e === 'ageing' && <Ageing />}
+        {e === 'discounts' && <Discounts />}
         {e === 'stock' && <StockAgeingReport />}
         {e === 'fast' && <FastMovers />}
         {e === 'staff' && staffReport && <StaffReport />}

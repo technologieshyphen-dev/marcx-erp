@@ -37,7 +37,7 @@ export function PurchaseReturnForm({ pb: pbId, onClose }) {
               await act(
                 (s) => createPurchaseReturn(s, { pb: pb.id, units: f.units, reason: f.reason, date: f.date, refund: f.refundMode === 'adjust' ? { mode: 'adjust', amount: 0 } : { acct: f.acct, mode: f.mode, amount: +f.refund || over } }),
                 { action: 'Purchase return', ref: pb.id, detail: f.reason },
-                'Purchase return saved · units left stock', { ask: { title: `Return ${f.units.length} item${f.units.length === 1 ? '' : 's'} to the seller?`, lines: [['Bill', pb.id], ['Reason', f.reason], f.refundMode !== 'adjust' && ['Money back', inr(+f.refund || over)]], text: 'The items leave the stock.', yes: 'Yes, return them' } }
+                'Purchase return saved · units left stock', { ask: { title: `Return ${f.units.length} item${f.units.length === 1 ? '' : 's'} to the seller?`, amount: value, lines: [['Seller', c.C(pb.contact).name], ['Bill', c.billNo(pb.id)], ['Price of the items', inr(value), true], f.refundMode !== 'adjust' ? ['Money back from the seller', `${inr(+f.refund || over)} · ${c.acctOf(f)}`] : ['Money back', over > 0.5 ? `Not now, he still gives ${inr(over)}` : 'None, we owe him less'], ['Date', fmtDate(f.date)], ['Reason', f.reason]], text: 'The items leave the stock.' } }
               ) && onClose()
             }
           >

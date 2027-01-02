@@ -5,9 +5,10 @@ import { createPortal } from 'react-dom';
 import { isOwner } from '../lib/access.js';
 import { requestChange } from '../lib/approvals.js';
 import { inr } from '../lib/format.js';
-import { BIN_DAYS, CANCEL_ONLY, GST_NUMBERS, REMOVABLE, planRemoval } from '../lib/remove.js';
+import { BIN_DAYS, CANCEL_ONLY, GST_NUMBERS, REMOVABLE, planRemoval, removeMany } from '../lib/remove.js';
 import { api } from '../sync/client.js';
 import { useStore } from '../store.jsx';
+import { EffectBlock } from './effect.jsx';
 import { Button, Callout, Field, Input, Modal, Sheet, cx } from './ui.jsx';
 
 /** Asks for a 6-digit code by e-mail and gives { challenge, code } back when it is typed. */
@@ -65,7 +66,7 @@ const Part = ({ title, tone, list, children }) =>
 
 /** items: [{ collection, id }]. Only the owner deletes, with the code from the company mailbox; everyone else asks him. */
 export function RemoveDialog({ items, onClose, onDone }) {
-  const { S, act, user, toast, saveNow, syncNow } = useStore();
+  const { S, act, user, toast, saveNow, syncNow, preview } = useStore();
   const [sure, setSure] = useState(false);
   const [reason, setReason] = useState('');
   const [mail, setMail] = useState({ challenge: '', code: '' });
@@ -75,6 +76,8 @@ export function RemoveDialog({ items, onClose, onDone }) {
   const go = [...plan.del, ...plan.cancel];
   const chosen = go.map((r) => ({ collection: r.collection, id: r.id }));
   const word = !plan.del.length ? 'Cancel' : !plan.cancel.length ? 'Delete' : 'Delete / cancel';
+  // tried on a copy: what goes back when these are gone
+  const effect = useMemo(() => (go.length ? preview((s) => removeMany(s, { items: chosen, reason: 'Shown before it is deleted' }, user)) : undefined), [plan]); // eslint-disable-line react-hooks/exhaustive-deps
   const ready = go.length > 0 && reason.trim().length >= 4;
   const finish = () => (onDone?.(), onClose());
   const remove = async () => {
@@ -127,6 +130,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
         {plan.total > 0 && <p className="num font-display text-[28px] font-bold leading-none">{inr(plan.total)}</p>}
         <p className="mt-3 text-[14px]">{plan.del.length ? `This cannot be undone here. It can be brought back from the recycle bin for ${BIN_DAYS} days.` : 'It keeps its number and shows “Cancelled”.'}</p>
         {go.length === 1 && first.links.length > 0 && <p className="mt-2 text-[13px] text-muted">{first.links.join(' · ')}</p>}
+        <EffectBlock effect={effect} className="mt-3" />
         <p className="mt-2 text-[13px] text-muted">{owner ? 'Next: the reason, and the code from the company mailbox. A copy with all details goes into the Google Sheet “MARCX deleted records” first.' : 'Next: the reason. Then the owner decides. Nothing is deleted before that.'}</p>
       </Sheet>
     );
@@ -162,6 +166,7 @@ export function RemoveDialog({ items, onClose, onDone }) {
           <p className="mt-1 text-[12px] text-muted">{plan.cancel.some((x) => GST_NUMBERS.includes(x.collection)) ? 'GST rules do not allow an issued bill number to disappear.' : 'It stays in its list, marked “Cancelled”, and counts nowhere.'}</p>
         </Part>
         <Part title={`Not possible — these stay as they are (${plan.blocked.length})`} tone="text-neg" list={plan.blocked} />
+        <EffectBlock effect={effect} />
         {go.length > 0 && (
           <Field label="Reason" required hint="Kept in the audit log">
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Entered twice / test entry" />

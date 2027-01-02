@@ -637,10 +637,11 @@ export function StoreProvider({ children }) {
   }, [mode, user, strong, logout]);
 
   const actNow = useCallback(
-    (mutate, audit, okMessage, { undo: canUndo } = {}) => {
+    (mutate, audit, okMessage, { undo: canUndo, say } = {}) => {
       const before = stateRef.current;
       const error = update(mutate, audit);
       if (error) {
+        if (say) throw new Error(error); // the open window shows it, the form stays filled
         toast(error, 'neg');
         return false;
       }
@@ -672,21 +673,36 @@ export function StoreProvider({ children }) {
       try {
         mutate(trial);
       } catch (e) {
-        toast(e.message || 'Could not save', 'neg');
-        return Promise.resolve(false);
+        // said in a window that stays open: nobody may think that it was saved
+        return confirm({ title: 'Not saved yet', warn: e.message || 'Could not save', text: 'Nothing was saved. Go back, correct it and save again.', no: 'Back to the form', stop: true });
       }
       const me = now.users.find((u) => u.id === sessionId);
       let effect;
-      if (seesPast(me) && ask.effect !== false)
+      if (ask.effect !== false)
         try {
-          effect = effects(now, trial, engine);
+          effect = effects(now, trial, engine, { past: seesPast(me) });
         } catch {
           // the popup works without the figures
         }
       const a = typeof audit === 'function' ? audit() : audit;
-      return confirm({ title: `${a?.action || 'Save'}?`, lines: [a?.ref, a?.detail].filter(Boolean), ...ask, effect, run: () => actNow(mutate, audit, okMessage, more) });
+      return confirm({ title: `${a?.action || 'Save'}?`, lines: [a?.ref, a?.detail].filter(Boolean), ...ask, effect, run: () => actNow(mutate, audit, okMessage, { ...more, say: true }) });
     },
     [actNow, confirm, engine, sessionId, toast]
+  );
+
+  /** What `mutate` would change, tried on a copy: for windows whose save runs on the server. undefined when it cannot be said. */
+  const preview = useCallback(
+    (mutate) => {
+      const now = stateRef.current;
+      const trial = structuredClone(now);
+      try {
+        mutate(trial);
+        return effects(now, trial, engine, { past: seesPast(now.users.find((u) => u.id === sessionId)) });
+      } catch {
+        return undefined;
+      }
+    },
+    [engine, sessionId]
   );
 
   /** Replaces all data from a backup file (owner only). */
@@ -741,6 +757,7 @@ export function StoreProvider({ children }) {
     update,
     act,
     confirm,
+    preview,
     asking,
     answer,
     month,

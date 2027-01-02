@@ -207,8 +207,8 @@ function AdvanceSheet({ p, back, onClose }) {
   const save = async () => {
     const sum = num(f.amount);
     const ok = back
-      ? await act((s) => refundAdvance(s, { id: p.id, ...f }), { action: 'Advance given back', ref: p.id, detail: `${name} · ${inr(sum)}${f.reason ? ` · ${f.reason}` : ''}` }, 'Advance given back', { undo: false, ask: { title: `Give ${inr(sum)} back to ${name}?`, lines: [['Proforma', p.id], ['Paid by', c.acctOf(f)]], yes: `Yes, ${inr(sum)} is given back` } })
-      : await act((s) => receiveAdvance(s, { id: p.id, ...f }), { action: 'Advance received', ref: p.id, detail: `${name} · ${inr(sum)}` }, 'Advance saved. It comes off the bill by itself', { undo: false, ask: { title: `Save ${inr(sum)} from ${name}?`, lines: [['Proforma', p.id], ['Received by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It is real money: a receipt is made. It is taken off when the bill is made.', yes: 'Yes, the money is received' } });
+      ? await act((s) => refundAdvance(s, { id: p.id, ...f }), { action: 'Advance given back', ref: p.id, detail: `${name} · ${inr(sum)}${f.reason ? ` · ${f.reason}` : ''}` }, 'Advance given back', { undo: false, ask: { amount: sum, title: `Give ${inr(sum)} back to ${name}?`, lines: [['Customer', name], ['Proforma', p.id], ['Amount', inr(sum), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)], f.reason && ['Reason', f.reason]].filter(Boolean) } })
+      : await act((s) => receiveAdvance(s, { id: p.id, ...f }), { action: 'Advance received', ref: p.id, detail: `${name} · ${inr(sum)}` }, 'Advance saved. It comes off the bill by itself', { undo: false, ask: { amount: sum, title: `Save ${inr(sum)} from ${name}?`, lines: [['Customer', name], ['Proforma', p.id], ['Amount', inr(sum), true], ['Received by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'It is real money: a receipt is made. It is taken off when the bill is made.' } });
     if (ok) onClose();
   };
   return (
@@ -285,7 +285,7 @@ function ConvertModal({ p, onClose, onDone }) {
           title: `Make the invoice for ${inr(total)}?`,
           lines: [['Customer', c.C(p.contact).name], ...lines.slice(0, 8).map((l) => [`${c.uname(c.U(l.unit))} · ${c.U(l.unit)?.serial}`, inr(l.price)]), full && ['GST 18%', inr(gst)], adv > 0 && ['Advance received', `− ${inr(Math.min(adv, total))}`], ['Balance', inr(Math.max(0, total - adv)), true]],
           text: `The stock goes out and the bill gets its number. It is locked.${pieces(p) - lines.length > 0 ? ' The rest stays on the proforma.' : ''}`,
-          yes: 'Yes, make invoice',
+          amount: total,
         },
       }
     );

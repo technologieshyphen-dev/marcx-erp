@@ -375,7 +375,7 @@ const NO_DELETE = ['shares', 'investors', 'staff', 'priceList', 'attendance', 'm
 const GUARDED = ['purchases', 'sales', 'pay', 'receipts', 'expenses', 'income', 'credits', 'capital', 'advances', 'salPay', 'notes', 'purchaseReturns', 'transfers', 'contacts', 'investors', 'staff', 'items', 'users', 'docs', 'proformas', 'jobs'];
 const isGone = (r) => !!r?.deleted || ['cancelled', 'removed'].includes(r?.status);
 /** The entry is replaced by a corrected one in the same save, a posting is taken back with its month, a price offer is given up with its reason: that is not a delete. */
-const isCorrection = (c, was, rec) => !!((c === 'proformas' && !rec.deleted && rec.cancelReason) || rec.replacedBy || rec.movedTo || (c === 'pay' && /^(Receipt corrected|Return .* voided)/.test(rec.cancelReason || '')) || (c === 'capital' && (was.opening || ['profit_credit', 'loss_debit'].includes(was.kind))) || (c === 'credits' && was.opening));
+const isCorrection = (c, was, rec) => !!((c === 'proformas' && !rec.deleted && rec.cancelReason) || rec.replacedBy || rec.movedTo || (c === 'pay' && /^(Receipt corrected|Return .* voided)/.test(rec.cancelReason || '')) || (c === 'notes' && was.rcpt && /^Receipt corrected/.test(rec.cancelReason || '')) || (c === 'capital' && (was.opening || ['profit_credit', 'loss_debit'].includes(was.kind))) || (c === 'credits' && was.opening));
 
 /** Restores fields a trimmed copy did not carry, so a staff / billing save never wipes them. */
 export function mergeHidden(collection, existing, incoming, user) {
@@ -466,6 +466,8 @@ export function authorizeOp(user, op, existing, ctx = {}) {
   if (c === 'changes') return authorizeChange(user, op, existing, isLive(settings));
   if (isAdmin(user)) return;
   if (user.role === 'investor') throw httpError(403, 'Investor logins are read-only');
+  // a lower price after the bill takes off the profit: the owner or an Admin says yes to it
+  if (c === 'notes' && fresh && rec.kind === 'credit' && !rec.units?.length) throw httpError(403, 'Only the owner or an Admin gives a discount. Use “Ask for approval”');
 
   const allowed = WRITABLE[user.role];
   if (allowed && !allowed.includes(c)) throw httpError(403, `Your role cannot change ${c}`);

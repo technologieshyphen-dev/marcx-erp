@@ -77,7 +77,7 @@ function DeleteView({ r }) {
 }
 
 export function ApprovalsPage() {
-  const { S, c, user, act, toast, saveNow, syncNow, confirm } = useStore();
+  const { S, c, user, act, toast, saveNow, syncNow, confirm, preview } = useStore();
   const [busy, setBusy] = useState(false);
   const admin = isApprover(user);
   const [tab, setTab] = useFilterParam('pending');
@@ -117,6 +117,7 @@ export function ApprovalsPage() {
       word: list.length > 1 ? (approve ? 'APPROVE' : 'REJECT') : undefined,
       backup: approve && list.length > 1 ? 'Approve all requests' : undefined,
       yes: approve ? (one ? 'Yes, approve' : `Yes, approve ${list.length}`) : 'Yes, reject',
+      ...(approve ? { effect: preview((s) => list.forEach((r) => decideChange(s, { id: r.id, approve: true }, user))) } : {}),
       run: () => onServer(list, approve, comment),
     });
   };
@@ -125,7 +126,8 @@ export function ApprovalsPage() {
     return act(
       (s) => decideChange(s, { id: r.id, approve, comment }, user),
       { action: approve ? `Approved · ${r.label}` : `Rejected · ${r.label}`, ref: r.ref, detail: `${r.id} by ${r.byName}${comment ? ` · ${comment}` : ''}` },
-      approve ? 'Approved and applied' : 'Rejected'
+      approve ? 'Approved and applied' : 'Rejected',
+      { ask: { title: `${approve ? 'Confirm' : 'Discard'}: ${r.label}?`, lines: [r.ref && ['For', r.ref], r.summary && ['What', r.summary]].filter(Boolean), yes: approve ? 'Yes, save it' : 'Yes, discard it', ...(approve ? {} : { effect: false }) } }
     );
   };
   // In "Live" nobody approves his own change in the app: that is what the e-mail is for.

@@ -11,7 +11,7 @@ import { Badge, Button, Callout, Card, DataTable, Empty, Field, Input, Money, Pa
 import { can, canAdd, isAdmin, ownWorkOnly, seesCost, seesDues } from '../lib/access.js';
 import { EnteredBy, EntryDate } from '../components/entry.jsx';
 import { OldBalanceSheet, PendingLines } from '../components/dues.jsx';
-import { payOldBalance, restoreRecord } from '../lib/actions.js';
+import { noteWord, payOldBalance, restoreRecord } from '../lib/actions.js';
 import { AccountField, startVia } from '../components/money.jsx';
 import { TODAY, fmtDate, inr } from '../lib/format.js';
 import { downloadPdf } from '../sync/client.js';
@@ -38,7 +38,7 @@ function OldBalanceForm({ contact, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={async () => await act((s) => payOldBalance(s, { ...f, contact: contact.id }), { action: 'Payment of an old balance', ref: contact.name, detail: inr(+f.amount || 0) }, 'Payment saved', { ask: { title: `Pay ${contact.name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['For', 'Old balance'], ['Date', fmtDate(f.date)]], yes: `Yes, ${inr(+f.amount || 0)} is paid` } }) && onClose()}>Save</Button>
+          <Button onClick={async () => await act((s) => payOldBalance(s, { ...f, contact: contact.id }), { action: 'Payment of an old balance', ref: contact.name, detail: inr(+f.amount || 0) }, 'Payment saved', { ask: { title: `Pay ${contact.name}?`, amount: +f.amount, lines: [['Seller', contact.name], ['Amount', inr(+f.amount || 0), true], ['For', 'Old balance'], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]] } }) && onClose()}>Save</Button>
         </>
       }
     >
@@ -339,7 +339,7 @@ export function PartyPage() {
             onRow={(r) => openRef(r.id)}
             columns={[
               { key: 'id', label: 'Note', mobile: 'sub', render: (n) => <b>{n.id}</b> },
-              { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{n.kind === 'credit' ? 'Credit note' : 'Debit note'}</Badge> },
+              { key: 'k', label: 'Kind', mobile: 'badge', render: (n) => <Badge tone={n.kind === 'credit' ? 'neg' : 'ok'}>{noteWord(n)}</Badge> },
               { key: 'd', label: 'Date', render: (n) => fmtDate(n.date) },
               { key: 'i', label: 'For bill', mobile: 'title', render: (n) => c.billNo(n.invoice) },
               { key: 'r', label: 'Reason', render: (n) => <span className="text-muted">{n.reason}</span> },

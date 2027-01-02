@@ -95,11 +95,11 @@ function ExpenseForm({ onClose, edit }) {
             disabled={uploading || (drawing && !who)}
             onClick={async () => {
               if (drawing) {
-                await act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved', { ask: { title: `Drawing of ${c.person(who).name}?`, lines: [['Amount', inr(+r.amount || 0), true], ['Date', fmtDate(r.date)]], text: 'It goes off the partner’s own account. The profit does not change.', yes: 'Yes, save' } }) && onClose();
+                await act((e) => addCapitalEntry(e, { who, kind: 'drawings', date: r.date, amount: r.amount, acct: r.acct, mode: r.mode, remark: [r.desc, r.remarks].filter(Boolean).join(' · ') }), { action: 'Partner drawing', ref: c.person(who).name, detail: `${inr(+r.amount)} ${r.desc}` }, 'Drawing saved', { ask: { amount: +r.amount, title: `Drawing of ${c.person(who).name}?`, lines: [['Partner', c.person(who).name], ['Amount', inr(+r.amount || 0), true], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)], r.desc && ['For', r.desc]].filter(Boolean), text: 'It goes off the partner’s own account. The profit does not change.' } }) && onClose();
                 return;
               }
               if (edit) {
-                if (await change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated' })) onClose();
+                if (await change('editExpense', { id: edit.id, date: r.date, cat: r.cat, desc: r.desc, amount: r.amount, mode: r.mode, acct: r.acct, remarks: r.remarks, reason }, { ref: edit.desc, summary: `${inr(edit.amount)} → ${inr(+r.amount)}`, okMessage: 'Expense updated', ask: { amount: +r.amount, title: 'Change this expense?', lines: [[r.cat, Math.abs(edit.amount - r.amount) > 0.5 ? `${inr(edit.amount)} → ${inr(+r.amount)}` : inr(+r.amount), true], r.desc && ['For', r.desc], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)], ['Reason', reason]].filter(Boolean) } })) onClose();
                 return;
               }
               let pending = false;
@@ -116,7 +116,7 @@ function ExpenseForm({ onClose, edit }) {
                   action: 'Added expense',
                   detail: `${r.cat} ${inr(r.amount)}`,
                 },
-                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), { ask: { title: 'Save this expense?', lines: [[r.cat, inr(+r.amount || 0), true], r.desc && [r.desc], ['Date', fmtDate(r.date)]].filter(Boolean).map((l) => (l.length === 1 ? l[0] : l)), yes: `Yes, ${inr(+r.amount || 0)} is paid` } }
+                () => (pending ? 'Saved · waits for approval (above the limit)' : 'Expense saved'), { ask: { amount: +r.amount, title: 'Save this expense?', lines: [[r.cat, inr(+r.amount || 0), true], r.desc && ['For', r.desc], ['Paid by', c.acctOf(r)], ['Date', fmtDate(r.date)]].filter(Boolean), warn: limit > 0 && +r.amount > limit && !isApprover(user) ? 'Above the limit: it counts only after the owner or an Admin says yes.' : '' } }
               ) && onClose();
             }}
           >

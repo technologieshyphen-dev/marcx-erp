@@ -111,6 +111,7 @@ function ThisMonth() {
   const print = () =>
     printTable(`Profit of ${periodName(month)}`, `${periodSpan(month, c.RULES)} · ${m.closed ? 'closed' : 'open'}`, ['Line', 'Amount'], [
       ['Profit from sales', inr(m.gross)],
+      ...(pl.discounts ? [['Discounts given (already taken off above)', inr(pl.discounts)]] : []),
       ...(pl.sexp ? [['− Delivery and commission on the bills', inr(pl.sexp)]] : []),
       ...m.expensesByCat.map(([k, v]) => [`− ${k}`, inr(v)]),
       ...(pl.sal ? [['− Salaries and advances paid', inr(pl.sal)]] : []),
@@ -129,6 +130,7 @@ function ThisMonth() {
           <MoneyLines
             rows={[
               { label: 'Profit from sales', sub: `Sold ${inr(pl.turnover)} − bought ${inr(pl.costs)}`, amount: m.gross, onClick: see('gross'), strong: true, tone: m.gross < 0 ? 'neg' : '' },
+              pl.discounts > 0 && { label: 'Discounts given', sub: 'Dealers paid less. Already taken off above', amount: -pl.discounts, onClick: see('discounts'), indent: true },
               { label: 'Expenses', sub: 'Every cost of the month', amount: -m.expenses, onClick: see('all'), strong: true },
               pl.sexp > 0 && { label: 'Delivery and commission on the bills', amount: -pl.sexp, onClick: see('sexp'), indent: true },
               ...m.expensesByCat.map(([k, v]) => ({ key: k, label: k, amount: -v, onClick: see(`cat:${k}`), indent: true })),

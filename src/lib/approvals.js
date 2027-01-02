@@ -52,6 +52,10 @@ export const REQUESTS = {
   voidTransfer: { label: 'Cancel a move between cash and bank', deletes: true, run: (s, a) => A.voidTransfer(s, a), target: (a) => ['transfers', a.id] },
   voidJob: { label: 'Void repair job card', deletes: true, run: (s, a) => A.voidJob(s, a), target: (a) => ['jobs', a.id] },
   editReceipt: { label: 'Correct a receipt', run: (s, a) => A.editReceipt(s, a), target: (a) => ['receipts', a.id] },
+  giveDiscount: { label: 'Discount / short paid', run: (s, a) => A.giveDiscount(s, a), target: (a) => ['sales', a.invoice] },
+  // from staff who may not write down money of a dealer themselves: the payment and the discount together
+  paidLess: { label: 'Dealer paid less, close the bill', run: (s, a) => A.recordDealerReceipt(s, { ...a.receipt, close: { ...a.close, by: a.approvedBy || '' } }), target: (a) => ['sales', a.close?.invoice] },
+  creditNote: { label: 'Credit note, price reduced', run: (s, a) => { const id = A.createNote(s, a); byId(s.notes, id).by = a.approvedBy || ''; return id; }, target: (a) => ['sales', a.invoice] },
   convertNote: { label: 'Credit note → sales return', run: (s, a) => A.convertNoteToReturn(s, a), target: (a) => ['notes', a.id] },
   expenseToDrawing: { label: 'Expense → partner drawing', owner: true, run: (s, a) => A.expenseToDrawing(s, a), target: (a) => ['expenses', a.id] },
   setFund: { label: 'Paid from investor money', owner: true, run: (s, a) => A.setFund(s, a), target: (a) => ['purchases', a.id] },

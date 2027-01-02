@@ -172,7 +172,7 @@ export function CapitalEntryForm({ who: whoIn = '', kind = 'introduced', onClose
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!f.who || !(+f.amount > 0)} onClick={async () => await act((s) => addCapitalEntry(s, f), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved', { ask: { title: `${CAPITAL_KINDS[f.kind].label}: ${p.name}?`, lines: [['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], yes: 'Yes, save' } }) && onClose()}>
+          <Button disabled={!f.who || !(+f.amount > 0)} onClick={async () => await act((s) => addCapitalEntry(s, f), { action: CAPITAL_KINDS[f.kind].label, ref: p.name, detail: inr(+f.amount) }, 'Saved', { ask: { title: `${CAPITAL_KINDS[f.kind].label}: ${p.name}?`, amount: +f.amount, lines: [['Who', p.name], ['Amount', inr(+f.amount || 0), true], [CAPITAL_KINDS[f.kind].cash === 'in' ? 'Received by' : 'Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)], f.remark && ['Remark', f.remark]].filter(Boolean) } }) && onClose()}>
             Save
           </Button>
         </>
@@ -216,7 +216,7 @@ export function MoveCapitalForm({ from = '', onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={!f.from || !f.to || !(+f.amount > 0)} onClick={async () => await act((s) => moveCapital(s, f), { action: 'Moved between capital accounts', ref: `${c.person(f.from).name} → ${c.person(f.to).name}`, detail: inr(+f.amount) }, 'Moved. The cash stays as it is', { ask: { title: 'Move between these accounts?', lines: [['From', c.person(f.from).name], ['To', c.person(f.to).name], ['Amount', inr(+f.amount || 0), true]], yes: 'Yes, move it' } }) && onClose()}>
+          <Button disabled={!f.from || !f.to || !(+f.amount > 0)} onClick={async () => await act((s) => moveCapital(s, f), { action: 'Moved between capital accounts', ref: `${c.person(f.from).name} → ${c.person(f.to).name}`, detail: inr(+f.amount) }, 'Moved. The cash stays as it is', { ask: { title: 'Move between these accounts?', lines: [['From', c.person(f.from).name], ['To', c.person(f.to).name], ['Amount', inr(+f.amount || 0), true], ['Date', fmtDate(f.date)]], amount: +f.amount } }) && onClose()}>
             Move
           </Button>
         </>

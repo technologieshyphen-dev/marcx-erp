@@ -1,5 +1,5 @@
 // "Export all": one Excel workbook with a sheet per module, for a chosen period and filters.
-import { docName } from './actions.js';
+import { docName, noteWord } from './actions.js';
 import { CAPITAL_KINDS } from './capital.js';
 import { teamsOf } from './access.js';
 
@@ -82,7 +82,7 @@ export function buildSheets(c, S, f) {
       name: 'Credit & debit notes',
       rows: [
         ['Note', 'Date', 'Kind', 'Invoice', 'Party', 'Amount', 'GST effect', 'Reason', 'Status'],
-        ...notes.map((n) => [n.id, n.date, n.units?.length ? 'Sales return' : n.kind === 'credit' ? 'Credit note' : 'Debit note', n.invoice, party(c.SL(n.invoice)?.contact).name, n.kind === 'credit' ? -n.amount : n.amount, r2(c.noteGst(n).tax), n.reason, n.status === 'cancelled' ? 'Void' : 'OK']),
+        ...notes.map((n) => [n.id, n.date, noteWord(n), n.invoice, party(c.SL(n.invoice)?.contact).name, n.kind === 'credit' ? -n.amount : n.amount, r2(c.noteGst(n).tax), n.reason, n.status === 'cancelled' ? 'Void' : 'OK']),
       ],
     },
     {

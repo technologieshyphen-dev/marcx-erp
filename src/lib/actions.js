@@ -676,6 +676,29 @@ export function createNote(e, t) {
   });
   return o;
 }
+const later = (a, b) => (b && b > a ? b : a);
+/**
+ * The dealer pays less and the bill is closed with it: a credit note for the rest. The item stays sold and no money moves;
+ * the profit of the bill and its GST are worked out again. `rcpt`: the receipt it was given with, `by`: who allowed it.
+ */
+export function giveDiscount(e, { invoice, amount, reason, date, rcpt = '', by = '', approvedBy = '' }) {
+  let s = byId(e.sales, invoice);
+  assert(s && s.status !== 'cancelled', 'Bill not found');
+  assert(!rcpt || e.receipts?.some((r) => r.id === rcpt && r.status !== 'cancelled'), `${rcpt}, the payment it was given with, is not in the book any more`);
+  let eng = createEngine(e);
+  let cut = r2(+amount);
+  assert(cut > 0, 'Nothing is left to give as a discount');
+  assert(String(reason || '').trim().length >= 4, 'Write why the bill is closed with less');
+  assert(cut <= eng.saleDue(s) + 0.5, `Only ${inr(eng.saleDue(s))} is still due on ${eng.billNo(s.id)}`);
+  assert(eng.saleNet(s) - cut > 0.5, 'The whole bill cannot be a discount. Did the item come back? Then make a sales return');
+  let id = createNote(e, { kind: 'credit', invoice: s.id, amount: cut, reason, date: later(date || TODAY, s.date), purpose: 'price' });
+  Object.assign(byId(e.notes, id), { discount: true, by: approvedBy || by, ...(rcpt ? { rcpt } : {}) });
+  return id;
+}
+/** What a note is called in lists. On the printed paper a discount is a credit note. */
+export const noteWord = (n) => (n.units?.length ? 'Sales return' : n.kind !== 'credit' ? 'Debit note' : n.discount ? 'Discount' : 'Credit note');
+/** Every price reduction without goods coming back, the newest first. → report "Discounts given" */
+export const discountsGiven = (e) => (e.notes || []).filter((n) => n.kind === 'credit' && !n.units?.length && n.status !== 'cancelled').sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 export function setLineHold(e, t, n, r, i = '') {
   let a = byId(e.sales, t)?.lines.find((e) => e.unit === n);
   assert(a, 'Line not found');
@@ -700,7 +723,8 @@ const RECEIPT_FIELDS = (t) => ({
   time: t.time || '',
   ...(t.paidOn ? { paidOn: t.paidOn } : {}),
   note: String(t.note || '').trim(),
-  ...remarkOf(t),
+  // the remark of a payment is for us; it is printed only when it is ticked
+  ...remarkOf({ ...t, remarkPrint: t.remarkPrint === true }),
   ...(t.shot?.id ? { shot: { id: t.shot.id, name: t.shot.name || '', mime: t.shot.mime || '' } } : {}),
 });
 /** Splits a receipt over what is due: oldest first, chosen invoices, or chosen units (serials). */
@@ -789,6 +813,7 @@ export function recordDealerReceipt(e, t) {
   let id = nextDocNo(e, 'PR', date);
   postReceipt(e, id, { ...t, amount, date }, payers);
   (e.receipts ||= []).push({ id, date, contact: t.contact, amount, mode: t.mode, acct: t.acct, alloc: t.alloc || 'fifo', payers, ...RECEIPT_FIELDS(t), status: 'ok' });
+  if (t.close) giveDiscount(e, { ...t.close, date, rcpt: id });
   return id;
 }
 
@@ -812,6 +837,12 @@ export function editReceipt(e, t) {
   let alloc = t.alloc || r.alloc || 'fifo';
   if (alloc === 'units' && !units.length) alloc = 'fifo';
   if (alloc === 'manual' && !t.manual) alloc = 'fifo';
+  // The discount that was given with it: kept when it is still the same, else taken back and given again.
+  let cut = (e.notes || []).find((n) => n.rcpt === r.id && n.status !== 'cancelled');
+  let sameCut = cut && t.close && t.close.invoice === cut.invoice && Math.abs(+t.close.amount - cut.amount) < 0.01;
+  let newCut = t.close && !sameCut;
+  if (cut && 'close' in t && !sameCut) Object.assign(cut, { status: 'cancelled', cancelReason: `Receipt corrected: ${String(t.reason).trim()}` });
+  if (sameCut) Object.assign(cut, { reason: String(t.close.reason || cut.reason).trim(), date: later(date, byId(e.sales, cut.invoice)?.date) });
   let next = { ...r, ...t, id: r.id, amount, date, units, ...via, contact: t.contact || r.contact, alloc, utr: t.utr ?? r.utr ?? '' };
   if (money) {
     live.forEach((p) => Object.assign(p, { status: 'cancelled', cancelReason: `Receipt corrected: ${String(t.reason).trim()}` }));
@@ -820,6 +851,7 @@ export function editReceipt(e, t) {
     live.forEach((p) => Object.assign(p, { date, mode: next.mode, acct: next.acct, ref: next.utr || p.ref, ...(next.utr ? { utr: next.utr } : {}) }));
   }
   Object.assign(r, { date, amount, mode: next.mode, acct: next.acct, contact: next.contact, alloc: next.alloc, utr: next.utr, payer: t.payer ?? r.payer ?? '', app: t.app ?? r.app ?? '', note: t.note ?? r.note ?? '', ...remarkOf(t) });
+  if (newCut) giveDiscount(e, { ...t.close, date, rcpt: r.id, approvedBy: t.approvedBy });
   return r.id;
 }
 

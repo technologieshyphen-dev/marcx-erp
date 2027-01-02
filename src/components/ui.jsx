@@ -768,7 +768,9 @@ export function Field({ label, mark, hint, error, children, className, required 
       )}
       {isValidElement(children) && !children.props.id ? cloneElement(children, { id: o }) : children}
       {error ? (
-        <p className="text-[12px] font-semibold text-neg">{error}</p>
+        <p data-err role="alert" className="text-[12.5px] font-semibold text-neg">
+          {error}
+        </p>
       ) : hint ? (
         <p className="text-[11.5px] text-muted">{hint}</p>
       ) : null}

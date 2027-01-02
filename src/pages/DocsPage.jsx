@@ -744,7 +744,7 @@ function listDocuments(e, t) {
       date: t.date,
       cancelled: t.status === 'cancelled',
       type: t.units?.length ? 'Sales return' : t.kind === 'credit' ? 'Credit note' : 'Debit note',
-      sub: `${t.units?.length ? 'Goods came back, ' : ''}bill ${e.billNo(t.invoice)}`,
+      sub: `${t.units?.length ? 'Goods came back, ' : t.discount ? 'Discount, ' : ''}bill ${e.billNo(t.invoice)}`,
       party: e.C(e.SL(t.invoice)?.contact),
       amt: t.amount,
     })

@@ -430,7 +430,7 @@ function PurchaseForm({ open, onClose, onSaved }) {
         }
       },
       { action: 'Created purchase bill', detail: `${c.lines.length} item(s) · ${inr(f)}` },
-      'Purchase bill saved', { ask: { title: `Save this bill for ${inr(f)}?`, lines: [['Seller', c.seller.name || known?.name || ''], ...c.lines.slice(0, 6).map((l) => [[l.brand, l.model].filter(Boolean).join(' ') || l.sku || 'Item', inr(+l.price || 0)]), c.lines.length > 6 && `and ${c.lines.length - 6} more`, ['Paid now', inr(+c.payNow || 0), true]], yes: 'Yes, save the bill' } }
+      'Purchase bill saved', { ask: { title: `Save this bill for ${inr(f)}?`, lines: [['Seller', c.seller.name || known?.name || ''], ...c.lines.slice(0, 6).map((l) => [[l.brand, l.model].filter(Boolean).join(' ') || l.sku || 'Item', inr(+l.price || 0)]), c.lines.length > 6 && `and ${c.lines.length - 6} more`, ['Date', fmtDate(c.date)], ['Paid now', +c.payNow > 0 ? `${inr(+c.payNow)} · ${i.acctOf(c)}` : inr(0), true], f - (+c.payNow || 0) > 0.5 && ['Still to pay', inr(f - (+c.payNow || 0))]].filter(Boolean), amount: f } }
     );
     if (!ok) return;
     if (files.length) {
@@ -1018,7 +1018,7 @@ function PurchaseDetail({ id, onClose }) {
               ref: d.id,
               detail: inr(e.amount),
             },
-            'Payment saved', { ask: { title: `Pay ${inr(+e.amount || 0)}?`, lines: [['Bill', d.id], ['Date', fmtDate(e.date)]], yes: `Yes, ${inr(+e.amount || 0)} is paid` } }
+            'Payment saved', { ask: { amount: +e.amount, title: `Pay ${inr(+e.amount || 0)} to ${m.name}?`, lines: [['Seller', m.name], ['Bill', buyName(d)], ['Amount', inr(+e.amount || 0), true], ['Paid by', n.acctOf(e)], ['Date', fmtDate(e.date)], e.ref && ['Reference', e.ref]].filter(Boolean) } }
           ) && c(false)
         }
       />
@@ -1083,7 +1083,7 @@ function EditPurchase({ pb, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={async () => await change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated' }) && onClose()}>Save change</Button>
+          <Button onClick={async () => await change('editPurchase', { id: pb.id, ...f }, { ref: pb.id, summary: total !== pb.total ? `${inr(pb.total)} → ${inr(total)}` : 'Details corrected', okMessage: 'Bill updated', ask: { amount: total, lines: [['Bill', buyName(pb)], ['Bill total', Math.abs(total - pb.total) > 0.5 ? `${inr(pb.total)} → ${inr(total)}` : inr(total), true], f.reason && ['Reason', f.reason]].filter(Boolean) } }) && onClose()}>Save change</Button>
         </>
       }
     >

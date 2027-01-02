@@ -13,22 +13,23 @@ import { api } from '../sync/client.js';
  * A popup says what will happen first. Returns a promise: true when it was applied or sent.
  */
 export function useChange() {
-  const { act, user, S, confirm, mode, saveNow, syncNow, toast } = useStore();
+  const { act, user, S, confirm, preview, mode, saveNow, syncNow, toast } = useStore();
   const live = isLive(S.settings);
   return useCallback(
     (action, args, { ref, summary, okMessage, ask } = {}) => {
       const spec = REQUESTS[action];
       const lines = [ref && ['For', ref], summary && [summary], args.reason && ['Reason', args.reason]].filter(Boolean).map((l) => (l.length === 1 ? l[0] : l));
       if (isApprover(user) && !live && !isDelete(action) && mayDecide(user, { action })) {
-        return act((s) => spec.run(s, { ...args, approvedBy: user.name }), { action: spec.label, ref, detail: args.reason || summary || '' }, okMessage || 'Saved', { ask: { title: `${spec.label}?`, lines, yes: 'Yes, change it', ...ask } });
+        return act((s) => spec.run(s, { ...args, approvedBy: user.name }), { action: spec.label, ref, detail: args.reason || summary || '' }, okMessage || 'Saved', { ask: { title: `${spec.label}?`, lines, yes: ask?.amount > 0 ? undefined : 'Yes, change it', ...ask } });
       }
       if (ownWorkOnly(user) && !live && mode === 'server' && ['editPurchase', 'addSerial'].includes(action)) {
         return confirm({
           title: `${spec.label}?`,
           lines,
           text: 'The old values stay in the history.',
-          money: false,
-          yes: 'Yes, change it',
+          effect: preview((s) => spec.run(s, { ...args })),
+          yes: ask?.amount > 0 ? undefined : 'Yes, change it',
+          ...ask,
           run: async () => {
             await saveNow();
             await api.ownChange({ action, args });
@@ -44,6 +45,6 @@ export function useChange() {
         { undo: false, ask: { title: `Ask for: ${spec.label}?`, lines, text: 'Nothing changes before it is approved.', yes: 'Yes, send the request', effect: false } }
       );
     },
-    [act, user, live, confirm, mode, saveNow, syncNow, toast]
+    [act, user, live, confirm, preview, mode, saveNow, syncNow, toast]
   );
 }

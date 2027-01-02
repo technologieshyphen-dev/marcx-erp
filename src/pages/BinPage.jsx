@@ -4,13 +4,13 @@ import { Badge, Button, Callout, Card, DataTable, Empty, PageHeader, SearchInput
 import { restoreRecord } from '../lib/actions.js';
 import { daysBetween, fmtDateTime, inr, TODAY } from '../lib/format.js';
 import { textMatch } from '../lib/hooks.js';
-import { BIN_DAYS, REMOVABLE } from '../lib/remove.js';
+import { BIN_DAYS, REMOVABLE, restoreBin } from '../lib/remove.js';
 import { useStore } from '../store.jsx';
 import { api } from '../sync/client.js';
 
 /** Deleted records wait here for 30 days. Admins see them; only the owner deletes. The Google Sheet keeps every one for ever. */
 export function BinPage() {
-  const { S, act, user, toast, saveNow, syncNow, confirm } = useStore();
+  const { S, act, user, toast, saveNow, syncNow, confirm, preview } = useStore();
   const [sheet, setSheet] = useState(null);
   useEffect(() => {
     if (user.role === 'owner') api.deletedSheet().then(setSheet, () => null);
@@ -29,7 +29,7 @@ export function BinPage() {
       title: `Bring ${b.ref} back?`,
       lines: [[b.kind, b.party || b.ref], b.amount > 0 && ['Amount', inr(b.amount), true], ['Deleted by', b.byName || ''], b.reason && ['Reason then', b.reason]],
       text: 'It counts again, with everything that belonged to it. Money, stock and profit change back.',
-      money: true,
+      effect: preview((s) => restoreBin(s, b.id)),
       yes: 'Yes, bring it back',
       run: async () => {
         await saveNow();

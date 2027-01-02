@@ -210,7 +210,7 @@ function AdvanceForm({ onClose, staff }) {
                   action: 'Gave salary advance',
                   detail: `${c.staffName(i.staff)} ${inr(i.amount)}${i.periodOverride ? ` → ${i.periodOverride}` : ''}`,
                 },
-                'Advance saved', { ask: { title: `Give ${c.staffName(i.staff)} an advance?`, lines: [['Amount', inr(+i.amount || 0), true], ['Date', fmtDate(i.date)]], text: 'It is taken off the next salary. The profit goes down today.', yes: `Yes, ${inr(+i.amount || 0)} is given` } }
+                'Advance saved', { ask: { title: `Give ${c.staffName(i.staff)} an advance?`, amount: +i.amount, lines: [['Staff', c.staffName(i.staff)], ['Amount', inr(+i.amount || 0), true], ['Paid by', c.acctOf(i)], ['Date', fmtDate(i.date)]], text: 'It is taken off the next salary. The profit goes down today.' } }
               ) && onClose()
             }
           >
@@ -313,7 +313,7 @@ function SalaryPaidSheet({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => salaryPaid(s, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Salary paid', ref: line.st.name, detail: `${line.p} · ${inr(line.earned)} · paid now ${inr(rest)}` }, `Salary of ${line.st.name} closed for ${periodName(line.p)}`, { ask: { title: rest > 0.5 ? `Pay the salary of ${line.st.name}?` : `Close the month of ${line.st.name}?`, lines: [['Month', periodName(line.p)], ['To pay now', inr(rest), true], rest > 0.5 && ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], text: 'After this the month is locked for this person. It cannot be paid twice.', backup: `Salary of ${line.st.name}`, yes: rest > 0.5 ? `Yes, ${inr(rest)} is paid` : 'Yes, close it' } }) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => salaryPaid(s, { staff: line.st.id, period: line.p, ...f }, user), { action: 'Salary paid', ref: line.st.name, detail: `${line.p} · ${inr(line.earned)} · paid now ${inr(rest)}` }, `Salary of ${line.st.name} closed for ${periodName(line.p)}`, { ask: { title: rest > 0.5 ? `Pay the salary of ${line.st.name}?` : `Close the month of ${line.st.name}?`, amount: rest, lines: [['Staff', line.st.name], ['Month', periodName(line.p)], ['To pay now', inr(rest), true], rest > 0.5 && ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]].filter(Boolean), text: 'After this the month is locked for this person. It cannot be paid twice.', backup: `Salary of ${line.st.name}`, ...(rest > 0.5 ? {} : { yes: 'Yes, close it' }) } }) && onClose()}>
             {rest > 0.5 ? `Pay ${inr(rest)}` : 'Close the month'}
           </Button>
         </>
@@ -366,7 +366,7 @@ function PaySalaryDialog({ line, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.acctOf(f)}` }, 'Salary paid', { ask: { title: `Pay the salary of ${line.st.name}?`, lines: [['Month', periodName(line.p)], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], backup: `Salary of ${line.st.name}`, yes: `Yes, ${inr(+f.amount || 0)} is paid` }, undo: true }) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} onClick={async () => await act((s) => paySalary(s, { staff: line.st.id, period: line.p, ...f }), { action: 'Paid salary', ref: line.st.name, detail: `${line.p} · ${inr(+f.amount)} · ${c.acctOf(f)}` }, 'Salary paid', { ask: { title: `Pay the salary of ${line.st.name}?`, amount: +f.amount, lines: [['Staff', line.st.name], ['Month', periodName(line.p)], ['Amount', inr(+f.amount || 0), true], ['Paid by', c.acctOf(f)], ['Date', fmtDate(f.date)]], backup: `Salary of ${line.st.name}` }, undo: true }) && onClose()}>
             Pay {inr(+f.amount || 0)}
           </Button>
         </>
@@ -409,7 +409,7 @@ function PayAllSheet({ lines, period, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={async () => await act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.acctOf(f)}` }, `${list.length} salaries paid`, { ask: { title: `Pay ${list.length} ${list.length === 1 ? 'salary' : 'salaries'}?`, lines: [...list.map((l) => [l.st.name, inr(l.balance)]), ['Together', inr(total), true], ['Paid by', c.acctOf(f)]], text: 'After this the month is locked. It cannot be paid twice.', word: 'PAID', backup: 'Salary paid for all', yes: `Yes, ${inr(total)} is paid` } }) && onClose()}>
+          <Button variant="ok" icon={BadgeIndianRupeeIcon} disabled={!list.length} onClick={async () => await act((s) => payAllSalaries(s, { period, staff: list.map((l) => l.st.id), ...f }, user), { action: 'Paid all salaries', ref: period, detail: `${list.length} staff · ${inr(total)} · ${c.acctOf(f)}` }, `${list.length} salaries paid`, { ask: { title: `Pay ${list.length} ${list.length === 1 ? 'salary' : 'salaries'}?`, lines: [...list.map((l) => [l.st.name, inr(l.balance)]), ['Together', inr(total), true], ['Paid by', c.acctOf(f)], f.date && ['Date', fmtDate(f.date)]].filter(Boolean), amount: total, text: 'After this the month is locked. It cannot be paid twice.', word: 'PAID', backup: 'Salary paid for all' } }) && onClose()}>
             Pay {inr(total)}
           </Button>
         </>
@@ -785,7 +785,7 @@ function ExcelSalaries({ period: first, onClose }) {
     }
   };
   const save = async () =>
-    await act((s) => importSalaries(s, { period, rows: raw, advances }, user), { action: 'Added salaries from Excel', ref: period, detail: `${rows.length} staff · net ${inr(sum('net'))} · ${fileName}` }, `${rows.length} salaries saved · expense and accounts updated`, { ask: { title: `Add ${rows.length} salaries from Excel?`, lines: [['Month', periodName(period)], ['Net pay together', inr(sum('net')), true]], backup: 'Salaries from Excel', word: 'PAID', yes: 'Yes, add them' } }) && onClose();
+    await act((s) => importSalaries(s, { period, rows: raw, advances }, user), { action: 'Added salaries from Excel', ref: period, detail: `${rows.length} staff · net ${inr(sum('net'))} · ${fileName}` }, `${rows.length} salaries saved · expense and accounts updated`, { ask: { title: `Add ${rows.length} salaries from Excel?`, lines: [['Month', periodName(period)], ['Net pay together', inr(sum('net')), true]], amount: sum('net'), backup: 'Salaries from Excel', word: 'PAID' } }) && onClose();
   return (
     <Modal
       open

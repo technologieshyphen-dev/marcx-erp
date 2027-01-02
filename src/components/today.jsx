@@ -53,9 +53,9 @@ export function TodayList({ compact }) {
   const goods = (p) => p.lines.map((id) => c.uname(c.U(id))).filter(Boolean).join(', ');
   const open = (p) => nav(`/purchases?open=${encodeURIComponent(p.id)}`);
   const today = mine.filter((p) => p.date === TODAY);
-  const coming = c.incomingUnits().filter((u) => c.P(u.pb).staff === me);
+  const coming = c.incomingUnits().filter((u) => c.P(u.pb)?.staff === me);
   const comingPb = [...new Set(coming.map((u) => u.pb))].map((id) => c.P(id));
-  const noBill = c.unitsWithoutBill().filter((u) => c.P(u.pb).staff === me);
+  const noBill = c.unitsWithoutBill().filter((u) => c.P(u.pb)?.staff === me);
   const need = mine
     .map((p) => ({ p, bill: noBill.filter((u) => u.pb === p.id), id: !c.kycOf(p.contact).length }))
     .filter((x) => x.bill.length || (x.id && recent(x.p)))
@@ -64,7 +64,7 @@ export function TodayList({ compact }) {
   const follow = (S.followups || []).filter((f) => f.status === 'open' && f.assignee === user.id && f.due <= TODAY).sort((a, b) => a.due.localeCompare(b.due));
   const old = c
     .stockUnits()
-    .filter((u) => u.status === 'in_stock' && c.P(u.pb).staff === me && c.unitAge(u) > S.settings.stockDays)
+    .filter((u) => u.status === 'in_stock' && c.P(u.pb)?.staff === me && c.unitAge(u) > S.settings.stockDays)
     .sort((a, b) => c.unitAge(b) - c.unitAge(a));
   const noSerial = c.serialPending().filter((u) => c.P(u.pb)?.staff === me);
   if (compact && ![today, comingPb, need, due, follow, old, noSerial].some((x) => x.length)) return null;

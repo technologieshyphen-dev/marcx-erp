@@ -91,7 +91,7 @@ test('9.4: temporary serials are TMP-26-…, the old ones are renamed once and f
   assert.deepEqual([u.serial, v.tempId, s.n['TMP-26']], ['TMP-26-0063', 'TMP-26-0012', 63]);
   assert.equal(renameTemps(s), 0);
   assert.ok(wordsIn('mx-26-0063', u.serial), 'the old sticker still finds it');
-  const next = buy(s, {}, [line({ serial: '', noSerial: true, noSerialReason: 'Sticker removed' })]);
+  const next = buy(s, { date: '2026-12-29' }, [line({ serial: '', noSerial: true, noSerialReason: 'Sticker removed' })]);
   assert.match(s.units.find((x) => x.id === P(s, next).lines[0]).serial, /^TMP-26-0064$/);
   // two people at the same moment
   const shifts = shiftsFor({ MX: 443, 'TMP-26': 3 }, { MX: 444, 'TMP-26': 4 }, { MX: 445, 'TMP-26': 5 });

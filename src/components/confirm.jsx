@@ -2,19 +2,26 @@
 //   Level 1  the popup says what will happen; "Cancel" is chosen, Enter and a tap outside never confirm
 //   Level 2  a word must be typed as well (`word`)
 //   Level 3  a code from the company mailbox is needed (`code`), checked again on the server
-import { ArrowRightIcon, TriangleAlertIcon } from 'lucide-react';
+import { TriangleAlertIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../store.jsx';
+import { inr } from '../lib/format.js';
 import { api } from '../sync/client.js';
+import { EffectBlock } from './effect.jsx';
 import { EmailCode } from './remove.jsx';
 import { Button, Field, Input, cx } from './ui.jsx';
 
-/** Two taps right after each other must not go through the popup. */
+/** Two taps right after each other must not go through the popup; where money is saved there is more time to read. */
 const WAIT_MS = 600;
+const WAIT_MONEY_MS = 1500;
 
 function ConfirmDialog({ ask, done }) {
-  const { title, text, lines = [], effect, money, yes = 'Yes, save', no = 'Cancel', word, code, tone = 'primary', warn, backup, run } = ask;
+  // `amount`: the money of this entry, named on the button · `stop`: it cannot be saved, only say why
+  const { title, text, lines = [], effect, money, amount, yes: words, no = 'Cancel', word, code, tone = 'primary', warn, backup, run, stop } = ask;
+  // where money is saved the button names the amount
+  const yes = amount > 0 && !words ? `Yes, save ${inr(amount)}` : words || 'Yes, save';
+  const wait = amount !== undefined || effect?.money || effect?.lines?.length ? WAIT_MONEY_MS : WAIT_MS;
   const [typed, setTyped] = useState('');
   const [mail, setMail] = useState({ challenge: '', code: '' });
   const [awake, setAwake] = useState(false);
@@ -23,10 +30,10 @@ function ConfirmDialog({ ask, done }) {
   const box = useRef(null);
   const cancel = useRef(null);
   useEffect(() => {
-    const t = setTimeout(() => setAwake(true), WAIT_MS);
+    const t = setTimeout(() => setAwake(true), wait);
     if (!word && !code) cancel.current?.focus();
     return () => clearTimeout(t);
-  }, [word, code]);
+  }, [word, code, wait]);
   // Escape closes this popup only, not the form under it; Tab stays inside.
   useEffect(() => {
     const key = (e) => {
@@ -81,33 +88,18 @@ function ConfirmDialog({ ask, done }) {
             <dl className="scroll-thin mt-3 max-h-[38dvh] divide-y divide-line overflow-y-auto rounded-xl border border-line text-[13.5px]">
               {lines.filter(Boolean).map((l, i) => {
                 const [label, value, bold] = Array.isArray(l) ? l : ['', l];
+                const whole = typeof value === 'string' && value.length <= 24; // an amount or a date is never broken
                 return (
                   <div key={i} className="flex items-baseline justify-between gap-4 px-3.5 py-2">
-                    {label && <dt className="shrink-0 text-muted">{label}</dt>}
-                    <dd className={cx('min-w-0 break-words', label && 'text-right', bold && 'font-bold')}>{value}</dd>
+                    {label && <dt className={cx('text-muted', whole ? 'min-w-0 break-words' : 'shrink-0')}>{label}</dt>}
+                    <dd className={cx(whole ? 'shrink-0' : 'min-w-0 break-words', label && 'text-right', bold && 'font-bold')}>{value}</dd>
                   </div>
                 );
               })}
             </dl>
           )}
-          {effect?.lines.length > 0 && (
-            <div className="mt-3 rounded-xl bg-surface2 px-3.5 py-3">
-              <p className="text-[12px] font-bold text-muted">After this</p>
-              <dl className="mt-1 grid gap-1 text-[13.5px]">
-                {effect.lines.map((l) => (
-                  <div key={l.key} className="flex items-center justify-between gap-3">
-                    <dt>{l.label}</dt>
-                    <dd className="num flex items-center gap-1.5 whitespace-nowrap">
-                      <span className="text-muted">{l.was}</span>
-                      <ArrowRightIcon className="h-3.5 w-3.5 text-muted" aria-label="becomes" />
-                      <b>{l.now}</b>
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          )}
-          {(effect || money !== undefined) && !(effect?.money ?? money) && <p className="mt-3 text-[13.5px] font-semibold">Money now does not change.</p>}
+          <EffectBlock effect={effect} className="mt-3" />
+          {!effect?.now && !effect?.mine && money !== undefined && !money && <p className="mt-3 text-[13.5px] font-semibold">Money now does not change.</p>}
           {backup && <p className="mt-3 text-[13px] text-muted">A full backup goes to Google Drive first. If it fails, nothing is changed.</p>}
           {word && (
             <Field label={`Type ${word} to confirm`} className="mt-4">
@@ -129,9 +121,9 @@ function ConfirmDialog({ ask, done }) {
           <button ref={cancel} type="button" disabled={!!busy} onClick={() => done(false)} className="min-h-12 flex-1 rounded-xl border border-line bg-surface px-4 text-[14px] font-bold ring-offset-2 ring-offset-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50">
             {no}
           </button>
-          <Button variant={tone} className="min-h-12 flex-[1.4] !whitespace-normal leading-tight" disabled={!ready} onClick={go} onKeyDown={(e) => e.key === 'Enter' && e.repeat && e.preventDefault()}>
+          {!stop && <Button variant={tone} className="min-h-12 flex-[1.4] !whitespace-normal leading-tight" disabled={!ready} onClick={go} onKeyDown={(e) => e.key === 'Enter' && e.repeat && e.preventDefault()}>
             {busy || yes}
-          </Button>
+          </Button>}
         </footer>
       </div>
     </div>,

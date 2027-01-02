@@ -222,10 +222,9 @@ function UnitDetail({ id, onClose, onSend }) {
           ['Original bill', <BillBadge unit={s} />],
           ...(ob && (ob.shop || ob.billNo) ? [['Bought new from', [ob.shop, ob.billNo && `#${ob.billNo}`, ob.billDate && fmtDate(ob.billDate)].filter(Boolean).join(' · ')]] : []),
           ...(s.warrantyTill ? [['Warranty till', fmtDate(s.warrantyTill)]] : []),
-          ['Bought in', r.pName(r.pOf(r.P(s.pb)))],
-          ['Bought on', `${fmtDate(c.date)} · ${r.billNo(c.id)}`],
-          ...(c.contact ? [['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`]] : []),
-          ...(c.staff ? [['Handled by', r.staffName(c.staff)]] : []),
+          ...(c ? [['Bought in', r.pName(r.pOf(c))], ['Bought on', `${fmtDate(c.date)} · ${r.billNo(c.id)}`]] : []),
+          ...(c?.contact ? [['Seller', `${r.C(c.contact).name} · ${r.C(c.contact).phone}`]] : []),
+          ...(c?.staff ? [['Handled by', r.staffName(c.staff)]] : []),
           ['Days in stock', s.status === 'sold' ? '—' : `${r.unitAge(s)} days`],
           s.dealer && [
             'At dealer',
@@ -238,6 +237,7 @@ function UnitDetail({ id, onClose, onSend }) {
         <Button
           variant="secondary"
           size="sm"
+          disabled={!c}
           onClick={() => o(`/purchases?open=${encodeURIComponent(c.id)}`)}
         >
           Open purchase bill

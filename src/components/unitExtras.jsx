@@ -183,7 +183,7 @@ export function JobSheet({ unit, job, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={WrenchIcon} onClick={async () => await act((s) => saveJob(s, f, user), { action: job ? 'Updated job card' : 'Opened job card', ref: unit.serial, detail: `${f.problem} · ${f.status}${f.status === 'Done' ? ` · ${inr(+f.cost || 0)}` : ''}` }, 'Job card saved', { ask: { title: job ? 'Save this job card?' : 'Open this job card?', lines: [f.problem, ['Status', f.status], +f.cost > 0 && ['Cost', inr(+f.cost)]], yes: 'Yes, save' } }) && onClose()}>
+          <Button icon={WrenchIcon} onClick={async () => await act((s) => saveJob(s, f, user), { action: job ? 'Updated job card' : 'Opened job card', ref: unit.serial, detail: `${f.problem} · ${f.status}${f.status === 'Done' ? ` · ${inr(+f.cost || 0)}` : ''}` }, 'Job card saved', { ask: { title: job ? 'Save this job card?' : 'Open this job card?', lines: [f.problem, ['Status', f.status], +f.cost > 0 && ['Cost', inr(+f.cost)]].filter(Boolean), ...(f.status === 'Done' && +f.cost > 0 ? { amount: +f.cost } : { yes: 'Yes, save' }) } }) && onClose()}>
             Save
           </Button>
         </>
